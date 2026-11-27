@@ -38,6 +38,8 @@ function mdColgroup(anchos) {
   const resto = Math.max(16, 100 - anchos.reduce((t, x) => t + (x || 0), 0));
   return '<colgroup>' + anchos.map(x => `<col style="width:${(x == null ? resto : x).toFixed(1)}%">`).join('') + '</colgroup>';
 }
+/* Fecha de entrega legible en el encabezado impreso: «viernes, 28 de noviembre de 2026 (2026-11-28)». */
+const mdFechaTxt = f => { if (!f) return '—'; try { return new Date(f + 'T12:00:00').toLocaleDateString('es-PA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ` (${f})`; } catch (e) { return f; } };
 const mdConductores = c => [...new Set(c.rutas.map(r => r.conductor).filter(Boolean))].join(', ');
 const mdAyudantes = c => [...new Set(c.rutas.map(r => r.ayudante).filter(Boolean))].join(', ');
 
@@ -104,7 +106,7 @@ function mdArmar(c) {
   const a = MD.arm[c.id]; if (!a) return toast('Asigna primero el armador');
   const K = mdConsolidar(c.rutas, r => r.id); const sac = Object.assign({}, a.sacado || {}); const fin = a.estado === 'terminado';
   modal(`<div class="hd"><div><h2>Armado · ${esc(c.v.placa || '')} <span class="mini">${esc(c.v.nombre || '')}</span></h2><div class="mini">Armador: <b>${esc(a.armador)}</b> · ${esc(MD.fecha)} · ${K.filas.length} SKUs · ${mdN(K.total)} unidades · ${c.rutas.map(r => esc(r.codigo)).join(', ')}</div></div></div>
-    ${fin ? '' : `<div class="row" style="margin-bottom:8px"><input id="ma-scan" placeholder="Escanear EAN-13 o SKU (Enter): marca sacado el total" style="flex:1;font-family:var(--mono)"><button class="btn sec sm" id="ma-cam" type="button">📷 Cámara</button></div><div id="ma-cambox"></div>`}
+    ${fin ? '' : `<div class="row" style="margin-bottom:8px"><input id="ma-scan" placeholder="Escanear código de barras o SKU (Enter): marca sacado el total" style="flex:1;font-family:var(--mono)"><button class="btn sec sm" id="ma-cam" type="button">📷 Cámara</button></div><div id="ma-cambox"></div>`}
     <div class="tw" style="max-height:50vh;overflow:auto"><table class="vtab"><thead><tr><th>Ubic.</th><th>Artículo</th><th class="num">Manifiesto</th><th class="num">Sacado</th><th></th></tr></thead><tbody id="ma-tb"></tbody></table></div>
     <label class="f" style="margin-top:8px">Nota (obligatoria si al terminar algo no cuadra)<input id="ma-nota" value="${esc(a.nota || '')}" ${fin ? 'disabled' : ''}></label>
     <div id="ma-msg" class="note" style="margin-top:8px"></div><div class="form-err" id="ma-err" hidden></div>
@@ -118,7 +120,7 @@ function mdArmar(c) {
     $('ma-msg').innerHTML = `${hechos}/${K.filas.length} SKUs completos · ${mdN(tot)}/${mdN(K.total)} unidades sacadas${fin ? ` · <b>terminado ${a.fin_at ? new Date(a.fin_at).toLocaleString('es-PA') : ''}</b>` : ''}`;
   };
   draw();
-  const marcar = v => { v = String(v || '').trim(); if (!v) return; const x = K.filas.find(f => f.sku === v || f.a.codigo_barras === v); if (!x) return toast(`${v} no va en este camión`); sac[x.sku] = x.total; toast(`✔ ${x.a.nombre || x.sku}: ${x.total}`); draw(); };
+  const marcar = v => { v = String(v || '').trim(); if (!v) return; const x = K.filas.find(f => codigoIgual({ sku: f.sku, codigo_barras: f.a.codigo_barras }, v)); if (!x) return toast(`${v} no va en este camión`); sac[x.sku] = x.total; toast(`✔ ${x.a.nombre || x.sku}: ${x.total}`); draw(); };
   if ($('ma-scan')) $('ma-scan').onkeydown = e => { if (e.key !== 'Enter') return; const v = e.target.value; e.target.value = ''; marcar(v); };
   if ($('ma-cam')) $('ma-cam').onclick = () => Camara.activa() ? Camara.cerrar() : Camara.abrir(marcar, 'ma-cambox');
   $('ma-x').onclick = () => { Camara.cerrar(); $('modal-body').classList.remove('wide'); closeModal(); };
@@ -148,7 +150,7 @@ function mdHtmlTotal(cams) {
   const T = mdConsolidar(cams.flatMap(c => c.rutas), r => r.vehiculo_id); const n = cams.length;
   const wc = Math.min(8, 42 / Math.max(n, 1)); const U = mdConUbic(T.filas); // columna por camión; Ubic. solo si algún artículo la tiene
   return `<div class="pp md tot"><div class="band" style="background:#0F172A"><div><div class="big">Manifiesto total</div>${esc(MD.fecha)} · ${n} camión(es)</div><div style="text-align:right"><div class="big">${mdN(T.total)}</div>${T.filas.length} SKUs · ${T.facturas} facturas</div></div>
-   <div class="meta"><b>Camiones</b><span style="grid-column:2/-1">${cams.map(c => `${esc(c.v.placa || '')} (${c.rutas.map(r => esc(r.codigo)).join(', ')})`).join(' · ')}</span></div>
+   <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Camiones</b><span style="grid-column:2/-1">${cams.map(c => `${esc(c.v.placa || '')} (${c.rutas.map(r => esc(r.codigo)).join(', ')})`).join(' · ')}</span></div>
    <table>${mdColgroup([...(U ? [5] : []), 13, null, ...cams.map(() => wc), 7, 6.5])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th>${cams.map(c => `<th class="n pl">${esc(c.v.placa || '')}</th>`).join('')}<th class="n">Total</th><th>Sacado</th></tr></thead>
    <tbody>${T.filas.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td>${esc(x.a.nombre || '')}</td>${cams.map(c => `<td class="n">${x.por[c.id] ? mdN(x.por[c.id]) : ''}</td>`).join('')}<td class="n"><b>${mdN(x.total)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('')}</tbody>
    <tfoot><tr><td colspan="${U ? 3 : 2}">Total</td>${cams.map(c => `<td class="n">${mdN(T.porCol[c.id] || 0)}</td>`).join('')}<td class="n">${mdN(T.total)}</td><td></td></tr></tfoot></table>
@@ -159,11 +161,11 @@ function mdHtmlCamion(c) {
   const col = varios ? '#0F172A' : rutaColor(c.rutas[0]); const txt = !varios && claro(col) ? 'color:#000' : '';
   const facsRuta = r => S.pedidos.filter(p => p.ruta_id === r.id).map(p => p.numero_factura || p.numero_so).filter(Boolean);
   return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(c.v.placa || '—')}</div>Manifiesto por camión · ${esc(MD.fecha)} · ${esc(c.v.nombre || '')}</div><div style="text-align:right"><div class="big">${mdN(K.total)}</div>${K.filas.length} SKUs · ${K.facturas} facturas · ${c.rutas.length} ${varios ? 'viajes' : 'viaje'}</div></div>
-   <div class="meta"><b>Conductor</b><span>${esc(mdConductores(c) || '—')}</span><b>Ayudante</b><span>${esc(mdAyudantes(c) || '—')}</span><b>Armador</b><span>${esc((MD.arm[c.id] || {}).armador || '—')}</span>
+   <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Conductor</b><span>${esc(mdConductores(c) || '—')}</span><b>Ayudante</b><span>${esc(mdAyudantes(c) || '—')}</span><b>Armador</b><span>${esc((MD.arm[c.id] || {}).armador || '—')}</span>
    <b>Rutas</b><span style="grid-column:2/-1">${c.rutas.map(r => `${esc(r.codigo)} ${esc(r.color_nombre || zona(r.zona_codigo).nombre || '')} (${facsRuta(r).length} fact.)`).join(' · ')}</span></div>
-   <table>${mdColgroup([...(U ? [6] : []), 15, 15, null, ...(varios ? c.rutas.map(() => Math.min(8, 30 / c.rutas.length)) : []), 8, 7])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>EAN-13</th><th>Artículo</th>${varios ? c.rutas.map(r => `<th class="n">${esc(r.codigo)}</th>`).join('') : ''}<th class="n">Total</th><th>Sacado</th></tr></thead>
-   <tbody>${K.filas.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td class="nw">${esc(x.a.codigo_barras || '')}</td><td>${esc(x.a.nombre || '')}</td>${varios ? c.rutas.map(r => `<td class="n">${x.por[r.id] ? mdN(x.por[r.id]) : ''}</td>`).join('') : ''}<td class="n"><b>${mdN(x.total)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('')}</tbody>
-   <tfoot><tr><td colspan="${U ? 4 : 3}">Total</td>${varios ? c.rutas.map(r => `<td class="n">${mdN(K.porCol[r.id] || 0)}</td>`).join('') : ''}<td class="n">${mdN(K.total)}</td><td></td></tr></tfoot></table>
+   <table>${mdColgroup([...(U ? [6] : []), 15, null, ...(varios ? c.rutas.map(() => Math.min(8, 30 / c.rutas.length)) : []), 8, 7])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th>${varios ? c.rutas.map(r => `<th class="n">${esc(r.codigo)}</th>`).join('') : ''}<th class="n">Total</th><th>Sacado</th></tr></thead>
+   <tbody>${K.filas.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td>${esc(x.a.nombre || '')}</td>${varios ? c.rutas.map(r => `<td class="n">${x.por[r.id] ? mdN(x.por[r.id]) : ''}</td>`).join('') : ''}<td class="n"><b>${mdN(x.total)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('')}</tbody>
+   <tfoot><tr><td colspan="${U ? 3 : 2}">Total</td>${varios ? c.rutas.map(r => `<td class="n">${mdN(K.porCol[r.id] || 0)}</td>`).join('') : ''}<td class="n">${mdN(K.total)}</td><td></td></tr></tfoot></table>
    <div class="facs"><b>Facturas:</b> ${c.rutas.map(r => `${varios ? esc(r.codigo) + ': ' : ''}${facsRuta(r).map(esc).join(', ')}`).join(' · ')}</div>
    <div class="firmas"><div>Preparó (bodega)</div><div>Conductor</div><div>Verificador</div></div></div>`;
 }
@@ -218,9 +220,9 @@ function mdHtmlFactura(p) {
   return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(p.numero_factura || p.numero_so || '')}</div>Manifiesto de factura · ${esc(r.codigo || 'sin ruta')} ${esc(r.color_nombre || '')} · ${esc(r.fecha || MD.fecha || '')}</div><div style="text-align:right"><div class="big">${mdN(tot)}</div>${ls.length} SKUs · camión ${esc(v.placa || '—')}</div></div>
    <div class="meta"><b>Cliente</b><span>${esc(c.nombre || '')} ${c.codigo ? '(' + esc(c.codigo) + ')' : ''}</span><b>Orden</b><span>${esc(p.numero_so || '')}</span><b>Entrega</b><span style="grid-column:2/-1">${esc(String(d.direccion || c.direccion || '').slice(0, 200))}${seq ? ` · parada ${seq}` : ''}</span>
    <b>Conductor</b><span>${esc(r.conductor || '—')}${r.ayudante ? ' · ayudante ' + esc(r.ayudante) : ''}</span><b>Valor</b><span>B/. ${fmt(p.valor)}</span></div>
-   <table>${mdColgroup([...(U ? [7] : []), 15, 15, null, 9, 8])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>EAN-13</th><th>Artículo</th><th class="n">Cantidad</th><th>Sacado</th></tr></thead>
-   <tbody>${ls.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td class="nw">${esc(x.a.codigo_barras || '')}</td><td>${esc(x.a.nombre || '')}</td><td class="n"><b>${mdN(x.q)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('') || '<tr><td colspan="6">La factura no tiene líneas sincronizadas.</td></tr>'}</tbody>
-   <tfoot><tr><td colspan="${U ? 4 : 3}">Total</td><td class="n">${mdN(tot)}</td><td></td></tr></tfoot></table>
+   <table>${mdColgroup([...(U ? [7] : []), 15, null, 9, 8])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th><th class="n">Cantidad</th><th>Sacado</th></tr></thead>
+   <tbody>${ls.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td>${esc(x.a.nombre || '')}</td><td class="n"><b>${mdN(x.q)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('') || '<tr><td colspan="5">La factura no tiene líneas sincronizadas.</td></tr>'}</tbody>
+   <tfoot><tr><td colspan="${U ? 3 : 2}">Total</td><td class="n">${mdN(tot)}</td><td></td></tr></tfoot></table>
    <div class="facs"><b>Nota:</b> factura contada aparte; no aparece en el manifiesto del camión impreso antes de anexarla.</div>
    <div class="firmas"><div>Preparó (bodega)</div><div>Conductor</div><div>Verificador</div></div></div>`;
 }
@@ -240,6 +242,55 @@ function mdElegirFactura() {
   $('mdf-ok').onclick = ir; $('mdf-sel').ondblclick = ir;
 }
 $('md-print-fac').onclick = mdElegirFactura;
+// ===================== QUITAR UNA FACTURA DEL MANIFIESTO (27-nov) =====================
+/* Caso de la reunión: la factura se montó hoy, pero era para entregar otro día (nadie puso la fecha en la orden de venta),
+   o el cliente avisa que hoy no la recibe. Se elige la factura y el sistema la saca del viaje: rehace la ruta (paradas,
+   manifiesto y paquetes), avisa al conductor y deja la factura programada para la fecha indicada (Planificación no la
+   vuelve a usar antes) o sin fecha, de vuelta en pendientes. Solo viajes que no han salido: si ya salió, la devuelve el conductor. */
+const MD_QUITAR = ['Va otro día (la fecha de entrega es otra)', 'El cliente no la recibe hoy', 'Pedido en revisión (crédito, precio o cantidades)', 'Otra (explicar en la nota)'];
+function mdQuitarFactura() {
+  if (!exige('planificar')) return;
+  const rutas = mdRutas(MD.fecha); const rids = new Set(rutas.map(r => r.id)); const P = S.pedidos.filter(p => rids.has(p.ruta_id));
+  if (!P.length) return toast('No hay facturas en rutas de esta fecha');
+  const rOf = p => S.rutas.find(x => x.id === p.ruta_id) || {};
+  const txt = p => { const r = rOf(p); const c = cli(p.cliente_id) || {}; return `${p.numero_factura || p.numero_so} · ${c.nombre || ''} · ${r.codigo || ''} ${(veh(r.vehiculo_id) || {}).placa || ''}${editable(r) ? '' : ' · YA SALIÓ'}`; };
+  const manana = sumarDias(MD.fecha || hoy(), 1);
+  modal(`<h2>Quitar una factura del manifiesto</h2><p class="mini" style="margin-top:0">La factura sale del camión: se rehacen la ruta, el manifiesto y los paquetes, y se avisa al conductor para que retire la mercancía del área. Queda programada para el día que elijas.</p>
+    <label class="f">Buscar<input id="mq-q" placeholder="Factura, orden, cliente, ruta o placa" autocomplete="off"></label>
+    <label class="f" style="margin-top:8px">Factura *<select id="mq-sel" size="7" style="width:100%"></select></label>
+    <label class="f" style="margin-top:8px">Causa *<select id="mq-causa"><option value="">Elige la causa…</option>${MD_QUITAR.map((c, i) => `<option value="${i}">${esc(c)}</option>`).join('')}</select></label>
+    <label class="f" style="margin-top:8px">Nota <span class="mini">(obligatoria en «Otra»; queda en la auditoría)</span><input id="mq-nota" maxlength="200" placeholder="Ej.: el vendedor confirma que es para el viernes"></label>
+    <div id="mq-acc" style="margin-top:10px;padding:6px 8px;border-radius:10px"><b>¿Cuándo se entrega?</b>
+      <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="mq-a" value="fecha" checked> Programar para el <input type="date" id="mq-fecha" value="${manana}" min="${sumarDias(MD.fecha || hoy(), 1)}" style="margin-left:4px"></label>
+      <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="mq-a" value="sin"> Sin fecha: vuelve a pendientes y entra en la próxima planificación</label></div>
+    <div class="form-err" id="mq-err" hidden></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="mq-ok">Quitar del camión</button></div>`);
+  const orden = P.slice().sort((a, b) => (editable(rOf(b)) - editable(rOf(a))) || String(a.numero_factura || a.numero_so).localeCompare(String(b.numero_factura || b.numero_so)));
+  const pintar = () => { const q = $('mq-q').value.trim().toLowerCase(); const L = orden.filter(p => !q || txt(p).toLowerCase().includes(q) || String(p.numero_so || '').toLowerCase().includes(q));
+    $('mq-sel').innerHTML = L.slice(0, 300).map(p => `<option value="${p.id}" ${editable(rOf(p)) ? '' : 'disabled'}>${esc(txt(p))}</option>`).join(''); const i = L.findIndex(p => editable(rOf(p))); if (i >= 0) $('mq-sel').selectedIndex = i; };
+  $('mq-q').oninput = pintar; pintar(); $('mq-q').focus();
+  $('mq-fecha').onfocus = () => { document.querySelector('input[name="mq-a"][value="fecha"]').checked = true; };
+  $('mq-ok').onclick = async () => {
+    const p = S.pedidos.find(x => x.id === $('mq-sel').value); if (!p) return formError('mq-err', 'Elige la factura.', 'mq-sel');
+    const r = rOf(p); if (!editable(r)) return formError('mq-err', `${r.codigo} ya salió de bodega: la factura la devuelve el conductor como «no entregada».`, 'mq-sel');
+    const ci = $('mq-causa').value; if (ci === '') return formError('mq-err', 'Elige la causa.', 'mq-causa');
+    const nota = $('mq-nota').value.trim(); if (+ci === MD_QUITAR.length - 1 && nota.length < 3) return formError('mq-err', 'Explica la causa en la nota.', 'mq-nota');
+    const modo = (document.querySelector('input[name="mq-a"]:checked') || {}).value; const f = modo === 'fecha' ? $('mq-fecha').value : null;
+    if (modo === 'fecha' && (!f || f <= (MD.fecha || hoy()))) return formError('mq-err', 'Elige una fecha posterior al día del manifiesto.', 'mq-fecha');
+    const causa = MD_QUITAR[+ci].replace(/ \(explicar en la nota\)$/, '') + (nota ? ` · ${nota}` : '');
+    const fac = p.numero_factura || p.numero_so; const v = veh(r.vehiculo_id) || {}; const arm = MD.arm[r.vehiculo_id];
+    $('mq-ok').disabled = true;
+    try {
+      await DB.update('pedidos', { id: p.id }, { ruta_id: null, estado: 'diferido', fecha_programada: f, causa: `Quitada de ${r.codigo} (${MD.fecha}) por ${ACTOR}: ${causa}${f ? ' · se entrega el ' + f : ' · sin fecha'}`, updated_at: new Date().toISOString() });
+      await loadAll(); const rr = S.rutas.find(x => x.id === r.id); if (rr) await rehacerRuta(rr, `factura ${fac} quitada del manifiesto`);
+      if (r.conductor) await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo}: sale ${fac}`, `${fac} (${(cli(p.cliente_id) || {}).nombre || ''}) ya no va en tu viaje ${r.codigo}${f ? ': se entrega el ' + f : ''}. Retira su mercancía del área ${r.color_nombre || ''} y devuélvela a bodega.`, 'factura quitada del manifiesto', r.id);
+      if (arm && arm.estado !== 'asignado') await DB.alerta('cambios', 'media', `${v.placa || r.codigo}: ${fac} salió del manifiesto con el armado en curso`, `Avisar a ${arm.armador}: devolver a su ubicación lo que ya sacó de ${fac}.`, 'ruta', arm.armador);
+      await DB.audit('pedidos', 'quitada_manifiesto', `${fac} (${p.numero_so}) sale de ${r.codigo} ${v.placa || ''} · ${MD.fecha} · causa: ${causa} · ${f ? 'programada para ' + f : 'vuelve a pendientes sin fecha'}`, ACTOR, false, p.id);
+    } catch (e) { $('mq-ok').disabled = false; return formError('mq-err', 'No se pudo quitar: ' + (e.message || e)); }
+    closeModal(); toast(`${fac} salió de ${r.codigo}${f ? ' · programada para el ' + f : ''}`); MD.armFecha = null; await loadAll(); render();
+  };
+}
+$('md-quitar-fac').onclick = mdQuitarFactura;
 $('b-print-det').onclick = mdImprimirDetalleRuta;
 $('md-fecha').onchange = e => { MD.fecha = e.target.value; MD.excl.clear(); renderManifDia(); };
 $('md-print-total').onclick = () => { const c = mdMarcados(); if (!c.length) return toast('Marca al menos un camión'); mdPrint(mdHtmlTotal(c)); DB.audit('manifiestos', 'impresion', `Manifiesto total ${MD.fecha}: ${c.map(x => x.v.placa).join(', ')}`, ACTOR, false); };

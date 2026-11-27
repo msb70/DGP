@@ -77,9 +77,11 @@ const esCamion = r => vehDe(r).tipo === 'camion';
 const notif = (canal, destinatario, rol, asunto, mensaje, motivo, extra = {}) => paso({ fn: 'insert', table: 'notificaciones', rows: [Object.assign({ canal, destinatario, rol, asunto, mensaje, motivo, ruta_id: S.ruta ? S.ruta.id : null, estado: 'simulado', created_at: new Date().toISOString() }, extra)] });
 const gerenteComercial = () => ((S.personasAll || []).find(p => p.rol === 'gerente_comercial') || {}).nombre || 'Gerente comercial';
 /* Aviso segmentado: un WhatsApp por cliente y un Telegram por ejecutivo con sus clientes (K6, G2, G4) */
-async function avisarClientes(motivo, txtCliente, txtEjecutivo, paradas, params) {
+/* 27-nov (Mabelis): al cliente solo se le escribe lo útil. Regla avisos_cliente: salida (apagado), en_camino (encendido), demora (encendido). */
+const avisoCliente = k => { const a = S.reglas.avisos_cliente || {}; return k === 'salida' ? a.salida === true : a[k] !== false; };
+async function avisarClientes(motivo, txtCliente, txtEjecutivo, paradas, params, sinWhatsApp = false) {
   const porEj = {};
-  for (const s of paradas) { const c = cli(s.cliente_id); const p = ped(s.pedido_id); if (!c.nombre) continue; await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${p.numero_factura || ''}`, txtCliente(s, c, p), motivo, { cliente_id: c.id || null, parametros: params ? params(s, c, p) : null }); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} ${s.eta}`); }
+  for (const s of paradas) { const c = cli(s.cliente_id); const p = ped(s.pedido_id); if (!c.nombre) continue; if (!sinWhatsApp) await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${p.numero_factura || ''}`, txtCliente(s, c, p), motivo, { cliente_id: c.id || null, parametros: params ? params(s, c, p) : null }); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} ${s.eta}`); }
   for (const [ej, l] of Object.entries(porEj)) await notif('telegram', ej, 'ejecutivo', `${S.ruta.codigo} · ${motivo}`, txtEjecutivo(l), motivo);
   if (motivo.startsWith('demora')) await notif('telegram', gerenteComercial(), 'gerente_comercial', `${S.ruta.codigo} · ${motivo}`, txtEjecutivo(Object.values(porEj).flat()), motivo);
 }
@@ -100,7 +102,8 @@ async function salida() {
   const pal = $('f-pal') ? +$('f-pal').value || null : null; if (pal != null) { S.ruta.pallets_salida = pal; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: { pallets_salida: pal } }); }
   await evento('salida', `Salida de bodega · odómetro ${odo.toLocaleString('es-PA')} km · combustible ${comb} · inspección ${chk}/5 OK${pal != null ? ' · ' + pal + ' pallets' : ''}`, { detalle: { odometro: odo, combustible: comb, checklist: chk, pallets: pal } });
   const hs = new Date(S.ruta.salida_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' });
-  await avisarClientes('salida de ruta (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} salió de nuestra bodega a las ${hs} en la ruta ${S.ruta.codigo}. Llegada estimada: ${s.eta}${c.ventana_inicio ? ' (su horario ' + c.ventana_inicio + '–' + c.ventana_fin + ')' : ''}.`, l => `${S.ruta.codigo} salió a las ${hs} con ${S.conductor.nombre}. Tus clientes (ETA): ${l.join('; ')}.`, S.paradas.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, hs, s.eta]);
+  await avisarClientes('salida de ruta (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} salió de nuestra bodega a las ${hs} en la ruta ${S.ruta.codigo}. Llegada estimada: ${s.eta}${c.ventana_inicio ? ' (su horario ' + c.ventana_inicio + '–' + c.ventana_fin + ')' : ''}.`, l => `${S.ruta.codigo} salió a las ${hs} con ${S.conductor.nombre}. Tus clientes (ETA): ${l.join('; ')}.`, S.paradas.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, hs, s.eta], !avisoCliente('salida'));
+  if (comb !== 'Lleno' && (S.reglas.combustible_lleno || {}).activo !== false) await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'combustible', severidad: 'media', titulo: `${S.ruta.codigo}: salió con combustible ${comb}`, detalle: `Regla de DGP: el camión sale lleno y regresa lleno. ${S.conductor.nombre} marcó ${comb} al salir.`, entidad: 'ruta', destinatario: 'Torre de control', created_at: new Date().toISOString() }] });
   S.screen = 'ruta'; toast('Salida registrada'); render(); startPing();
 }
 async function checkin(s) {
@@ -145,28 +148,75 @@ async function cerrarParada(s, resultado) {
   await evento(resultado === 'total' ? 'entrega' : resultado === 'parcial' ? 'entrega_parcial' : 'no_entrega', texto, { parada_id: s.id, detalle: { factura: p.numero_factura, receptor: patch.receptor, causa_codigo: causaSel ? causaSel.codigo : null, causa: causaSel ? causaSel.nombre : null, nota: notaC || null, evidencia: { firma: !!patch.firma, foto: !!patch.foto } } });
   if (resultado !== 'total') await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: resultado === 'parcial' ? 'parcial' : 'no_entrega', severidad: resultado === 'parcial' ? 'media' : 'alta', titulo: `${S.ruta.codigo} · ${c.nombre}: ${resultado === 'parcial' ? 'entrega parcial' : 'no entregada'}`, detalle: `${p.numero_factura}: ${patch.resultado}. Acción para ${c.ejecutivo}. RF-045.`, entidad: 'parada', destinatario: c.ejecutivo, created_at: now }] });
   S.form = {}; toast(patch.resultado); render();
+  avisarSiguiente(s);
 }
-/* Parada de servicio (sin factura): el conductor o el técnico la cierra como realizada o no realizada. */
+/* 27-nov: «va en camino». Al cerrar una parada se avisa por WhatsApp SOLO al cliente de la siguiente entrega, con los minutos
+   estimados desde donde está el camión (ruta por calle OSRM; si no responde, distancia × 1,35 a la velocidad media de la regla).
+   Un aviso por parada (no se repite al reintentar) y no se avisa al mismo cliente cuyas facturas se acaban de entregar. */
+const AVIS_KEY = 'dgp_avisados';
+const avisados = () => { try { return new Set(JSON.parse(localStorage.getItem(AVIS_KEY) || '[]')); } catch (e) { return new Set(); } };
+async function avisarSiguiente(hecha) {
+  try {
+    if (!avisoCliente('en_camino') || !S.ruta) return;
+    const sig = S.paradas.filter(x => x.tipo === 'entrega' && x.estado === 'pendiente' && x.secuencia > hecha.secuencia).sort((a, b) => a.secuencia - b.secuencia)[0];
+    if (!sig || !sig.cliente_id || (hecha.cliente_id && sig.cliente_id === hecha.cliente_id)) return;
+    const ya = avisados(); if (ya.has(sig.id)) return;
+    const c = cli(sig.cliente_id); if (!c.nombre) return;
+    // facturas de esa misma visita: la parada siguiente y las consecutivas del mismo cliente (otra visita más tarde se avisa aparte)
+    const resto = S.paradas.filter(x => x.secuencia >= sig.secuencia && x.tipo !== 'almuerzo').sort((a, b) => a.secuencia - b.secuencia); const visita = [];
+    for (const x of resto) { if (x.cliente_id !== sig.cliente_id || x.tipo !== 'entrega') break; if (x.estado === 'pendiente') visita.push(x); }
+    const facs = visita.map(x => ped(x.pedido_id).numero_factura || ped(x.pedido_id).numero_so).filter(Boolean);
+    const pos = await geo(true); const dest = { lat: +sig.lat, lng: +sig.lng }; let min = null;
+    if (pos && pos.lat != null && Q.online()) { const rt = await GEO.route([pos, dest]); if (rt) min = rt.min * 1.15; }
+    if (min == null && pos && pos.lat != null) { const vel = +(S.reglas.velocidad_media_kmh || {}).valor || 24; min = GEO.kmVia(pos, dest) / vel * 60; }
+    if (min == null) min = Math.max(0, tmin(sig.eta) - (new Date().getHours() * 60 + new Date().getMinutes()));
+    min = Math.max(5, Math.round(min / 5) * 5); const ahora = new Date(); const hora = hhmm(ahora.getHours() * 60 + ahora.getMinutes() + min);
+    const f = facs.join(', ') || 'DGP';
+    await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${f}`, `DGP: su pedido ${f} va en camino. Llegamos en aproximadamente ${min} minutos (hacia las ${hora}). Por favor tenga lista a la persona que recibe.`, 'en camino (siguiente parada)', { cliente_id: c.id || null, parametros: [f, String(min), hora] });
+    visita.forEach(x => ya.add(x.id)); localStorage.setItem(AVIS_KEY, JSON.stringify([...ya].slice(-300)));
+    await evento('aviso_en_camino', `Aviso «va en camino» a ${c.nombre}: ${min} min (≈${hora})`, { parada_id: sig.id, detalle: { minutos: min, hora, facturas: facs } }, pos);
+  } catch (e) { console.warn('aviso en camino', e); }   // un aviso que falla nunca bloquea al conductor
+}
+/* Parada sin factura: servicio técnico, recogida en proveedor (OC) o retiro de mercancía en cliente (27-nov).
+   El conductor la cierra como hecha o no hecha; en recogida y retiro anota lo que trae (va al acta de recepción). */
+const SUBT = { servicio: { t: 'Servicio', ok: 'Servicio realizado', no: 'Servicio NO realizado', btnOk: '✔ Servicio realizado', btnNo: 'No se pudo realizar', quien: 'Atendió en el cliente (nombre)', ev: 'servicio', est: { atendida: 'Realizado', no_entregada: 'No realizado' } },
+  recogida: { t: 'Recogida', ok: 'Recogido en proveedor', no: 'NO se recogió', btnOk: '✔ Recogido', btnNo: 'No se pudo recoger', quien: 'Entregó en el proveedor (nombre)', ev: 'recogida', est: { atendida: 'Recogido', no_entregada: 'No recogido' } },
+  retiro: { t: 'Retiro', ok: 'Mercancía retirada', no: 'NO se retiró', btnOk: '✔ Retirado', btnNo: 'No se pudo retirar', quien: 'Entregó en el cliente (nombre)', ev: 'retiro', est: { atendida: 'Retirado', no_entregada: 'No retirado' } } };
+const subDe = s => SUBT[(s && s.subtipo) || 'servicio'] || SUBT.servicio;
+const lugarDe = s => s.subtipo === 'recogida' ? (s.lugar || 'proveedor') : (cli(s.cliente_id).nombre || 'cliente');
 async function cerrarServicio(s, ok) {
-  const rec = ($('f-srec').value || '').trim(); const nota = ($('f-snota').value || '').trim(); const c = cli(s.cliente_id);
-  if (ok && rec.length < 2) { toast('Escribe quién recibió el servicio'); $('f-srec').focus(); return; }
-  if (!ok && nota.length < 3) { toast('Explica por qué no se pudo realizar'); $('f-snota').focus(); return; }
+  const T = subDe(s); const k = s.subtipo || 'servicio';
+  const rec = ($('f-srec').value || '').trim(); const nota = ($('f-snota').value || '').trim();
+  if (ok && rec.length < 2) { toast(`Escribe el nombre: ${T.quien.toLowerCase()}`); $('f-srec').focus(); return; }
+  if (!ok && nota.length < 3) { toast('Explica por qué no se pudo'); $('f-snota').focus(); return; }
   const now = new Date().toISOString(); const fotos = S.form.fotos || [];
-  const patch = { estado: ok ? 'atendida' : 'no_entregada', checkout_at: now, resultado: `${ok ? 'Servicio realizado' : 'Servicio NO realizado'}${nota ? ' · ' + nota : ''}`, receptor: ok ? rec : null, firma: ok ? (S.form.firma || null) : null };
+  // recogida / retiro: lo que realmente se trae, artículo por artículo
+  const esp = ((s.detalle || {}).esperado || []); let traido = null;
+  if (ok && k !== 'servicio') {
+    traido = esp.map((a, i) => { const el = document.querySelector(`[data-sq="${i}"]`); const v = el ? String(el.value).trim() : ''; return { articulo: a.articulo, esperado: a.cantidad, recibido: v === '' ? null : Number(v) }; });
+    const mal = traido.findIndex(x => x.recibido != null && !(x.recibido >= 0)); if (mal >= 0) { toast(`Revisa la cantidad de ${traido[mal].articulo}`); return; }
+    const dif = traido.filter(x => x.esperado != null && x.recibido != null && x.recibido !== x.esperado);
+    if (dif.length && nota.length < 3) { toast(`${dif.length} artículo(s) no cuadran con lo esperado: explica en la nota`); $('f-snota').focus(); return; }
+    if (k === 'recogida' && !fotos.length && !confirm('No adjuntaste la foto de la factura o nota de entrega del proveedor. Oficina la necesita para registrar la compra. ¿Cerrar sin foto?')) return;
+  }
+  const resumen = traido ? ' · ' + traido.map(x => `${x.recibido ?? '?'}${x.esperado != null ? '/' + x.esperado : ''} ${x.articulo}`).join('; ').slice(0, 300) : '';
+  const patch = { estado: ok ? 'atendida' : 'no_entregada', checkout_at: now, resultado: `${ok ? T.ok : T.no}${s.referencia ? ' · ' + s.referencia : ''}${resumen}${nota ? ' · ' + nota : ''}`, receptor: ok ? rec : null, firma: ok ? (S.form.firma || null) : null };
+  if (k !== 'servicio') patch.detalle = Object.assign({}, s.detalle || {}, { traido, nota: nota || null });
   if (fotos.length) { patch.fotos = fotos; patch.foto = fotos[0]; }
   await paso({ fn: 'update', table: 'paradas', match: { id: s.id }, patch }); Object.assign(s, patch);
-  await evento(ok ? 'servicio' : 'servicio_no_realizado', `${ok ? 'SERVICIO realizado' : 'SERVICIO NO realizado'} en ${c.nombre || ''}${ok ? ' · atendió ' + rec : ''}${nota ? ' · ' + nota : ''}`, { parada_id: s.id, detalle: { servicio: (s.notas || '').slice(0, 120), receptor: ok ? rec : null, firma: !!patch.firma, fotos: fotos.length } });
-  if (!ok) await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'servicio', severidad: 'media', titulo: `${S.ruta.codigo} · ${c.nombre || ''}: servicio no realizado`, detalle: `${nota}. ${(s.notas || '').slice(0, 160)}`, entidad: 'ruta', destinatario: 'Operaciones', created_at: now }] });
-  S.form = {}; toast(ok ? 'Servicio registrado' : 'Servicio marcado como no realizado'); render();
+  await evento(ok ? T.ev : T.ev + '_no_realizado', `${ok ? T.ok.toUpperCase() : T.no.toUpperCase()} en ${lugarDe(s)}${s.referencia ? ' · ' + s.referencia : ''}${ok ? ' · entregó/atendió ' + rec : ''}${resumen}${nota ? ' · ' + nota : ''}`, { parada_id: s.id, detalle: { subtipo: k, referencia: s.referencia || null, servicio: (s.notas || '').slice(0, 120), receptor: ok ? rec : null, firma: !!patch.firma, fotos: fotos.length, traido } });
+  if (!ok) await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'servicio', severidad: k === 'recogida' ? 'alta' : 'media', titulo: `${S.ruta.codigo} · ${lugarDe(s)}: ${T.no.toLowerCase()}${s.referencia ? ' (' + s.referencia + ')' : ''}`, detalle: `${nota}. ${(s.notas || '').slice(0, 160)}`, entidad: 'ruta', destinatario: k === 'recogida' ? 'Compras' : 'Operaciones', created_at: now }] });
+  S.form = {}; toast(ok ? T.ok : T.no); render();
+  if (typeof avisarSiguiente === 'function') avisarSiguiente(s);
 }
-async function terminarParada(s) { const now = new Date().toISOString(); const fin = { estado: 'atendida', checkout_at: now, resultado: s.tipo === 'almuerzo' ? 'Almuerzo' : 'Compra registrada', foto: S.form.foto || null }; await paso({ fn: 'update', table: 'paradas', match: { id: s.id }, patch: fin }); Object.assign(s, fin); await evento(s.tipo, s.tipo === 'almuerzo' ? 'Fin de almuerzo del equipo' : 'Compra registrada con factura del proveedor (foto) · dispensadores para ruta', { parada_id: s.id }); S.form = {}; render(); }
+async function terminarParada(s) { const now = new Date().toISOString(); const fin = { estado: 'atendida', checkout_at: now, resultado: s.tipo === 'almuerzo' ? 'Almuerzo' : 'Compra registrada', foto: S.form.foto || null }; await paso({ fn: 'update', table: 'paradas', match: { id: s.id }, patch: fin }); Object.assign(s, fin); await evento(s.tipo, s.tipo === 'almuerzo' ? 'Fin de almuerzo del equipo' : 'Compra registrada con factura del proveedor (foto) · dispensadores para ruta', { parada_id: s.id }); S.form = {}; render(); if (s.tipo !== 'almuerzo') avisarSiguiente(s); }
 async function demora() {
   const min = +prompt('Minutos de demora', '45') || 0; if (!min) return; const motivo = prompt('Motivo', 'Tráfico en Corredor Sur') || 'Demora';
   const pend = S.paradas.filter(s => s.estado === 'pendiente'); for (const s of pend) { s.eta = hhmm(tmin(s.eta) + min); await paso({ fn: 'update', table: 'paradas', match: { id: s.id }, patch: { eta: s.eta } }); }
   S.ruta.version = (+S.ruta.version || 1) + 1; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: { version: S.ruta.version, hora_fin_prevista: hhmm(tmin(S.ruta.hora_fin_prevista) + min) } });
   const filaDem = { id: DB.uuid(), ruta_id: S.ruta.id, parada_id: (curStop() || {}).id || null, tipo: 'demora', descripcion: motivo, demora_min: min, estado: 'notificada', actor: S.conductor.nombre, created_at: new Date().toISOString() };
   await paso({ fn: 'insert', table: 'incidencias', rows: [filaDem] }); S.incidencias.unshift(filaDem);   // la lista de la app se actualiza al momento (antes solo al recargar)
-  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, motivo.toLowerCase(), s.eta]);
+  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, motivo.toLowerCase(), s.eta], !avisoCliente('demora'));
   await evento('demora', `INCIDENTE demora ${min} min (${motivo}) · ETA recalculadas para ${pend.length} paradas · versión ${S.ruta.version}`, { detalle: { minutos: min, motivo, paradas: pend.length } });
   await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'demora', severidad: 'media', titulo: `${S.ruta.codigo}: demora de ${min} min reportada por ${S.conductor.nombre}`, detalle: `${motivo}. ETA recalculadas para ${pend.length} paradas · versión ${S.ruta.version} conservada con historial · clientes y ejecutivos notificados. RF-025/062.`, entidad: 'ruta', destinatario: 'Ejecutivos', created_at: new Date().toISOString() }] });
   toast(`Demora registrada · ETA +${min} min`); render();
@@ -202,6 +252,7 @@ async function llegada() {
   const fc2 = $('f-comb2'); const comb2 = fc2 ? fc2.value : ''; if (fc2) fc2.classList.remove('campo-error');
   if (fc2 && !comb2) { fc2.classList.add('campo-error'); toast('Marca el nivel de combustible con el que llega el camión'); fc2.focus(); return; }
   const odo = odoN; const now = new Date().toISOString(); const cierre = { estado: 'cerrada', llegada_at: now, odometro_llegada: odo, km_real: odo && S.ruta.odometro_salida ? odo - S.ruta.odometro_salida : null, ...(comb2 ? { combustible_llegada: comb2 } : {}) }; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: cierre }); Object.assign(S.ruta, cierre); await evento('llegada', `Llegada a bodega · odómetro ${odo.toLocaleString('es-PA')} km · ${S.paradas.filter(s => s.estado === 'parcial' || s.estado === 'no_entregada').length} devoluciones entregadas a bodega · ${S.incidencias.filter(i => i.ruta_id === S.ruta.id).length} incidencias`, { detalle: { odometro: odo, incidencias: S.incidencias.filter(i => i.ruta_id === S.ruta.id).length } }); stopPing(); toast('Ruta cerrada');
+  if (comb2 && comb2 !== 'Lleno' && (S.reglas.combustible_lleno || {}).activo !== false) { try { await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'combustible', severidad: 'media', titulo: `${S.ruta.codigo}: regresó con combustible ${comb2}`, detalle: `Regla de DGP: el camión regresa lleno. ${S.conductor.nombre} marcó ${comb2} al llegar.`, entidad: 'ruta', destinatario: 'Torre de control', created_at: new Date().toISOString() }] }); } catch (e) { } }
   try { if (DB.getMode() === 'supabase' && Q.online()) { await Q.flush(); await load(); } } catch (e) { }   // el resumen de cierre se pinta con lo que hay en la base
   render(); }
 let pingT = null; function startPing() { stopPing(); pingT = setInterval(async () => { if (!S.ruta || S.ruta.estado !== 'en_ruta') return; const p = await geo(true); if (p.lat == null) return; Q.push({ fn: 'insert', table: 'posiciones', rows: [{ ruta_id: S.ruta.id, lat: p.lat, lng: p.lng, velocidad: p.real ? null : 24, ts: new Date().toISOString() }] }); }, 30000); } function stopPing() { if (pingT) clearInterval(pingT); pingT = null; }
@@ -315,7 +366,7 @@ function render() {
   if (S.rutas.length > 1) { /* selector */ }
   if (r.estado === 'liberada') {
     M.innerHTML = `<div class="card"><button class="big sec" data-home style="display:inline-flex;width:auto;padding:6px 10px;font-size:12px;margin:0 0 8px">‹ Mi día</button><h1>Inspección previa · ${r.codigo}</h1><div class="kv"><b>Vehículo</b><span>${esc(r.conductor)} · ${S.paradas.length} paradas · ${ent.length} entregas</span><b>Bultos</b><span>${r.cajas} cajas · B/. ${fmt(r.valor)}</span><b>Salida prevista</b><span class="eta">${r.hora_salida || '07:00'}</span></div>
-      <label>Odómetro (km)</label><input id="f-odo" type="number" inputmode="numeric" ${PROD ? 'placeholder="Lectura actual" required' : 'value="48212"'}><label>Combustible</label><select id="f-comb"><option>Lleno</option><option selected>3/4</option><option>1/2</option><option>1/4</option><option>Reserva</option></select>
+      <label>Kilometraje del tablero (odómetro, km)</label><input id="f-odo" type="number" inputmode="numeric" ${PROD ? 'placeholder="Los km que marca el tablero ahora" required' : 'value="48212"'}><label>Combustible <span class="mini">· el camión sale lleno</span></label><select id="f-comb"><option selected>Lleno</option><option>3/4</option><option>1/2</option><option>1/4</option><option>Reserva</option></select>
       ${esCamion(r) ? '<label>Pallets cargados</label><input id="f-pal" type="number" inputmode="numeric" placeholder="Ej.: 12">' : ''}
       <label>Lista de verificación</label>${['Luces y direccionales', 'Llantas y presión', 'Frenos', 'Documentos y Panapass', 'Carga asegurada'].map((t, i) => `<div class="q"><span>${t}</span><span></span><input type="checkbox" data-chk checked style="width:22px;height:22px;margin:0"></div>`).join('')}
       <label>Foto del odómetro (opcional)</label>${fotoBotones()}<img class="foto" alt="">
@@ -327,8 +378,8 @@ function render() {
   html += cobrosHtml(r, true);
   html += S.paradas.map(s => {
     const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? ped(s.pedido_id) : null; const isCur = cur && cur.id === s.id; const isDone = !['pendiente', 'en_sitio'].includes(s.estado);
-    const title = s.tipo === 'entrega' ? c.nombre : s.tipo === 'servicio' ? `Servicio · ${c.nombre || 'cliente'}` : s.tipo === 'almuerzo' ? 'Almuerzo del equipo' : s.tipo === 'compra' ? 'Compra en proveedor' : s.tipo;
-    let body = `<div class="t"><div><b>${s.secuencia}. ${esc(title)}</b><div class="mini">${s.tipo === 'entrega' ? `${p.numero_factura} · ${p.cajas} bultos · B/. ${fmt(p.valor)}<br>${esc(((p && p.direccion_entrega) || c.direccion || '').slice(0, 70))}${c.ventana_inicio ? `<br>Ventana ${c.ventana_inicio}–${c.ventana_fin}` : ''} · ${esc(c.contacto || '')} ${esc(c.telefono || '')}` : esc(s.notas || '')}</div></div><div style="text-align:right"><div class="eta">${s.eta || '—'}</div><span class="pill ${{ pendiente: 'p-mut', en_sitio: 'p-info', atendida: 'p-ok', parcial: 'p-warn', no_entregada: 'p-crit' }[s.estado] || 'p-mut'}">${(s.tipo === 'servicio' ? { pendiente: 'Pendiente', en_sitio: 'En sitio', atendida: 'Realizado', no_entregada: 'No realizado' } : { pendiente: 'Pendiente', en_sitio: 'En sitio', atendida: 'Atendida', parcial: 'Parcial', no_entregada: 'No entregada' })[s.estado] || s.estado}</span></div></div>`;
+    const title = s.tipo === 'entrega' ? c.nombre : s.tipo === 'servicio' ? `${subDe(s).t} · ${lugarDe(s)}${s.referencia ? ' · ' + s.referencia : ''}` : s.tipo === 'almuerzo' ? 'Almuerzo del equipo' : s.tipo === 'compra' ? 'Compra en proveedor' : s.tipo;
+    let body = `<div class="t"><div><b>${s.secuencia}. ${esc(title)}</b><div class="mini">${s.tipo === 'entrega' ? `${p.numero_factura} · ${p.cajas} bultos · B/. ${fmt(p.valor)}<br>${esc(((p && p.direccion_entrega) || c.direccion || '').slice(0, 70))}${c.ventana_inicio ? `<br>Ventana ${c.ventana_inicio}–${c.ventana_fin}` : ''} · ${esc(c.contacto || '')} ${esc(c.telefono || '')}` : esc(s.notas || '')}</div></div><div style="text-align:right"><div class="eta">${s.eta || '—'}</div><span class="pill ${{ pendiente: 'p-mut', en_sitio: 'p-info', atendida: 'p-ok', parcial: 'p-warn', no_entregada: 'p-crit' }[s.estado] || 'p-mut'}">${(s.tipo === 'servicio' ? Object.assign({ pendiente: 'Pendiente', en_sitio: 'En sitio' }, subDe(s).est) : { pendiente: 'Pendiente', en_sitio: 'En sitio', atendida: 'Atendida', parcial: 'Parcial', no_entregada: 'No entregada' })[s.estado] || s.estado}</span></div></div>`;
     const cobP = s.cliente_id ? cobrosDe(r).filter(c => c.cliente_id === s.cliente_id && c.estado === 'pendiente') : [];
     if (cobP.length && !isDone) body += `<div class="mini" style="margin-top:6px;color:#B45309"><b>💵 Cobrar B/. ${fmt(cobP.reduce((a, c) => a + +c.monto, 0))}</b> · ${cobP.map(c => esc(cbForma(c))).join(' · ')} (ver «Cobros de este viaje»)</div>`;
     if (isCur && s.estado === 'pendiente') body += `<div class="row">${['entrega', 'servicio'].includes(s.tipo) ? `<a class="big sec" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-7 7-12a7 7 0 10-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Navegar</a>` : ''}<button class="big" data-ci="${s.id}">Check-in (GPS)</button></div>`;
@@ -345,17 +396,19 @@ function render() {
       <div id="pan-n" class="panel-ent" hidden><h2 style="margin:10px 0 2px">No entregada</h2><label>Causa de la no entrega *</label><select id="f-causa-n"><option value="">— Elegir causa —</option>${causasEntregaPara(S.causasEntrega, 'no_entrega').map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}</option>`).join('')}</select><label>Nota</label><input id="f-nota-n" maxlength="200" placeholder="Obligatoria en algunas causas">
       <button class="big crit" data-ent="no" data-s="${s.id}">Confirmar no entregada</button></div>`;
     }
-    if (isCur && s.estado === 'en_sitio' && s.tipo === 'servicio') body += `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · ${s.checkin_at ? new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' }) : ''}</div>
-      <label>Atendió en el cliente (nombre) *</label><input id="f-srec" autocomplete="off" placeholder="Quién recibió el servicio" value="${esc(S.form.srec ?? c.recibe_defecto ?? '')}">
-      <label>Firma del cliente</label><canvas class="sig"></canvas>
-      <label>Fotos del trabajo (hasta ${(S.reglas.fotos_entrega || {}).maximo || 3})</label>${fotoBotones()}<div class="fotos" id="fotos">${(S.form.fotos || []).map(f => `<img src="${f}" alt="">`).join('')}</div>
-      <label>Nota / qué se hizo</label><input id="f-snota" maxlength="250" placeholder="Ej.: se instalaron 2 dispensadores · obligatoria si no se pudo">
-      <button class="big" data-srv="ok" data-s="${s.id}">✔ Servicio realizado</button><button class="big crit" data-srv="no" data-s="${s.id}">No se pudo realizar</button>`;
+    if (isCur && s.estado === 'en_sitio' && s.tipo === 'servicio') { const T = subDe(s); const k = s.subtipo || 'servicio'; const esp = (s.detalle || {}).esperado || [];
+      body += `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · ${s.checkin_at ? new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' }) : ''}</div>
+      ${k !== 'servicio' && esp.length ? `<label>${k === 'recogida' ? 'Lo que recoges' : 'Lo que retiras'} (cantidad real / esperada)</label>${esp.map((a, i) => `<div class="q"><span>${esc(a.articulo)}</span><span class="mini">${a.cantidad != null ? '/ ' + a.cantidad : ''}</span><input type="number" inputmode="decimal" min="0" step="any" data-sq="${i}" value="${a.cantidad ?? ''}"></div>`).join('')}` : ''}
+      <label>${T.quien} *</label><input id="f-srec" autocomplete="off" placeholder="Nombre" value="${esc(S.form.srec ?? (k === 'recogida' ? '' : c.recibe_defecto) ?? '')}">
+      <label>Firma</label><canvas class="sig"></canvas>
+      <label>${k === 'recogida' ? 'Foto de la factura o nota de entrega del proveedor' : k === 'retiro' ? 'Fotos de la mercancía retirada' : 'Fotos del trabajo'} (hasta ${(S.reglas.fotos_entrega || {}).maximo || 3})</label>${fotoBotones()}<div class="fotos" id="fotos">${(S.form.fotos || []).map(f => `<img src="${f}" alt="">`).join('')}</div>
+      <label>Nota</label><input id="f-snota" maxlength="250" placeholder="${k === 'servicio' ? 'Ej.: se instalaron 2 dispensadores' : 'Obligatoria si algo no cuadra'} · obligatoria si no se pudo">
+      <button class="big" data-srv="ok" data-s="${s.id}">${T.btnOk}</button><button class="big crit" data-srv="no" data-s="${s.id}">${T.btnNo}</button>`; }
     if (isCur && s.estado === 'en_sitio' && s.tipo !== 'entrega' && s.tipo !== 'servicio') body += `${s.tipo === 'compra' ? `<label>Foto de la factura del proveedor</label>${fotoBotones()}<img class="foto" alt="">` : ''}<button class="big" data-fin="${s.id}">${s.tipo === 'almuerzo' ? 'Terminar almuerzo' : 'Registrar compra'}</button>`;
     if (isDone && s.resultado) body += `<div class="mini" style="margin-top:6px">${esc(s.resultado)}${s.receptor ? ' · recibe ' + esc(s.receptor) : ''}${s.firma ? ' · firma ✔' : ''}${s.foto ? ' · foto ✔' : ''}</div>`;
     return `<div class="card ${isCur ? 'cur' : ''} ${isDone ? 'done' : ''}">${body}</div>`;
   }).join('');
-  if (!cur) html += `<div class="card"><h2>Llegada a bodega</h2><label>Odómetro de llegada (km) * <span class="mini">obligatorio para cerrar</span></label><input id="f-odo2" type="number" inputmode="numeric" min="1" step="1" required ${PROD ? `placeholder="${+r.odometro_salida ? 'Salió con ' + (+r.odometro_salida).toLocaleString('es-PA') + ' km' : 'Lectura actual'}"` : `value="${(+r.odometro_salida || 48212) + Math.round((+r.km_plan || 60) * 1.06)}"`}><label>Combustible al llegar *</label><select id="f-comb2"><option value="">— Marca el nivel —</option>${['Lleno', '3/4', '1/2', '1/4', 'Reserva'].map(n => `<option>${n}</option>`).join('')}</select>${esCamion(r) ? `<label>Pallets devueltos (salieron ${r.pallets_salida ?? '—'})</label><input id="f-palr" type="number" inputmode="numeric" value="${r.pallets_salida ?? ''}"><label class="row" style="align-items:center"><input type="checkbox" id="f-palb" checked style="width:22px;height:22px;margin:0"> Pallets en buen estado</label>` : ''}<button class="big" id="b-llegada">Cerrar ruta</button></div>`;
+  if (!cur) html += `<div class="card"><h2>Llegada a bodega</h2><label>Kilometraje del tablero al llegar (odómetro, km) * <span class="mini">obligatorio para cerrar</span></label><input id="f-odo2" type="number" inputmode="numeric" min="1" step="1" required ${PROD ? `placeholder="${+r.odometro_salida ? 'Salió con ' + (+r.odometro_salida).toLocaleString('es-PA') + ' km' : 'Lectura actual'}"` : `value="${(+r.odometro_salida || 48212) + Math.round((+r.km_plan || 60) * 1.06)}"`}><label>Combustible al llegar * <span class="mini">· debe regresar lleno (llénalo antes de entrar)</span></label><select id="f-comb2"><option value="">— Marca el nivel —</option>${['Lleno', '3/4', '1/2', '1/4', 'Reserva'].map(n => `<option>${n}</option>`).join('')}</select>${esCamion(r) ? `<label>Pallets devueltos (salieron ${r.pallets_salida ?? '—'})</label><input id="f-palr" type="number" inputmode="numeric" value="${r.pallets_salida ?? ''}"><label class="row" style="align-items:center"><input type="checkbox" id="f-palb" checked style="width:22px;height:22px;margin:0"> Pallets en buen estado</label>` : ''}<button class="big" id="b-llegada">Cerrar ruta</button></div>`;
   M.innerHTML = html; initSig(); cobrosEventos(); const bh = document.querySelector('[data-home]'); if (bh) bh.onclick = () => { S.screen = 'home'; render(); };
   document.querySelectorAll('[data-ci]').forEach(b => b.onclick = () => checkin(S.paradas.find(s => s.id === b.dataset.ci)));
   document.querySelectorAll('[data-ent]').forEach(b => b.onclick = () => cerrarParada(S.paradas.find(s => s.id === b.dataset.s), b.dataset.ent));
