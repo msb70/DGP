@@ -78,7 +78,7 @@ const notif = (canal, destinatario, rol, asunto, mensaje, motivo, extra = {}) =>
 const gerenteComercial = () => ((S.personasAll || []).find(p => p.rol === 'gerente_comercial') || {}).nombre || 'Gerente comercial';
 /* Aviso segmentado: un WhatsApp por cliente y un Telegram por ejecutivo con sus clientes (K6, G2, G4) */
 /* 27-nov (Mabelis): al cliente solo se le escribe lo útil. Regla avisos_cliente: salida (apagado), en_camino (encendido), demora (encendido). */
-const avisoCliente = k => { const a = S.reglas.avisos_cliente || {}; return k === 'salida' ? a.salida === true : a[k] !== false; };
+const avisoCliente = k => { const a = S.reglas.avisos_cliente; if (!a) return k !== 'en_camino'; return a[k] !== false; };   // sin la regla: como antes (salida y demora sí, en camino no)
 async function avisarClientes(motivo, txtCliente, txtEjecutivo, paradas, params, sinWhatsApp = false) {
   const porEj = {};
   for (const s of paradas) { const c = cli(s.cliente_id); const p = ped(s.pedido_id); if (!c.nombre) continue; if (!sinWhatsApp) await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${p.numero_factura || ''}`, txtCliente(s, c, p), motivo, { cliente_id: c.id || null, parametros: params ? params(s, c, p) : null }); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} ${s.eta}`); }
