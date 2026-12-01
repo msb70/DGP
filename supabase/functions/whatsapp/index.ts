@@ -5,12 +5,14 @@
 //  POST {accion:"estado"}            → diagnóstico de la conexión (integraciones.gestionar)
 //  POST {accion:"prueba", telefono, plantilla?, parametros?, texto?} → mensaje de prueba (integraciones.gestionar)
 //  POST {accion:"plantillas_meta"}   → plantillas aprobadas en WhatsApp Manager
-//  POST {accion:"conectar", token, app_secret} → conexión desde Integraciones: detecta app, cuenta (WABA) y número, registra el
+//  POST {accion:"conectar", token, app_secret, waba_id?} → conexión desde Integraciones: detecta app, cuenta (WABA) y número, registra el
 //                                    webhook y suscribe la cuenta; queda en dgp_private.wa_conexion (integraciones.gestionar)
 //  POST {accion:"elegir_numero", phone_number_id} → si la cuenta tiene varios números                      (integraciones.gestionar)
 // Despliegue: supabase functions deploy whatsapp --no-verify-jwt   (el webhook de Meta no envía JWT; la función valida cada caso)
 // Credenciales: las de la conexión guardada desde la plataforma. Respaldo (si no hay conexión): secretos WA_TOKEN,
 //   WA_PHONE_NUMBER_ID, WA_VERIFY_TOKEN, WA_APP_SECRET, WA_CRON_SECRET, WA_WABA_ID. Opcional WA_API_VERSION (por defecto v25.0).
+// 2026-12-01: si el token no trae la cuenta en granular_scopes ("Applies to all objects", tokens de usuario del sistema con la
+//   estructura nueva de cuentas de Meta), se usa waba_id del cuerpo o el secreto WA_WABA_ID; Meta valida el acceso al leer sus números.
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
 import { analizarToken, payload, validarEntrada } from "./lib.ts";
 
@@ -105,7 +107,14 @@ async function conectar(actor: string, b: any) {
   if (!t.app_id) t.app_id = String(app.j.id);
   if (!t.valido) throw new Error("El token ya no es válido (caducado o revocado). Genera uno nuevo para el usuario del sistema.");
   if (t.faltan.length) throw new Error(`Al token le faltan permisos: ${t.faltan.join(", ")}. Al generarlo marca whatsapp_business_messaging y whatsapp_business_management.`);
-  if (!t.wabas.length) throw new Error("El token no tiene asignada ninguna cuenta de WhatsApp Business. En Usuarios del sistema → Asignar activos, dale la cuenta de WhatsApp con control total.");
+  // Tokens de usuario del sistema con la estructura nueva de cuentas de Meta: granular_scopes sin target_ids
+  // ("Applies to all objects"). Se usa la cuenta indicada (waba_id) o la configurada (WA_WABA_ID); el acceso real se
+  // comprueba al leer sus números en el paso 2 (si el token no puede verla, Meta lo rechaza y no se guarda nada).
+  if (!t.wabas.length) {
+    const w = String(b.waba_id || env("WA_WABA_ID") || "").replace(/\D/g, "");
+    if (!w) throw new Error("El token no indica la cuenta de WhatsApp Business y no hay ninguna configurada. Configura el secreto WA_WABA_ID con el ID de la cuenta (WhatsApp Manager) o, en Usuarios del sistema → Asignar activos, dale la cuenta de WhatsApp con control total.");
+    t.wabas = [w];
+  }
   const avisos: string[] = [];
   if (t.expira) avisos.push(`El token caduca el ${t.expira.slice(0, 10)}. Es un token temporal: para producción usa uno de usuario del sistema con caducidad «Nunca».`);
   // 2. Números de las cuentas. La clave secreta se comprueba aquí: Meta rechaza un appsecret_proof que no corresponde.
