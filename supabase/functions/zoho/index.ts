@@ -14,6 +14,9 @@
 //                                    (hasta 15 por llamada; el resto lo termina «Calcular coordenadas» de la función geo).
 //   registrar_envio {paquete_id}   → Inventory: paquete (cantidades verificadas) + envío
 //                                    solo Books: comentario de despacho en la orden (+ campo personalizado opcional)   (verificar)
+//   marcar_entregados {limite?}    → 27-nov: el envío de cada factura entregada (total o parcial) pasa a «Entregado» en Zoho
+//                                    Inventory; solo Books: comentario «Entregado» en la orden. La evidencia queda en DGP.
+//                                    También lo lanza el cron (cron_entregados) cada 15 min.               (verificar | integraciones.gestionar)
 // Despliegue: supabase functions deploy zoho   (verify_jwt activado)
 // Secretos: ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET (Self Client de la cuenta de DGP). El refresh token, el centro de datos y la
 //           organización se obtienen con "conectar" (scopes ZohoBooks.fullaccess.all,ZohoInventory.fullaccess.all) y viven en la base.
@@ -370,6 +373,41 @@ async function crearDevoluciones(db: any, actor: string, recId: string) {
   });
   return { ...out, devoluciones: res, sin_pedido: sinPedido };
 }
+/* 27-nov: al cerrar la entrega en la app del conductor, el envío queda «Entregado» en Zoho (antes se hacía a mano).
+   Pendientes = paquetes con envío real registrado, sin marcar, cuyo pedido quedó entregado o parcial. Idempotente:
+   si Zoho responde que ya estaba entregado, se toma como hecho. Los paquetes vinculados a un empacado hecho fuera de DGP
+   (ZOHO-EMPACADO-…) no tienen id de envío: se marcan como «sin envío en Zoho» para no reintentarlos cada vez. */
+async function marcarEntregados(db: any, actor: string, limite = 40) {
+  const { data: pend, error } = await db.from("paquetes").select("id,numero,pedido_id,books_shipment_id,zoho_entregado_at,pedidos!inner(estado,numero_so,numero_factura,zoho_salesorder_id)")
+    .is("zoho_entregado_at", null).not("books_shipment_id", "is", null).in("pedidos.estado", ["entregado", "parcial"]).limit(Math.min(Math.max(limite, 1), 100));
+  if (error) throw new Error(`paquetes pendientes: ${error.message}`);
+  const lista = (pend || []).filter((q: any) => !String(q.books_shipment_id).startsWith("SIM-"));
+  if (!lista.length) return { ok: true, leidos: 0, creados: 0, actualizados: 0, errores: 0, detalle: ["Nada pendiente"] };
+  const { data: paradas } = await db.from("paradas").select("pedido_id,checkout_at,receptor,estado").in("pedido_id", lista.map((q: any) => q.pedido_id));
+  const par = new Map((paradas || []).map((x: any) => [x.pedido_id, x]));
+  return conLog(db, SIS(), "entregas", "salida", actor, async (log) => {
+    for (const q of lista) {
+      log.leidos++; const sid = String(q.books_shipment_id); const pd = q.pedidos || {}; const pa: any = par.get(q.pedido_id) || {};
+      const fecha = pa.checkout_at ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Panama" }).format(new Date(pa.checkout_at)) : hoyPanama();
+      const ok = async (ref: string) => { await guardarLocal(db.from("paquetes").update({ zoho_entregado_at: new Date().toISOString(), zoho_entregado_ref: ref, zoho_entregado_error: null }).eq("id", q.id), "la entrega"); };
+      try {
+        if (PROD() === "books") {
+          if (!pd.zoho_salesorder_id) throw new Error("la orden no viene de Zoho");
+          const txt = `DGP · ENTREGADO ${pd.estado === "parcial" ? "PARCIAL " : ""}${q.numero} · ${fecha}${pa.receptor ? " · recibió " + pa.receptor : ""} · evidencia (firma y fotos) en la plataforma DGP`;
+          const c = await zoho(db, "books", `/salesorders/${pd.zoho_salesorder_id}/comments`, { method: "POST", body: JSON.stringify({ description: txt }) });
+          await ok(`BOOKS-C${c.comment?.comment_id || "ok"}`); log.actualizados++; log.detalle.push(`${q.numero}: comentario de entrega en la orden`); continue;
+        }
+        if (!/^\d+$/.test(sid)) { await ok(`sin envío en Zoho (${sid.slice(0, 40)})`); log.detalle.push(`${q.numero}: ${sid} no es un envío de Zoho, no se marca`); continue; }
+        try { await zoho(db, "inventory", `/shipmentorders/${sid}/status/delivered`, { method: "POST", body: JSON.stringify({ delivered_date: fecha }) }); }
+        catch (e) { const m = (e as any).message || ""; if (!/deliver|entreg/i.test(m)) throw e; log.detalle.push(`${q.numero}: Zoho dice ${m} (se da por entregado)`); }
+        await ok(sid); log.actualizados++; log.detalle.push(`${q.numero}: envío ${sid} → Entregado`);
+      } catch (e) {
+        const m = (e as any)?.message || String(e); log.errores++; log.detalle.push(`${q.numero}: ${m}`);
+        await db.from("paquetes").update({ zoho_entregado_error: m.slice(0, 500) }).eq("id", q.id);
+      }
+    }
+  });
+}
 async function registrarEnvio(db: any, actor: string, paqueteId: string) {
   const { data: q } = await db.from("paquetes").select("*").eq("id", paqueteId).single();
   if (!q) throw new Error("Paquete no encontrado");
@@ -457,8 +495,9 @@ Deno.serve(async (req) => {
     const db = admin(); const { data: valido } = await db.rpc("zoho_cron_valido", { t: xc });
     if (!valido) return json({ error: "Cron no autorizado" }, 401);
     let b: any = {}; try { b = await req.json(); } catch { /* cuerpo vacío */ }
-    if (b.accion !== "cron_pedidos") return json({ error: "Acción no permitida para el cron" }, 400);
+    if (!["cron_pedidos", "cron_entregados"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
     const c = await conexion(db); if (faltan(c).length) return json({ error: `Zoho no está listo: falta ${faltan(c).join(", ")}` }, 400);
+    if (b.accion === "cron_entregados") { try { return json(await marcarEntregados(db, "Entregas automáticas")); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     const paso = ["clientes", "articulos", "pedidos"].includes(b.paso) ? b.paso : "pedidos"; const pagina = Math.max(1, Number(b.pagina) || 1);
     const actor = "Sincronización automática"; const desde = new Date(Date.now() - 3 * 86400_000).toISOString().slice(0, 10);
     try {
@@ -479,7 +518,7 @@ Deno.serve(async (req) => {
   if (!perfil || !perfil.activo) return json({ error: "Sin sesión" }, 401);
   const p: string[] = perfil.permisos || []; const actor = perfil.nombre || perfil.email;
   let b: any; try { b = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
-  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : ["integraciones.gestionar"];
+  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "marcar_entregados" ? ["verificar", "integraciones.gestionar", "recepcion.registrar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : ["integraciones.gestionar"];
   if (!necesita.some((x) => p.includes(x))) return json({ error: "Tu rol no tiene permiso para esta acción" }, 403);
   const db = admin();
   try {
@@ -511,6 +550,7 @@ Deno.serve(async (req) => {
     if (b.accion === "sync_pedidos") return json(await syncPedidos(db, actor, b.desde, Math.max(1, Number(b.pagina) || 1)));
     if (b.accion === "registrar_envio") { const r: any = await registrarEnvio(db, actor, b.paquete_id); return json(r, r.en_curso ? 409 : 200); }
     if (b.accion === "crear_devoluciones") return json(await crearDevoluciones(db, actor, String(b.recepcion_id || "")));
+    if (b.accion === "marcar_entregados") return json(await marcarEntregados(db, actor, Number(b.limite) || 40));
     return json({ error: "Acción desconocida" }, 400);
   } catch (e) {
     if (b.accion === "registrar_envio" && b.paquete_id) await db.from("paquetes").update({ books_error: (e as any).message }).eq("id", b.paquete_id);

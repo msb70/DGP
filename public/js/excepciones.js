@@ -144,6 +144,41 @@ async function crearViajeManual(p, v, z, motivo) {
   toast(`${p.numero_so} → viaje nuevo ${r.codigo} (${v.placa})`); await loadAll();
 }
 
+// ===================== CORREGIR UBICACIÓN DE UNA ENTREGA (27-nov) =====================
+/* Para direcciones que el geocodificador ubica mal («Ancón, Paraíso, debajo de la iglesia» cae en el centro del pueblo):
+   la torre de control busca el punto en Google Maps (o lo pide al cliente por WhatsApp) y lo pega aquí. Se guarda en el
+   pedido y en la dirección de entrega (para los próximos pedidos de esa dirección o sucursal) como «validada» de fuente manual;
+   si la ruta aún no sale, se vuelve a secuenciar con la nueva ubicación. */
+function corregirUbicacion(pedId) {
+  if (!exige('planificar')) return;
+  const p = S.pedidos.find(x => x.id === pedId); if (!p) return; const c = cli(p.cliente_id) || {}; const d = dst(p); const r = S.rutas.find(x => x.id === p.ruta_id);
+  const q = encodeURIComponent(`${d.direccion || c.direccion || ''} ${c.nombre || ''} Panamá`.trim());
+  modal(`<h2 style="margin-bottom:4px">Ubicación de la entrega · ${esc(p.numero_factura || p.numero_so)}</h2><div class="mini">${esc(c.nombre || '')}${p.direccion_id ? ' · dirección de entrega de esta orden (sucursal / dirección alterna)' : ' · dirección principal del cliente'}</div>
+    <div class="card flat" style="margin-top:10px;padding:10px"><b>Dirección</b><div class="mini">${esc(String(d.direccion || c.direccion || '—').slice(0, 250))}</div>
+    <div class="mini" style="margin-top:6px">Ubicación actual: ${d.lat != null ? `${(+d.lat).toFixed(5)}, ${(+d.lng).toFixed(5)} · <b>${esc(d.geo_estado || 'sin estado')}</b> · <a href="https://www.google.com/maps?q=${d.lat},${d.lng}" target="_blank" rel="noopener">ver en Google Maps</a>` : '<b>sin coordenadas</b>'}</div>
+    <div class="mini" style="margin-top:6px"><a href="https://www.google.com/maps/search/?api=1&query=${q}" target="_blank" rel="noopener">Buscar la dirección en Google Maps ↗</a> · clic derecho en el punto exacto → copiar las coordenadas → pegarlas aquí.</div></div>
+    <label class="f" style="margin-top:10px">Nueva ubicación *<input id="cu-ubic" placeholder="8.9824, -79.5199  ó  https://maps.google.com/…  ó  ubicación de WhatsApp" style="width:100%"></label><div class="mini" id="cu-ok" style="margin-top:4px"></div>
+    <label class="f" style="margin-top:8px">Nota (queda en la auditoría)<input id="cu-nota" maxlength="160" placeholder="Ej.: confirmada con el cliente por WhatsApp"></label>
+    <div class="form-err" id="cu-err" hidden></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cu-go">Guardar ubicación</button></div>`);
+  $('cu-ubic').oninput = () => { const g = excParseUbic($('cu-ubic').value); $('cu-ok').innerHTML = !$('cu-ubic').value.trim() ? '' : !g ? '<span class="ind-no">No reconozco la ubicación</span>' : g.fuera ? '<span class="ind-no">Queda fuera de Panamá</span>' : `<span class="ind-ok">✓ ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}${d.lat != null ? ` · a ${GEO.km(d, g).toFixed(2)} km de la actual` : ''}</span>`; };
+  $('cu-go').onclick = async () => {
+    const g = excParseUbic($('cu-ubic').value); if (!g) return formError('cu-err', 'Pega latitud y longitud o un enlace de Google Maps.', 'cu-ubic'); if (g.fuera) return formError('cu-err', 'La ubicación queda fuera de Panamá.', 'cu-ubic');
+    const nota = $('cu-nota').value.trim(); const now = new Date().toISOString(); $('cu-go').disabled = true;
+    try {
+      await DB.update('pedidos', { id: p.id }, { entrega_lat: g.lat, entrega_lng: g.lng, entrega_geo_estado: 'validada' });
+      const geo = { lat: g.lat, lng: g.lng, geo_estado: 'validada', geo_fuente: 'manual', geo_detalle: `Corregida por ${ACTOR} en la torre de control${nota ? ': ' + nota : ''}`, geo_at: now };
+      if (puede('catalogo.editar')) {
+        if (p.direccion_id) await DB.update('cliente_direcciones', { id: p.direccion_id }, geo);
+        else if (c.id) await DB.update('clientes', { id: c.id }, { lat: g.lat, lng: g.lng, geo_estado: 'validada' });
+      }
+      await DB.audit('pedidos', 'ubicacion_corregida', `${p.numero_factura || p.numero_so} · ${c.nombre || ''}: ${d.lat != null ? (+d.lat).toFixed(5) + ', ' + (+d.lng).toFixed(5) : 'sin coordenadas'} → ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}${nota ? ' · ' + nota : ''}`, ACTOR, false, p.id);
+      await loadAll(); const rr = r && S.rutas.find(x => x.id === r.id); if (rr && editable(rr)) await rehacerRuta(rr, `ubicación corregida de ${p.numero_factura || p.numero_so}`);
+    } catch (e) { $('cu-go').disabled = false; return formError('cu-err', 'No se pudo guardar: ' + (e.message || e)); }
+    closeModal(); toast('Ubicación guardada' + (puede('catalogo.editar') ? ' en el pedido y en la dirección' : ' en el pedido (la dirección del cliente requiere permiso de catálogo)')); await loadAll(); render();
+  };
+}
+
 // ===================== CATÁLOGO → CAUSAS DE RESOLUCIÓN =====================
 const causasOrdenadas = () => (S.causas || []).slice().sort((a, b) => (b.activa !== false) - (a.activa !== false) || (a.orden ?? 99) - (b.orden ?? 99) || a.nombre.localeCompare(b.nombre));
 function renderCausasCat() {
