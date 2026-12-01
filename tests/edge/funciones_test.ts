@@ -70,6 +70,10 @@ Deno.test("whatsapp: analizarToken detecta app, cuentas, permisos que faltan y c
   const tmp = analizarToken({ data: { is_valid: true, expires_at: 1767225600, scopes: ["whatsapp_business_messaging"], granular_scopes: [] } });
   eq([tmp.faltan, tmp.wabas, tmp.expira], [["whatsapp_business_management"], [], "2026-01-01T00:00:00.000Z"], "wa");
   eq(analizarToken({}).valido, false, "wa");
+  // Token de usuario del sistema con la estructura nueva de cuentas de Meta: "Applies to all objects" (sin target_ids).
+  // wabas queda vacío y conectar() usa waba_id o el secreto WA_WABA_ID (2026-12-01).
+  const todos = analizarToken({ data: { app_id: 1437404068376861, is_valid: true, expires_at: 0, scopes: ["whatsapp_business_messaging", "whatsapp_business_management"], granular_scopes: [{ scope: "whatsapp_business_messaging" }, { scope: "whatsapp_business_management" }] } });
+  eq([todos.valido, todos.wabas, todos.faltan, todos.expira], [true, [], [], null], "wa");
 });
 Deno.test("whatsapp: validarEntrada filtra token y clave secreta antes de llamar a Meta", () => {
   const t = "EAA" + "a".repeat(60);
