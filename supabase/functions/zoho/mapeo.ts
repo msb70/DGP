@@ -88,6 +88,16 @@ export function mapArticulo(i: any) {
   };
 }
 
+// Monto de la orden SIN ITBMS (3-dic-2026: la capacidad de los camiones se mide sin impuesto).
+// total − impuesto conserva descuentos, envío y ajustes. Sin dato de impuesto → null y la plataforma usa el total (más prudente).
+export function netoSinItbms(so: any): number | null {
+  const total = Number(so.total); if (!Number.isFinite(total)) return null;
+  let imp: number | null = so.tax_total != null && so.tax_total !== "" && Number.isFinite(Number(so.tax_total)) ? Number(so.tax_total) : null;
+  if (imp == null && Array.isArray(so.taxes)) imp = so.taxes.reduce((s: number, t: any) => s + (Number(t.tax_amount) || 0), 0);
+  if (imp == null) return null;
+  return +Math.max(0, total - imp).toFixed(2);
+}
+
 // Pedido de venta → pedido DGP + líneas. arts: { [sku]: articulo local } para peso, volumen y cajas.
 export function mapPedido(so: any, clienteId: string, arts: Record<string, any>, cfg: any = {}) {
   let peso = 0, vol = 0, cajas = 0; const lineas: any[] = [];
@@ -101,7 +111,7 @@ export function mapPedido(so: any, clienteId: string, arts: Record<string, any>,
   return {
     pedido: {
       zoho_salesorder_id: String(so.salesorder_id), numero_so: limpio(so.salesorder_number), cliente_id: clienteId,
-      fecha: so.shipment_date || so.date, valor: Number(so.total) || 0, peso_kg: +peso.toFixed(2), volumen_m3: +vol.toFixed(4), cajas,
+      fecha: so.shipment_date || so.date, valor: Number(so.total) || 0, valor_neto: netoSinItbms(so), peso_kg: +peso.toFixed(2), volumen_m3: +vol.toFixed(4), cajas,
       numero_factura: limpio((so.invoices || [])[0]?.invoice_number) || null, zoho_invoice_id: (so.invoices || [])[0]?.invoice_id ? String(so.invoices[0].invoice_id) : null,
       zoho_customer_id: so.customer_id ? String(so.customer_id) : null, origen: "zoho",
     },

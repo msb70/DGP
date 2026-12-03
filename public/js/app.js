@@ -216,15 +216,41 @@ async function conciliarReal() {
    Camión grande (DE2623): mínimo 5.000 y máximo 8.000. Demás vehículos: mínimo 2.500 y máximo 3.500.
    El MÁXIMO (vehiculos.cap_valor, o la regla maximo_ruta) es el tope con que el motor llena el vehículo.
    El MÍNIMO (vehiculos.min_valor, o la regla minimo_ruta) es la venta que justifica la ruta: avisa, no bloquea.
+   Mínimo y máximo se miden SIN ITBMS (valor_neto de la orden; si falta, el total, que es más prudente).
+   Si un viaje queda bajo su mínimo, el motor le pasa órdenes de otros viajes de la misma ruta (repartirMinimos).
    Cajas, kg y m³ quedan como dato informativo. Urgencia y horario ordenan (D4). */
 const minimoDe = v => +(v && v.min_valor) || +(R('minimo_ruta')[v && v.tipo === 'camion' ? 'camion' : 'panel']) || 2500;
 const maximoDe = v => !v ? 0 : +v.cap_valor > 0 ? +v.cap_valor : v.tipo === 'otro' ? 0 : +(R('maximo_ruta')[v.tipo === 'camion' ? 'camion' : 'panel']) || (v.tipo === 'camion' ? 8000 : 3500);
 const cts = x => Math.round((+x || 0) * 100);                     // comparar montos en céntimos (sin errores de coma flotante)
+const neto = x => !x ? 0 : x.valor_neto != null && x.valor_neto !== '' ? +x.valor_neto : +x.valor || 0;   // pedido o ruta, sin ITBMS
 const tipoVeh = t => ({ camion: 'Camión', panel_alta: 'Panel capota alta', panel_baja: 'Panel capota baja', otro: 'Otro (no carga)' }[t] || t || '');
-function cabe(r, v, p) { return { valor: cts(r.valor) + cts(p.valor) <= cts(maximoDe(v)) }; }
+function cabe(r, v, p) { return { valor: cts(neto(r)) + cts(neto(p)) <= cts(maximoDe(v)) }; }
 const QN = { valor: 'el monto máximo' };
 const ordenPedidos = (a, b) => (+a.prioridad || 3) - (+b.prioridad || 3) || (cli(a.cliente_id).ventana_inicio ? 0 : 1) - (cli(b.cliente_id).ventana_inicio ? 0 : 1) || a.numero_so.localeCompare(b.numero_so);
-function totalesDe(peds) { return peds.reduce((t, p) => ({ valor: t.valor + +p.valor, peso_kg: t.peso_kg + +p.peso_kg, volumen_m3: t.volumen_m3 + +p.volumen_m3, cajas: t.cajas + +p.cajas }), { valor: 0, peso_kg: 0, volumen_m3: 0, cajas: 0 }); }
+function totalesDe(peds) { const t = peds.reduce((t, p) => ({ valor: t.valor + +p.valor, valor_neto: t.valor_neto + neto(p), peso_kg: t.peso_kg + +p.peso_kg, volumen_m3: t.volumen_m3 + +p.volumen_m3, cajas: t.cajas + +p.cajas }), { valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0 }); t.valor_neto = cts(t.valor_neto) / 100; return t; }
+/* 3-dic-2026 (DGP: «que se repartan»): un viaje bajo su mínimo recibe órdenes de otros viajes de la misma ruta, siempre que
+   el que cede siga en su mínimo y el que recibe no pase su máximo. Cada paso reduce lo que falta, así que termina.
+   Prefiere la orden más pequeña que cubre lo que falta; si ninguna lo cubre, la mayor que se pueda pasar. */
+function repartirMinimos(viajes) {
+  const tot = t => t.t.valor_neto;
+  for (let guard = 0; guard < 1000; guard++) {
+    let mov = null;
+    for (const rec of viajes.filter(t => cts(tot(t)) < cts(minimoDe(t.v))).sort((a, b) => (tot(a) - minimoDe(a.v)) - (tot(b) - minimoDe(b.v)))) {
+      const falta = minimoDe(rec.v) - tot(rec);
+      for (const don of viajes) {
+        if (don === rec) continue; const holgura = tot(don) - minimoDe(don.v); if (cts(holgura) <= 0) continue;
+        for (const p of don.peds) {
+          const x = neto(p); if (cts(x) > cts(holgura) || cts(tot(rec)) + cts(x) > cts(maximoDe(rec.v))) continue;
+          const nota = x >= falta ? x - falta : 1e9 - x; if (!mov || nota < mov.nota) mov = { rec, don, p, nota };
+        }
+      }
+      if (mov) break;
+    }
+    if (!mov) return;
+    mov.don.peds.splice(mov.don.peds.indexOf(mov.p), 1); mov.don.t = totalesDe(mov.don.peds);
+    mov.rec.peds.push(mov.p); mov.rec.t = totalesDe(mov.rec.peds);
+  }
+}
 async function planificar() {
   if (!exige('planificar')) return;
   const F = planFecha(); if (F < hoy()) { toast('No se planifica un día pasado: elige hoy o una fecha futura.'); return; }
@@ -258,9 +284,9 @@ async function planificar() {
   const flotaSel = libres.slice(); const n0 = x => (+x || 0).toLocaleString('es-PA', { maximumFractionDigits: 1 });
   // Por qué un pedido no cabe en ningún vehículo seleccionado: su monto supera el máximo del vehículo de mayor capacidad
   const porQueNoCabe = p => { const vm = flotaSel.reduce((m, v) => maximoDe(v) > maximoDe(m) ? v : m, flotaSel[0]);
-    return `la orden suma B/. ${fmt(p.valor)} y el máximo por vehículo es B/. ${fmt(maximoDe(vm))} (${vm.placa}). Dividir la orden en dos entregas`; };
+    return `la orden suma B/. ${fmt(neto(p))} sin ITBMS y el máximo por vehículo es B/. ${fmt(maximoDe(vm))} (${vm.placa}). Dividir la orden en dos entregas`; };
   const porZona = {}; elegibles.forEach(p => { const z = zonaPed(p); (porZona[z] = porZona[z] || []).push(p); });
-  const zonas = Object.keys(porZona).sort((a, b) => totalesDe(porZona[b]).valor - totalesDe(porZona[a]).valor);
+  const zonas = Object.keys(porZona).sort((a, b) => totalesDe(porZona[b]).valor_neto - totalesDe(porZona[a]).valor_neto);
   const nuevas = [], pedUpd = []; let n = S.rutas.filter(r => r.estado !== 'simulada' && r.fecha === F).length + 1;
   for (const [iz, z] of zonas.entries()) {
     const quedanRutas = zonas.length - iz - 1;                       // cada ruta que falta por planificar se reserva un vehículo
@@ -269,7 +295,7 @@ async function planificar() {
     // un sector contiguo de la ruta, no clientes dispersos). El último viaje, si quedó pequeño, se reparte en los anteriores
     // con espacio. Al final cada viaje baja al vehículo más pequeño que lleva su carga.
     const peds = porZona[z].slice().sort(ordenPedidos), dem = totalesDe(peds);
-    const cabeCarga = (v, t) => cts(t.valor) <= cts(maximoDe(v));
+    const cabeCarga = (v, t) => cts(t.valor_neto) <= cts(maximoDe(v));
     const entra = (t, p) => cabe(t.t, t.v, p).valor;
     const viajes = []; const sinVeh = [], grandes = []; let reservados = false;
     const unico = libres.filter(v => cabeCarga(v, dem)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
@@ -297,33 +323,34 @@ async function planificar() {
       const menor = libres.filter(v => cabeCarga(v, t.t) && maximoDe(v) < maximoDe(t.v)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
       if (menor) { libres.splice(libres.indexOf(menor), 1, t.v); libres.sort((a, b) => maximoDe(b) - maximoDe(a)); t.v = menor; }
     }
+    if (viajes.length > 1) repartirMinimos(viajes);                // ningún viaje bajo su mínimo si se puede repartir
     const nomR = zona(z).nombre.split(' ·')[0];
     for (const p of grandes) { p.estado = 'diferido'; p.causa = `No cabe en ningún vehículo seleccionado: ${porQueNoCabe(p)}.`; pedUpd.push(p); }
     if (sinVeh.length) {
-      const fuera = totalesDe(sinVeh), usados = viajes.map(t => `${t.v.placa} B/. ${fmt(t.t.valor)} de ${fmt(maximoDe(t.v))}`).join(', ');
-      const porque = `${nomR} suma B/. ${fmt(dem.valor)} en órdenes; ${viajes.length ? (viajes.length === 1 ? `su único viaje va lleno (${usados})` : `sus ${viajes.length} viajes van llenos (${usados})`) : 'no quedó ningún vehículo libre'}${reservados ? (libres.length === 1 ? ' y el vehículo que queda se reserva para otra ruta que sale hoy' : ` y los ${libres.length} vehículos que quedan se reservan para las otras rutas que salen hoy`) : ''}. Quedan fuera B/. ${fmt(fuera.valor)}`;
+      const fuera = totalesDe(sinVeh), usados = viajes.map(t => `${t.v.placa} B/. ${fmt(t.t.valor_neto)} de ${fmt(maximoDe(t.v))}`).join(', ');
+      const porque = `${nomR} suma B/. ${fmt(dem.valor_neto)} en órdenes sin ITBMS; ${viajes.length ? (viajes.length === 1 ? `su único viaje va lleno (${usados})` : `sus ${viajes.length} viajes van llenos (${usados})`) : 'no quedó ningún vehículo libre'}${reservados ? (libres.length === 1 ? ' y el vehículo que queda se reserva para otra ruta que sale hoy' : ` y los ${libres.length} vehículos que quedan se reservan para las otras rutas que salen hoy`) : ''}. Quedan fuera B/. ${fmt(fuera.valor_neto)}`;
       for (const p of sinVeh) { p.estado = 'diferido'; p.causa = `Sin vehículo libre: ${porque}. Activa o marca más vehículos, anéxalo a una ruta con espacio o difiérelo.`; pedUpd.push(p); }
       await DB.alerta('flota', 'alta', `${nomR}: ${sinVeh.length} pedidos sin vehículo`, porque + '.', 'ruta', ACTOR);
     }
     const preest = /^R\d+$/.test(z), nomZ = zona(z).nombre.split(' ·')[0];
     viajes.forEach((t, k) => {
       const cand = t.v;
-      const r = { id: DB.uuid(), codigo: `R-${String(n++).padStart(2, '0')}`, fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
+      const r = { id: DB.uuid(), codigo: `R-${String(n++).padStart(2, '0')}`, fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
       r._ped = t.peds;
-      for (const p of t.peds) { Object.assign(r, { valor: r.valor + +p.valor, peso_kg: r.peso_kg + +p.peso_kg, volumen_m3: r.volumen_m3 + +p.volumen_m3, cajas: r.cajas + +p.cajas }); p.estado = 'planificado'; p.ruta_id = r.id; p.causa = null; pedUpd.push(p); }
-      r.bajo_minimo = r.valor < r.minimo; nuevas.push(r);
+      for (const p of t.peds) { Object.assign(r, { valor: r.valor + +p.valor, valor_neto: cts(r.valor_neto + neto(p)) / 100, peso_kg: r.peso_kg + +p.peso_kg, volumen_m3: r.volumen_m3 + +p.volumen_m3, cajas: r.cajas + +p.cajas }); p.estado = 'planificado'; p.ruta_id = r.id; p.causa = null; pedUpd.push(p); }
+      r.bajo_minimo = cts(r.valor_neto) < cts(r.minimo); nuevas.push(r);
     });
-    if (viajes.length > 1) await DB.audit('rutas', 'regla_capacidad_monto', `${nomZ}: B/. ${fmt(dem.valor)} no caben en un vehículo libre · ${viajes.length} viajes (${viajes.map(t => t.v.placa + ' B/. ' + fmt(t.t.valor) + '/' + fmt(maximoDe(t.v))).join(', ')})`, 'motor de reglas', true);
+    if (viajes.length > 1) await DB.audit('rutas', 'regla_capacidad_monto', `${nomZ}: B/. ${fmt(dem.valor_neto)} sin ITBMS no caben en un vehículo libre · ${viajes.length} viajes (${viajes.map(t => t.v.placa + ' B/. ' + fmt(t.t.valor_neto) + '/' + fmt(maximoDe(t.v))).join(', ')})`, 'motor de reglas', true);
   }
   for (const r of nuevas) await secuenciar(r);
   for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
   await Promise.all(pedUpd.map(p => DB.update('pedidos', { id: p.id }, { estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null })));
-  for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor)} bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor)}. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
+  for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor_neto)} sin ITBMS bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor_neto)}. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
   await DB.audit('rutas', 'propuesta', `Propuesta del motor: ${nuevas.length} rutas con ${S.vehiculos.filter(usarEnPlan).length} vehículos seleccionados, ${nuevas.reduce((s, r) => s + r._ped.length, 0)} entregas · límite por monto máximo de cada vehículo · ${nuevas.filter(r => r.bajo_minimo).length} bajo el mínimo de venta`, 'motor de rutas', true);
   $('plan-msg').innerHTML = ''; toast(`Propuesta: ${nuevas.length} rutas`); await loadAll(); render();
   if (nuevas.length) simAbrir(true);                                 // simulación animada del llenado de cada camión
 }
-function sugerenciaAnexo(r, rutas) { const v = veh(r.vehiculo_id); const peds = (r._ped || S.pedidos.filter(p => p.ruta_id === r.id)); const t = totalesDe(peds); const op = (rutas || S.rutas).filter(o => o.id !== r.id && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(o.estado)).map(o => ({ o, w: veh(o.vehiculo_id) })).filter(({ o, w }) => w && cts(o.valor) + cts(t.valor) <= cts(maximoDe(w))); if (!op.length) return null; op.sort((a, b) => (a.o.zona_codigo === r.zona_codigo ? 0 : 1) - (b.o.zona_codigo === r.zona_codigo ? 0 : 1)); return `${op[0].o.codigo} (${op[0].w.placa}, tiene espacio)`; void v; }
+function sugerenciaAnexo(r, rutas) { const v = veh(r.vehiculo_id); const peds = (r._ped || S.pedidos.filter(p => p.ruta_id === r.id)); const t = totalesDe(peds); const op = (rutas || S.rutas).filter(o => o.id !== r.id && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(o.estado)).map(o => ({ o, w: veh(o.vehiculo_id) })).filter(({ o, w }) => w && cts(neto(o)) + cts(t.valor_neto) <= cts(maximoDe(w))); if (!op.length) return null; op.sort((a, b) => (a.o.zona_codigo === r.zona_codigo ? 0 : 1) - (b.o.zona_codigo === r.zona_codigo ? 0 : 1)); return `${op[0].o.codigo} (${op[0].w.placa}, tiene espacio)`; void v; }
 async function secuenciar(r) {
   const B = S.bodega; let cur = { lat: +B.lat, lng: +B.lng }, t = tmin(r.hora_salida || '07:00'), rest = r._ped.slice().concat((r._serv || []).map(sv => ({ _serv: sv, prioridad: sv.prioridad || (/URGENTE/.test(sv.notas || '') ? 1 : 0) }))), stops = [], lunch = false;
   const dstS = p => p._serv ? { id: p._serv.cliente_id, lat: +p._serv.lat, lng: +p._serv.lng, tiempo_servicio_min: +p._serv.duracion_min || 30 } : dst(p);   // paradas de servicio (sin factura) se secuencian con las entregas
@@ -353,8 +380,8 @@ async function rehacerRuta(r, motivo) {
   const peds = S.pedidos.filter(p => p.ruta_id === r.id);
   if (!peds.length && !S.paradas.some(x => x.ruta_id === r.id && x.tipo === 'servicio')) { await DB.remove('paquetes', { ruta_id: r.id }); const man = S.manifiestos.find(m => m.ruta_id === r.id); if (man) { await DB.remove('manifiesto_lineas', { manifiesto_id: man.id }); await DB.remove('manifiestos', { id: man.id }); } await DB.remove('paradas', { ruta_id: r.id }); await DB.remove('rutas', { id: r.id }); await DB.audit('rutas', 'ruta_eliminada', `${r.codigo} quedó sin pedidos y se eliminó · ${motivo}`, ACTOR, false, r.id); return; }
   r._serv = r._serv || S.paradas.filter(x => x.ruta_id === r.id && x.tipo === 'servicio');   // las paradas de servicio no se pierden al rehacer
-  const v = veh(r.vehiculo_id); const t = totalesDe(peds); Object.assign(r, t); r._ped = peds; r.minimo = minimoDe(v); r.bajo_minimo = r.valor < r.minimo;
-  r.limite = cts(t.valor) > cts(maximoDe(v)) ? `excede el monto máximo (B/. ${fmt(t.valor)} de ${fmt(maximoDe(v))})` : null;
+  const v = veh(r.vehiculo_id); const t = totalesDe(peds); Object.assign(r, t); r._ped = peds; r.minimo = minimoDe(v); r.bajo_minimo = cts(r.valor_neto) < cts(r.minimo);
+  r.limite = cts(t.valor_neto) > cts(maximoDe(v)) ? `excede el monto máximo (B/. ${fmt(t.valor_neto)} de ${fmt(maximoDe(v))} sin ITBMS)` : null;
   await secuenciar(r); await DB.remove('paradas', { ruta_id: r.id }); await DB.insert('paradas', r._stops.map(s => Object.assign({ ruta_id: r.id }, s)));
   const pub = r.estado !== 'simulada'; if (pub) { r.version = (+r.version || 1) + 1; r.cambios = (+r.cambios || 0) + 1; }
   const { _ped, _stops, _serv, ...row } = r; await DB.update('rutas', { id: r.id }, row);
@@ -365,8 +392,8 @@ async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = f
   const p = S.pedidos.find(x => x.id === pedId); const dest = S.rutas.find(r => r.id === destId); const orig = S.rutas.find(r => r.id === p.ruta_id);
   if (!dest || !editable(dest)) { toast('La ruta destino ya salió o no existe'); return; }
   if (orig && !editable(orig)) { toast('La ruta origen ya fue liberada'); return; }
-  const w = veh(dest.vehiculo_id); const ok = cabe({ valor: dest.valor }, w, p); const f = Object.keys(ok).find(k => !ok[k]);
-  if (f && !forzar) { toast(`No cabe en ${dest.codigo}: supera ${QN[f]} de ${w.placa} (B/. ${fmt(+dest.valor + +p.valor)} de ${fmt(maximoDe(w))})`); return; }
+  const w = veh(dest.vehiculo_id); const ok = cabe(dest, w, p); const f = Object.keys(ok).find(k => !ok[k]);
+  if (f && !forzar) { toast(`No cabe en ${dest.codigo}: supera ${QN[f]} de ${w.placa} (B/. ${fmt(neto(dest) + neto(p))} de ${fmt(maximoDe(w))} sin ITBMS)`); return; }
   await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, estado: 'planificado', causa: `Anexado a ${dest.codigo} (${motivo})` }); p.ruta_id = dest.id; p.estado = 'planificado';
   if (orig) await rehacerRuta(orig, motivo); await rehacerRuta(dest, motivo);
   const max = +R('cambios_ruta').maximo_dia || 7;
@@ -381,7 +408,7 @@ async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = f
 }
 async function anexarRuta(origId, destId) {
   const orig = S.rutas.find(r => r.id === origId), dest = S.rutas.find(r => r.id === destId); if (!orig || !dest) return; const peds = S.pedidos.filter(p => p.ruta_id === orig.id); const w = veh(dest.vehiculo_id); const t = totalesDe(peds);
-  if (cts(dest.valor) + cts(t.valor) > cts(maximoDe(w))) { toast(`${orig.codigo} no cabe completa en ${dest.codigo}: B/. ${fmt(+dest.valor + t.valor)} supera el máximo de B/. ${fmt(maximoDe(w))} (${w.placa})`); return; }
+  if (cts(neto(dest)) + cts(t.valor_neto) > cts(maximoDe(w))) { toast(`${orig.codigo} no cabe completa en ${dest.codigo}: B/. ${fmt(neto(dest) + t.valor_neto)} sin ITBMS supera el máximo de B/. ${fmt(maximoDe(w))} (${w.placa})`); return; }
   for (const p of peds) await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, causa: `Anexado desde ${orig.codigo} (ruta bajo mínimo)` });
   await loadAll(); const o2 = S.rutas.find(r => r.id === origId), d2 = S.rutas.find(r => r.id === destId); await rehacerRuta(o2, 'anexo de ruta bajo mínimo'); await rehacerRuta(d2, 'anexo de ruta bajo mínimo');
   await DB.remove('alertas', { tipo: 'minimo_ruta' }); await DB.audit('rutas', 'anexo', `${orig.codigo} (${peds.length} pedidos, B/. ${fmt(t.valor)}) anexada a ${dest.codigo}`, ACTOR, false, dest.id);
@@ -421,11 +448,11 @@ async function aprobar() {
 async function avisarBajoMinimo(r) {
   const v = veh(r.vehiculo_id); const peds = S.pedidos.filter(p => p.ruta_id === r.id); const porEj = {};
   peds.forEach(p => { const c = cli(p.cliente_id); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} (${p.numero_factura}, B/. ${fmt(p.valor)})`); });
-  const falta = +r.minimo - +r.valor;
-  for (const [ej, cs] of Object.entries(porEj)) await DB.notificar('telegram', ej, 'ejecutivo', `${r.codigo} bajo el mínimo`, `La ruta ${r.codigo} (${v.placa}, ${tipoVeh(v.tipo)}) lleva B/. ${fmt(r.valor)} y el mínimo es B/. ${fmt(r.minimo)}: faltan B/. ${fmt(falta)}. Tus clientes en esta ruta: ${cs.join('; ')}. ¿Puedes sumar pedidos de la zona ${zona(r.zona_codigo).nombre}?`, 'ruta bajo mínimo (K6)', r.id);
+  const falta = +r.minimo - neto(r);
+  for (const [ej, cs] of Object.entries(porEj)) await DB.notificar('telegram', ej, 'ejecutivo', `${r.codigo} bajo el mínimo`, `La ruta ${r.codigo} (${v.placa}, ${tipoVeh(v.tipo)}) lleva B/. ${fmt(neto(r))} sin ITBMS y el mínimo es B/. ${fmt(r.minimo)}: faltan B/. ${fmt(falta)}. Tus clientes en esta ruta: ${cs.join('; ')}. ¿Puedes sumar pedidos de la zona ${zona(r.zona_codigo).nombre}?`, 'ruta bajo mínimo (K6)', r.id);
   const gc = (S.personas.find(p => p.rol === 'gerente_comercial') || {}).nombre || 'Gerente comercial';
-  await DB.notificar('telegram', gc, 'gerente_comercial', `${r.codigo} bajo el mínimo`, `${r.codigo} · ${v.placa}: B/. ${fmt(r.valor)} de B/. ${fmt(r.minimo)} (faltan ${fmt(falta)}). Ejecutivos notificados: ${Object.keys(porEj).join(', ')}.`, 'ruta bajo mínimo (K6)', r.id);
-  await DB.alerta('minimo_ruta', 'media', `${r.codigo} publicada bajo el mínimo (B/. ${fmt(r.valor)} / ${fmt(r.minimo)})`, `Avisados: ${Object.keys(porEj).join(', ')} y ${gc}.`, 'ruta', gc);
+  await DB.notificar('telegram', gc, 'gerente_comercial', `${r.codigo} bajo el mínimo`, `${r.codigo} · ${v.placa}: B/. ${fmt(neto(r))} sin ITBMS de B/. ${fmt(r.minimo)} (faltan ${fmt(falta)}). Ejecutivos notificados: ${Object.keys(porEj).join(', ')}.`, 'ruta bajo mínimo (K6)', r.id);
+  await DB.alerta('minimo_ruta', 'media', `${r.codigo} publicada bajo el mínimo (B/. ${fmt(neto(r))} / ${fmt(r.minimo)} sin ITBMS)`, `Avisados: ${Object.keys(porEj).join(', ')} y ${gc}.`, 'ruta', gc);
 }
 
 // ===================== CARGUE =====================
@@ -543,12 +570,12 @@ function render() {
   const libresN = S.vehiculos.filter(v => v.activo !== false && !S.rutas.some(r => r.vehiculo_id === v.id && ocupaVehiculo(r, planFecha()))).length;
   $('plan-flota').textContent = `Flota activa ${S.vehiculos.filter(v => v.activo !== false).length} · libres ${libresN}`; if (window.renderFlotaPlan) renderFlotaPlan();
   $('plan-veh').innerHTML = RD.length ? gruposRuta(RD).map(g => cabeceraRuta(g) + g.rutas.map(r => { const v = veh(r.vehiculo_id) || {}; const ped = S.pedidos.filter(p => p.ruta_id === r.id); const min = +r.minimo || minimoDe(v), max = maximoDe(v);
-    const pcMax = max ? Math.min(100, r.valor / max * 100) : 100, exc = cts(r.valor) > cts(max);
-    const vm = Math.min(100, r.valor / min * 100); const otras = S.rutas.filter(o => o.id !== r.id && editable(o));
+    const rn = neto(r), pcMax = max ? Math.min(100, rn / max * 100) : 100, exc = cts(rn) > cts(max);
+    const vm = Math.min(100, rn / min * 100); const otras = S.rutas.filter(o => o.id !== r.id && editable(o));
     return `<div class="card veh" style="--vc:${r.color || v.color}"><div class="hd"><div><h3><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)}</h3><div class="mini">${v.placa} ${tipoVeh(v.tipo)} · ${esc(r.conductor)}${r.ayudante ? ' + ' + esc(r.ayudante) : ''}</div></div><div>${rpill(r.estado)}${r.version > 1 ? ` <span class="pill p-info nodot">v${r.version} · ${r.cambios || 0} cambios</span>` : ''}</div></div>
-    <div class="stack" style="gap:7px"><div><div class="cap"><span>Carga en monto vs máximo del vehículo</span><span class="code ${exc ? 'neg' : ''}">B/. ${fmt(r.valor)} / ${fmt(max)}${exc ? ` · excede B/. ${fmt(r.valor - max)}` : ` · libre B/. ${fmt(max - r.valor)}`}</span></div><div class="bar ${pcMax >= 100 ? 'c' : pcMax >= 85 ? 'w' : ''}"><i style="width:${pcMax}%"></i></div></div><div><div class="cap"><span>Venta vs mínimo de la ruta</span><span class="code">B/. ${fmt(r.valor)} / ${fmt(min)}</span></div><div class="bar ${r.valor >= min ? '' : 'w'}"><i style="width:${vm}%"></i></div></div><div class="mini">Referencia (no limita): ${r.cajas} cajas · ${f1(r.peso_kg)} kg · ${(+r.volumen_m3 || 0).toFixed(2)} m³</div></div>
-    <div class="row" style="margin-top:12px;justify-content:space-between"><span class="mini">${ped.length} facturas · ${f1(r.km_plan)} km · regreso ${r.hora_fin_prevista || '—'}</span>${r.valor < min ? `<span class="pill p-warn">Bajo mínimo · faltan B/. ${fmt(min - r.valor)}</span>` : '<span class="pill p-ok">Cumple mínimo</span>'}${r.limite ? `<span class="pill p-mut">Llena por ${esc(r.limite)}</span>` : ''}</div>
-    ${r.valor < min && editable(r) && otras.length ? `<div class="row" style="margin-top:8px"><select class="xs" data-anexr="${r.id}"><option value="">Anexar ruta completa a…</option>${otras.map(o => `<option value="${o.id}">${o.codigo} · ${(veh(o.vehiculo_id) || {}).placa} · B/. ${fmt(o.valor)}/${fmt(maximoDe(veh(o.vehiculo_id)))}</option>`).join('')}</select><span class="mini">${esc(sugerenciaAnexo(r) ? 'Sugerida: ' + sugerenciaAnexo(r) : 'Ninguna ruta tiene espacio para toda la carga')}</span></div>` : ''}</div>`; }).join('')).join('') : `<div class="card empty" style="grid-column:1/-1">Primero valida los pedidos; luego genera la propuesta. El motor llena cada vehículo hasta su monto máximo (B/.) y avisa cuando una ruta no alcanza la venta mínima.</div>`;
+    <div class="stack" style="gap:7px"><div><div class="cap"><span>Carga sin ITBMS vs máximo del vehículo</span><span class="code ${exc ? 'neg' : ''}">B/. ${fmt(rn)} / ${fmt(max)}${exc ? ` · excede B/. ${fmt(rn - max)}` : ` · libre B/. ${fmt(max - rn)}`}</span></div><div class="bar ${pcMax >= 100 ? 'c' : pcMax >= 85 ? 'w' : ''}"><i style="width:${pcMax}%"></i></div></div><div><div class="cap"><span>Venta vs mínimo de la ruta</span><span class="code">B/. ${fmt(rn)} / ${fmt(min)}</span></div><div class="bar ${cts(rn) >= cts(min) ? '' : 'w'}"><i style="width:${vm}%"></i></div></div><div class="mini">Referencia (no limita): ${r.cajas} cajas · ${f1(r.peso_kg)} kg · ${(+r.volumen_m3 || 0).toFixed(2)} m³</div></div>
+    <div class="row" style="margin-top:12px;justify-content:space-between"><span class="mini">${ped.length} facturas · ${f1(r.km_plan)} km · regreso ${r.hora_fin_prevista || '—'}</span>${cts(rn) < cts(min) ? `<span class="pill p-warn">Bajo mínimo · faltan B/. ${fmt(min - rn)}</span>` : '<span class="pill p-ok">Cumple mínimo</span>'}${r.limite ? `<span class="pill p-mut">Llena por ${esc(r.limite)}</span>` : ''}</div>
+    ${cts(rn) < cts(min) && editable(r) && otras.length ? `<div class="row" style="margin-top:8px"><select class="xs" data-anexr="${r.id}"><option value="">Anexar ruta completa a…</option>${otras.map(o => `<option value="${o.id}">${o.codigo} · ${(veh(o.vehiculo_id) || {}).placa} · B/. ${fmt(neto(o))}/${fmt(maximoDe(veh(o.vehiculo_id)))}</option>`).join('')}</select><span class="mini">${esc(sugerenciaAnexo(r) ? 'Sugerida: ' + sugerenciaAnexo(r) : 'Ninguna ruta tiene espacio para toda la carga')}</span></div>` : ''}</div>`; }).join('')).join('') : `<div class="card empty" style="grid-column:1/-1">Primero valida los pedidos; luego genera la propuesta. El motor llena cada vehículo hasta su monto máximo (B/.) y avisa cuando una ruta no alcanza la venta mínima.</div>`;
   $('plan-detail').innerHTML = RD.length ? gruposRuta(RD).map(g => cabeceraRuta(g) + g.rutas.map(r => { const v = veh(r.vehiculo_id) || {}; const st = S.paradas.filter(p => p.ruta_id === r.id).sort((a, b) => a.secuencia - b.secuencia); const otras = S.rutas.filter(o => o.id !== r.id && editable(o)); return `<h3 style="margin:12px 0 8px;color:${r.color || v.color}"><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)} · ${v.placa} ${tipoVeh(v.tipo)}</h3><div class="tw"><table><thead><tr><th class="num">#</th><th>Parada</th><th>Tipo</th><th>Ventana</th><th class="num">ETA</th><th class="num">Km tramo</th><th class="num">Servicio</th><th>Estado</th><th>${editable(r) ? 'Cambio (B8)' : ''}</th></tr></thead><tbody>${st.map(s => { const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? S.pedidos.find(x => x.id === s.pedido_id) : null; return `<tr><td class="num">${s.secuencia}</td><td>${c ? `<b>${esc(c.nombre)}</b> <span class="mini">${p ? p.numero_factura + ' · ' + p.cajas + ' cajas' : ''}</span>${p && +p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}` : esc(s.notas)}</td><td>${s.tipo === 'servicio' && typeof svEtiqueta === 'function' ? `<span class="pill p-info nodot">${esc(svEtiqueta(s))}</span>` : spill(s.tipo)}</td><td class="code">${s.ventana_inicio ? s.ventana_inicio + '–' + s.ventana_fin : '—'}</td><td class="num">${s.eta}${(s.notas || '').includes('FUERA') ? ' <span class="pill p-crit nodot">fuera</span>' : (s.notas || '').includes('Espera') ? ' <span class="pill p-info nodot">espera</span>' : ''}</td><td class="num">${f1(s.km_tramo)}</td><td class="num">${s.duracion_min}′</td><td>${stpill(s.estado)}</td><td>${p && editable(r) && otras.length ? `<select class="xs" data-mover="${p.id}"><option value="">Mover a…</option>${otras.map(o => `<option value="${o.id}">${o.codigo} · ${esc(o.color_nombre || '')} · ${(veh(o.vehiculo_id) || {}).placa || ''}</option>`).join('')}<option value="__diferir">Diferir a mañana</option></select>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`; }).join('')).join('') : `<div class="empty">Genera la propuesta para ver la secuencia de paradas.</div>`;
   document.querySelectorAll('[data-resolver]').forEach(b => b.onclick = () => resolverExcepcion(b.dataset.resolver)); document.querySelectorAll('[data-dif]').forEach(b => b.onclick = () => diferir(b.dataset.dif)); document.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => promesaPago(b.dataset.pp));
   document.querySelectorAll('[data-ubic]').forEach(a => a.onclick = e => { e.preventDefault(); corregirUbicacion(a.dataset.ubic); });

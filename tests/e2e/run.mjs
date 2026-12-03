@@ -40,6 +40,22 @@ psql(['-f', `${ROOT}/tests/sql/00_supabase_emul.sql`]);
 psql(['-f', `${ROOT}/supabase/dgp_mvp_completo.sql`]);
 psql(['-f', `${ROOT}/supabase/v3_produccion.sql`]);
 psql(['-f', `${ROOT}/supabase/v3_produccion.sql`]); // idempotencia
+// Migraciones posteriores a la v3, en el orden de supabase/migraciones/ORDEN.txt y dos veces (idempotencia), igual que en producción.
+// Fuera las marcadas «solo-produccion» (la limpieza puntual de la demo del 30-oct borra los datos que usan las pruebas).
+const ORDEN = fs.readFileSync(`${ROOT}/supabase/migraciones/ORDEN.txt`, 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+const MIGRACIONES = ORDEN.filter(l => !/\bsolo-produccion\b/.test(l)).map(l => l.split(/\s+/)[0]);
+const sinOrden = fs.readdirSync(`${ROOT}/supabase/migraciones`).filter(f => /^\d{4}-.*\.sql$/.test(f) && !ORDEN.some(l => l.split(/\s+/)[0] === f));
+if (sinOrden.length) throw new Error(`Migraciones fuera de ORDEN.txt: ${sinOrden.join(', ')}`);
+for (let i = 0; i < 2; i++) for (const f of MIGRACIONES) psql(['-f', `${ROOT}/supabase/migraciones/${f}`]);
+// Datos de la prueba: la flota real (migración del 17-nov) llega sin conductores y los vehículos demo, que los tenían, quedan
+// inactivos. Se asignan los conductores demo a la flota real; Luis Herrera (el conductor de las pruebas) va en el camión grande,
+// que el motor llena primero, así que siempre tiene ruta.
+sql(`update vehiculos v set conductor = x.c, ayudante = x.a from (values ('DE2623','Luis Herrera','Omar Cedeño'),('DE9093','Ana Morales','Rubén Díaz'),
+  ('CY1330','José Batista','Kevin Soto'),('ED1349','Carlos Pinzón','Iván Mendoza'),('DE4837','Edwin Castillo','Yariel Pérez'),('DI1897','Ricardo Vargas','Luis Quintero'),
+  ('DI5317','Abdiel Gómez',null)) as x(p, c, a) where v.placa = x.p`);
+// El aviso de WhatsApp al salir de bodega existe pero DGP lo apagó el 27-nov (regla avisos_cliente.salida). Las pruebas lo encienden
+// para seguir cubriendo la plantilla dgp_salida_ruta y el envío real a Meta.
+sql(`update reglas set valor = jsonb_set(valor, '{salida}', 'true') where clave = 'avisos_cliente'`);
 sql(`insert into auth.users (email, encrypted_password, raw_app_meta_data) values ('admin@dgp.test', crypt('Inicial12345', gen_salt('bf')), '{"rol":"admin","activo":true,"nombre":"Miguel Admin"}')`);
 sql(`update perfiles set debe_cambiar_clave = true where email = 'admin@dgp.test'`);
 
@@ -148,8 +164,9 @@ await prueba('Planificador valida, genera propuesta y publica rutas', async () =
   await plan.click('.nav button[data-v=pedidos]'); await plan.click('#b-validar');
   await hasta(() => +sql(`select count(*) from pedidos where estado <> 'pendiente_validar'`) > 0, 20000, 'no validó');
   await plan.click('.nav button[data-v=plan]'); await plan.click('#b-plan');
-  await hasta(() => +sql(`select count(*) from rutas`) > 0, 60000, 'no generó rutas');
-  await espera(1500); await plan.click('#b-aprobar');
+  // La semilla ya trae rutas demo: hay que esperar a la PROPUESTA (rutas simuladas) y a que el motor termine (botón habilitado)
+  await hasta(() => +sql(`select count(*) from rutas where estado = 'simulada'`) > 0, 60000, 'no generó la propuesta');
+  await plan.waitForSelector('#b-aprobar:not([disabled])', { timeout: 60000 }); await plan.click('#b-aprobar');
   await hasta(() => +sql(`select count(*) from rutas where estado = 'publicada'`) > 0, 30000, 'no publicó');
   assert(sql(`select count(*) from auditoria where actor='Pedro Planificador' and entidad='rutas'`) !== '0', 'acciones sin actor real en auditoría');
 }, plan);
@@ -291,7 +308,8 @@ await prueba('Salida de ruta: avisos de WhatsApp a clientes con plantilla y env�
   await hasta(() => mock.meta.enviados.length > antes, 15000, 'Meta no recibió mensajes');
   const m = mock.meta.enviados[mock.meta.enviados.length - 1].body; assert(m.type === 'template' && m.template.name === 'dgp_salida_ruta' && m.template.components[0].parameters.length === 3, 'payload de plantilla incorrecto: ' + JSON.stringify(m));
   assert(/^507\d{8}$/.test(m.to), 'teléfono sin formato E.164: ' + m.to);
-  assert(sql(`select count(*) from notificaciones where canal='whatsapp_cliente' and estado='pendiente'`) === '0', 'quedaron avisos pendientes');
+  // El despachador procesa por tandas: se espera a que no quede ninguno pendiente (antes se comprobaba al primer envío)
+  await hasta(() => sql(`select count(*) from notificaciones where canal='whatsapp_cliente' and estado='pendiente'`) === '0', 30000, 'quedaron avisos pendientes');
 }, cond);
 await prueba('Webhook de Meta: firma obligatoria y estados entregado/leído', async () => {
   const wamid = sql(`select wa_message_id from notificaciones where wa_message_id is not null limit 1`);
@@ -311,7 +329,8 @@ await prueba('Conductor entrega, registra no-entrega, combustible y demora sin e
   await cond.evaluate(async () => { await cerrarParada(curStop(), 'total'); });
   await cond.evaluate(async () => { const s = curStop(); if (s) { await checkin(s); render(); } });
   if (await cond.$('#f-causa')) await cond.evaluate(async () => { await cerrarParada(curStop(), 'no'); });
-  await cond.evaluate(async () => { await combustible(); await demora(); });
+  // En producción el conductor teclea litros, costo y estación (los diálogos ya no traen valores de ejemplo)
+  await cond.evaluate(async () => { const r = { 'Litros cargados': '38', 'Costo B/.': '37.24', 'Estación de servicio': 'Terpel Costa del Este' }; const op = window.prompt; window.prompt = (m, d) => r[m] ?? d; try { await combustible(); } finally { window.prompt = op; } await demora(); });
   await espera(1500);
   const r = await cond.evaluate(() => ({ cola: Q.list().length, muertos: Q.dead().map(x => x.table + ': ' + x.error) }));
   assert(r.cola === 0 && r.muertos.length === 0, 'eventos sin sincronizar: ' + JSON.stringify(r));

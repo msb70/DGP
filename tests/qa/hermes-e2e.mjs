@@ -60,12 +60,13 @@ export async function hermes(h) {
   const evs = tipo => +sql(`select count(*) from eventos where ruta_id='${rid}' and tipo='${tipo}'`);
   const toastNoGuardo = async () => /No se pudo guardar/.test(await cond.evaluate(() => document.getElementById('toast').textContent));
 
+  // Campos del formulario del conductor según la app de noviembre: combustible en lista cerrada (21-nov) y causa de parcial del catálogo (20-nov).
   await prueba('DATA-001: salida rechazada no avisa a clientes ni registra el evento', async () => {
-    await cond.evaluate(async () => { qaCampos('<input id="f-odo" value="1000"><input id="f-comb" value="lleno">'); const fix = qaRomper('update', t => t === 'rutas'); try { await salida(); } finally { fix(); } });
+    await cond.evaluate(async () => { qaCampos('<input id="f-odo" value="1000"><input id="f-comb" value="Lleno">'); const fix = qaRomper('update', t => t === 'rutas'); try { await salida(); } finally { fix(); } });
     assert(sql(`select estado from rutas where id='${rid}'`) === 'liberada', 'la ruta cambió pese al rechazo');
     assert(evs('salida') === 0 && sql(`select count(*) from notificaciones where ruta_id='${rid}'`) === '0', 'siguió con los pasos siguientes tras el rechazo');
     assert(await toastNoGuardo(), 'no mostró el error al conductor');
-    await cond.evaluate(async () => { qaCampos('<input id="f-odo" value="1000"><input id="f-comb" value="lleno">'); await salida(); });
+    await cond.evaluate(async () => { qaCampos('<input id="f-odo" value="1000"><input id="f-comb" value="Lleno">'); await salida(); });
     assert(sql(`select estado from rutas where id='${rid}'`) === 'en_ruta', 'la salida legítima no se guardó');
   }, cond);
   await prueba('DATA-001: check-in rechazado no deja la parada en sitio ni registra evento', async () => {
@@ -79,7 +80,7 @@ export async function hermes(h) {
     const r = await cond.evaluate(async ({ sid, sku }) => {
       let llamadas = 0; const old = DB.rpc; DB.rpc = async (...a) => { llamadas++; return old.apply(DB, a); };
       const msgs = [];
-      try { for (const v of ['-1', '4', '1.5', '']) { qaCampos(`<input id="f-rec" value="QA"><select id="f-causa"><option>Cliente cerrado</option></select><input data-q="${sku}" data-req="3" value="${v}">`); await cerrarParada(S.paradas.find(s => s.id === sid), 'parcial'); msgs.push(document.getElementById('toast').textContent); } }
+      try { for (const v of ['-1', '4', '1.5', '']) { qaCampos(`<input id="f-rec" value="QA"><select id="f-causa-p"><option value="faltante">Faltante</option></select><input id="f-nota-p" value=""><input data-q="${sku}" data-req="3" value="${v}">`); await cerrarParada(S.paradas.find(s => s.id === sid), 'parcial'); msgs.push(document.getElementById('toast').textContent); } }
       finally { DB.rpc = old; } return { llamadas, msgs };
     }, { sid, sku });
     obs.parcialInvalida = r;
@@ -95,10 +96,10 @@ export async function hermes(h) {
     assert(sql(`select estado from paradas where id='${sid}'`) === 'atendida' && sql(`select estado from pedidos where id='${pid}'`) === 'entregado', 'la entrega legítima no se guardó: ' + ok);
   }, cond);
   await prueba('DATA-001: cierre de ruta rechazado no la cierra ni registra la llegada', async () => {
-    await cond.evaluate(async () => { qaCampos('<input id="f-odo2" value="1100">'); const fix = qaRomper('update', t => t === 'rutas'); try { await llegada(); } finally { fix(); } });
+    await cond.evaluate(async () => { qaCampos('<input id="f-odo2" value="1100"><select id="f-comb2"><option>Lleno</option></select>'); const fix = qaRomper('update', t => t === 'rutas'); try { await llegada(); } finally { fix(); } });
     assert(sql(`select estado from rutas where id='${rid}'`) === 'en_ruta' && evs('llegada') === 0, 'cerró la ruta pese al rechazo');
     assert(await toastNoGuardo(), 'no avisó');
-    await cond.evaluate(async () => { qaCampos('<input id="f-odo2" value="1100">'); await llegada(); try { localStorage.removeItem(Q.key + '_err'); } catch (e) { } });
+    await cond.evaluate(async () => { qaCampos('<input id="f-odo2" value="1100"><select id="f-comb2"><option>Lleno</option></select>'); await llegada(); try { localStorage.removeItem(Q.key + '_err'); } catch (e) { } });
     assert(sql(`select estado || '|' || odometro_llegada::int from rutas where id='${rid}'`) === 'cerrada|1100', 'cierre legítimo no guardado');
   }, cond);
 

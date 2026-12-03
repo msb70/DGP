@@ -1,5 +1,5 @@
 // deno test tests/edge  · funciones puras de las Edge Functions (mapeo Zoho y mensajes de WhatsApp)
-import { mapArticulo, mapCliente, mapPedido, paqueteZoho, diagnosticoLineas, ACTUALIZABLE, buscarPaquete, buscarComentarioDespacho, comentarioEnvio } from "../../supabase/functions/zoho/mapeo.ts";
+import { mapArticulo, mapCliente, mapPedido, netoSinItbms, paqueteZoho, diagnosticoLineas, ACTUALIZABLE, buscarPaquete, buscarComentarioDespacho, comentarioEnvio } from "../../supabase/functions/zoho/mapeo.ts";
 import { analizarToken, payload, validarEntrada } from "../../supabase/functions/whatsapp/lib.ts";
 const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} ≠ ${JSON.stringify(b)}`); };
 
@@ -19,6 +19,13 @@ Deno.test("pedido: cajas por unidad y artículos desconocidos", () => {
   const m = mapPedido(so, "cli", { A: { peso_kg: 2, volumen_m3: 0.01, unidades_por_caja: 12 } }, { unidad_zoho: "unidad" });
   eq([m.pedido.cajas, m.pedido.peso_kg, m.desconocidos], [4, 6, ["B"]], "3 cajas de A + 1 de B; B desconocido");
   eq(ACTUALIZABLE.has("planificado"), false, "pedido planificado no se pisa");
+});
+Deno.test("monto sin ITBMS: total − impuesto, desglose de impuestos y sin dato", () => {
+  eq(netoSinItbms({ total: 1070, tax_total: 70 }), 1000, "total con 7 %");
+  eq(netoSinItbms({ total: "535.00", taxes: [{ tax_amount: 30 }, { tax_amount: 5 }] }), 500, "suma del desglose");
+  eq(netoSinItbms({ total: 200, tax_total: 0 }), 200, "exento");
+  eq(netoSinItbms({ total: 200 }), null, "sin dato de impuesto: la plataforma usa el total");
+  eq(mapPedido({ salesorder_id: 1, salesorder_number: "SO-1", total: 1070, tax_total: 70, line_items: [] }, "c", {}).pedido.valor_neto, 1000, "mapPedido lleva valor_neto");
 });
 Deno.test("paquete Zoho usa cantidades verificadas y omite líneas en cero", () => {
   const p = paqueteZoho({ line_items: [{ sku: "A", quantity: 10, line_item_id: "L1" }, { sku: "B", quantity: 5, line_item_id: "L2" }] }, { numero: "PQ-1", lineas: [{ sku: "A", mercancia: 8 }, { sku: "B", mercancia: 0 }] });

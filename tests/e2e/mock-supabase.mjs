@@ -8,6 +8,8 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import pg from 'pg';
+// Como PostgREST: date sale como 'AAAA-MM-DD' (node-pg lo convertía en Date → '…T23:00:00.000Z' y el front no reconocía las rutas de hoy).
+pg.types.setTypeParser(1082, v => v);
 
 export const JWT_SECRET = 'secreto-de-pruebas-dgp-local-0123456789';
 const b64u = b => Buffer.from(b).toString('base64url');
