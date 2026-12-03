@@ -12,7 +12,7 @@ const assert = (c, m) => { if (!c) throw Error(m); };
 
 // ---- piezas reales del código ----
 const linea = (src, re) => { const l = src.split('\n').find(x => re.test(x)); if (!l) throw Error('no encontrado ' + re); return l; };
-const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'minimoDe', 'maximoDe', 'cts', 'neto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS'];
+const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS'];
 const piezas = consts.map(n => linea(app, new RegExp(`^const ${n} = `)));
 piezas.push(linea(app, /^function cabe\(/), linea(app, /^function totalesDe\(/), linea(app, /^function sugerenciaAnexo\(/));
 piezas.push(app.slice(app.indexOf('function repartirMinimos('), app.indexOf('async function planificar()')));
@@ -43,7 +43,7 @@ const flotaDGP = () => [
 ];
 let nso = 0;
 const ped = (valor, zona = 'R1', extra = {}) => ({ id: 'p' + (++nso), numero_so: 'SO-' + String(nso).padStart(3, '0'), numero_factura: 'F' + nso, cliente_id: zona === 'R1' ? 'c1' : 'c2', zona_codigo: zona, estado: 'elegible', prioridad: 3, valor, cajas: 5, peso_kg: 50, volumen_m3: 0.2, ...extra });
-const cargaPorVeh = (db, S) => Object.fromEntries(db.rutas.map(r => [S.vehiculos.find(v => v.id === r.vehiculo_id).placa, +(+r.valor_neto).toFixed(2)]));
+const cargaPorVeh = (db, S) => Object.fromEntries(db.rutas.map(r => [S.vehiculos.find(v => v.id === r.vehiculo_id).placa, +(+r.valor).toFixed(2)]));
 
 await test('maximoDe/minimoDe: valores del vehículo, regla general y respaldo fijo', () => {
   const { ctx } = motor({ vehiculos: [], pedidos: [], reglas: { maximo_ruta: { panel: 3600, camion: 8100 }, minimo_ruta: { panel: 2500, camion: 5000 } } });
@@ -126,15 +126,16 @@ await test('Reparto: si no alcanza para todos los mínimos, no deja a nadie bajo
   assert(a.t.valor_neto >= 5000, 'el camión cedió por debajo de su mínimo: ' + a.t.valor_neto);
   assert(a.t.valor_neto + b.t.valor_neto === 6000, 'se perdió monto');
 });
-await test('ITBMS: la capacidad usa valor_neto; el total con impuesto no la consume', async () => {
+await test('ITBMS: la capacidad se mide CON ITBMS (total); valor_neto es solo informativo', async () => {
   const { ctx } = motor({ vehiculos: [], pedidos: [] }); const v = { tipo: 'panel_baja', cap_valor: 3500 };
-  assert(ctx.cabe({ valor: 3600, valor_neto: 3400 }, v, { valor: 107, valor_neto: 100 }).valor === true, '3.400 + 100 sin ITBMS = 3.500 rechazado');
-  assert(ctx.cabe({ valor: 0 }, v, { valor: 3600 }).valor === false, 'sin valor_neto debe usar el total (prudente)');
-  // 8 órdenes de 1.070 con ITBMS (1.000 netas) = 8.000 netas: caben enteras en el camión
+  assert(ctx.cabe({ valor: 3400, valor_neto: 3177.57 }, v, { valor: 107, valor_neto: 100 }).valor === false, '3.400 + 107 con ITBMS = 3.507 debe superar 3.500');
+  assert(ctx.cabe({ valor: 3393 }, v, { valor: 107, valor_neto: 100 }).valor === true, '3.393 + 107 = 3.500 exacto rechazado');
+  // 8 órdenes de 1.070 con ITBMS (1.000 netas) = 8.560: ya no caben enteras en el camión (máx 8.000 con ITBMS)
   const pedidos = Array.from({ length: 8 }, () => ped(1070, 'R1', { valor_neto: 1000 }));
   const m = motor({ vehiculos: flotaDGP(), pedidos }); await m.ctx.planificar();
-  const c = cargaPorVeh(m.db, m.S); assert(c.DE2623 === 8000 && Object.keys(c).length === 1, 'asignación: ' + JSON.stringify(c));
-  assert(m.db.rutas[0].valor === 8560, 'la ruta debe guardar también el total con ITBMS: ' + m.db.rutas[0].valor);
+  const c = cargaPorVeh(m.db, m.S);
+  assert(Object.keys(c).length === 2 && Object.values(c).every(x => x <= 8000), 'debe repartir en 2 viajes por el total con ITBMS: ' + JSON.stringify(c));
+  assert(m.db.rutas.every(r => r.valor_neto < r.valor), 'la ruta debe guardar también el monto sin ITBMS (informativo)');
 });
 await test('Migración: DE2623 5.000–8.000, demás 2.500–3.500, regla maximo_ruta y una sola carga', () => {
   assert(/cap_valor = 8000, min_valor = 5000 where placa = 'DE2623'/.test(sql), 'camión');

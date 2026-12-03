@@ -122,18 +122,18 @@ function renderFueraPlan() {
   const grupos = Object.keys(FUERA).map(k => ({ k, items: fuera.filter(x => x.k === k).map(x => x.p) })).filter(g => g.items.length);
   const cap = grupos.filter(g => ['no_cabe', 'sin_vehiculo'].includes(g.k)); const tc = totalesDe(cap.flatMap(g => g.items));
   const destinos = S.rutas.filter(editable);
-  const fila = (p, k) => { const c = cli(p.cliente_id) || {}; const z = zona(zonaPed(p)); const accion = ['sin_vehiculo', 'otro'].includes(k) && destinos.length && puede('planificar') ? `<select class="xs" data-fanexar="${p.id}"><option value="">Anexar a ruta…</option>${destinos.map(r => { const v = veh(r.vehiculo_id) || {}; const ok = cabe(r, v, p); const lleno = !ok.valor; return `<option value="${r.id}" ${lleno ? 'disabled' : ''}>${esc(r.codigo)} · ${esc(v.placa || '')} · ${lleno ? 'sin espacio' : `libre B/. ${fmt(maximoDe(v) - neto(r))}`}</option>`; }).join('')}</select>` : '';
-    return `<tr><td class="code"><b>${esc(p.numero_factura || p.numero_so)}</b><br><span class="mini">${esc(p.numero_so)}</span></td><td>${esc(c.nombre || '')}</td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}">${esc((z.nombre || '').split(' ·')[0])}</span></td><td class="num">${n0(p.cajas)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${fmt(neto(p))}</td><td class="note">${esc(p.causa || FUERA[k][2])}</td><td>${accion}</td></tr>`; };
-  const tabla = g => `<div class="tw"><table><thead><tr><th>Factura</th><th>Cliente</th><th>Ruta</th><th class="num">Cajas</th><th class="num">Kg</th><th class="num">B/. sin ITBMS</th><th>Por qué</th><th></th></tr></thead><tbody>${g.items.sort((a, b) => +b.valor - +a.valor).map(p => fila(p, g.k)).join('')}</tbody></table></div>`;
+  const fila = (p, k) => { const c = cli(p.cliente_id) || {}; const z = zona(zonaPed(p)); const accion = ['sin_vehiculo', 'otro'].includes(k) && destinos.length && puede('planificar') ? `<select class="xs" data-fanexar="${p.id}"><option value="">Anexar a ruta…</option>${destinos.map(r => { const v = veh(r.vehiculo_id) || {}; const ok = cabe(r, v, p); const lleno = !ok.valor; return `<option value="${r.id}" ${lleno ? 'disabled' : ''}>${esc(r.codigo)} · ${esc(v.placa || '')} · ${lleno ? 'sin espacio' : `libre B/. ${fmt(maximoDe(v) - monto(r))}`}</option>`; }).join('')}</select>` : '';
+    return `<tr><td class="code"><b>${esc(p.numero_factura || p.numero_so)}</b><br><span class="mini">${esc(p.numero_so)}</span></td><td>${esc(c.nombre || '')}</td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}">${esc((z.nombre || '').split(' ·')[0])}</span></td><td class="num">${n0(p.cajas)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${fmt(monto(p))}</td><td class="note">${esc(p.causa || FUERA[k][2])}</td><td>${accion}</td></tr>`; };
+  const tabla = g => `<div class="tw"><table><thead><tr><th>Factura</th><th>Cliente</th><th>Ruta</th><th class="num">Cajas</th><th class="num">Kg</th><th class="num">B/.</th><th>Por qué</th><th></th></tr></thead><tbody>${g.items.sort((a, b) => +b.valor - +a.valor).map(p => fila(p, g.k)).join('')}</tbody></table></div>`;
   box.innerHTML = `<div class="hd"><div><h2>Lo que no entra en la propuesta de hoy</h2><div class="sub">Cada pedido que se queda en bodega, con el motivo concreto. Los de capacidad se resuelven activando o marcando más vehículos (arriba), anexándolos a una ruta con espacio o corrigiendo el pedido en Zoho.</div></div>
-    ${cap.length ? `<span class="pill p-crit nodot">${(n => n === 1 ? '1 pedido no cabe' : n + ' pedidos no caben')(cap.reduce((s, g) => s + g.items.length, 0))} · ${n0(tc.cajas)} cajas · ${n0(tc.peso_kg)} kg · B/. ${fmt(tc.valor_neto)} sin ITBMS</span>` : '<span class="pill p-ok nodot">Todo lo que sale hoy cabe en los camiones</span>'}</div>
-    ${grupos.map(g => { const t = totalesDe(g.items); const abierto = ['no_cabe', 'sin_vehiculo'].includes(g.k); return `<details class="fuera" ${abierto ? 'open' : ''}><summary><span class="pill ${FUERA[g.k][1]} nodot">${FUERA[g.k][0]}</span> <b>${g.items.length}</b> ${g.items.length === 1 ? 'pedido' : 'pedidos'} · ${n0(t.cajas)} cajas · ${n0(t.peso_kg)} kg · B/. ${fmt(t.valor_neto)} sin ITBMS <span class="mini">— ${FUERA[g.k][2]}</span></summary>${tabla(g)}</details>`; }).join('') || '<div class="empty">Todos los pedidos elegibles están en la propuesta.</div>'}`;
+    ${cap.length ? `<span class="pill p-crit nodot">${(n => n === 1 ? '1 pedido no cabe' : n + ' pedidos no caben')(cap.reduce((s, g) => s + g.items.length, 0))} · ${n0(tc.cajas)} cajas · ${n0(tc.peso_kg)} kg · B/. ${fmt(tc.valor)}</span>` : '<span class="pill p-ok nodot">Todo lo que sale hoy cabe en los camiones</span>'}</div>
+    ${grupos.map(g => { const t = totalesDe(g.items); const abierto = ['no_cabe', 'sin_vehiculo'].includes(g.k); return `<details class="fuera" ${abierto ? 'open' : ''}><summary><span class="pill ${FUERA[g.k][1]} nodot">${FUERA[g.k][0]}</span> <b>${g.items.length}</b> ${g.items.length === 1 ? 'pedido' : 'pedidos'} · ${n0(t.cajas)} cajas · ${n0(t.peso_kg)} kg · B/. ${fmt(t.valor)} <span class="mini">— ${FUERA[g.k][2]}</span></summary>${tabla(g)}</details>`; }).join('') || '<div class="empty">Todos los pedidos elegibles están en la propuesta.</div>'}`;
   box.querySelectorAll('[data-fanexar]').forEach(x => x.onchange = () => x.value && moverPedido(x.dataset.fanexar, x.value, 'anexo de pedido que no cabía'));
 }
 
 /* ---------- Datos de la simulación ---------- */
 function capDe(v) { return { valor: maximoDe(v) }; }                // 3-dic-2026: capacidad por monto de las órdenes
-function fraccion(t, cap) { return cap.valor ? neto(t) / cap.valor : 0; }      // sin ITBMS
+function fraccion(t, cap) { return cap.valor ? monto(t) / cap.valor : 0; }      //
 function llenadoDe(r, v) { return fraccion(totalesDe(S.pedidos.filter(p => p.ruta_id === r.id)), capDe(v || veh(r.vehiculo_id) || {})); }
 function viajeSim(r) {
   const v = veh(r.vehiculo_id) || {}; const cap = capDe(v);
@@ -176,7 +176,7 @@ function simPintar(vacio) {
     <label class="mini">Velocidad <select class="xs" id="sim-vel">${[0.5, 1, 2, 4].map(x => `<option value="${x}" ${x === vel ? 'selected' : ''}>${x}×</option>`).join('')}</select></label><button class="btn sm sec" id="sim-x" title="Cerrar simulación">✕</button></div></div>
     <div class="tabs" id="sim-tabs"><button data-g="__todas" class="${FLOTA.sim.grupo === '__todas' ? 'on' : ''}">Todas las rutas</button>${gs.map(g => `<button data-g="${esc(g.z)}" class="${FLOTA.sim.grupo === g.z ? 'on' : ''}"><span class="swatch" style="background:${g.zona.color || '#64748B'}"></span>${esc((g.zona.nombre || g.z).split(' ·')[0])}</button>`).join('')}</div>
     ${vis.map(g => `<div class="sim-grupo">${cabeceraRuta(g)}<div class="sim-trips">${g.rutas.map(r => tarjetaSim(viajeSim(r), g, vacio)).join('')}</div>${quedanEnBodega(g)}</div>`).join('')}
-    ${sinCarga.length ? `<div class="sim-grupo"><div class="grupo-ruta" style="display:flex;gap:10px;align-items:center;margin:14px 0 2px;padding:8px 12px;border-left:6px solid #94A3B8;background:#94A3B814;border-radius:8px"><b>Vehículos seleccionados sin carga</b><span class="mini">quedan libres hoy</span></div><div class="sim-trips">${sinCarga.map(v => `<div class="sim-trip libre" style="--vc:${v.color || '#94A3B8'}"><div class="sim-th"><b>${esc(v.placa)}</b> <span class="mini">${esc(tipoVeh(v.tipo))} · ${esc(v.conductor || '')}</span></div>${camion({ v, cap: capDe(v), pasos: [], final: 0 }, true)}<div class="sim-left">Libre: <b>B/. ${fmt(maximoDe(v))}</b> en órdenes sin ITBMS</div></div>`).join('')}</div></div>` : ''}`;
+    ${sinCarga.length ? `<div class="sim-grupo"><div class="grupo-ruta" style="display:flex;gap:10px;align-items:center;margin:14px 0 2px;padding:8px 12px;border-left:6px solid #94A3B8;background:#94A3B814;border-radius:8px"><b>Vehículos seleccionados sin carga</b><span class="mini">quedan libres hoy</span></div><div class="sim-trips">${sinCarga.map(v => `<div class="sim-trip libre" style="--vc:${v.color || '#94A3B8'}"><div class="sim-th"><b>${esc(v.placa)}</b> <span class="mini">${esc(tipoVeh(v.tipo))} · ${esc(v.conductor || '')}</span></div>${camion({ v, cap: capDe(v), pasos: [], final: 0 }, true)}<div class="sim-left">Libre: <b>B/. ${fmt(maximoDe(v))}</b> en órdenes</div></div>`).join('')}</div></div>` : ''}`;
   $('sim-cargar').onclick = () => simCargar(); $('sim-rec').onclick = () => simRecorrer(); $('sim-fin').onclick = () => { FLOTA.sim.token++; FLOTA.sim.fase = 'lista'; simPintar(false); };
   $('sim-vel').onchange = e => { FLOTA.sim.vel = +e.target.value; };
   $('sim-x').onclick = () => { FLOTA.sim.token++; FLOTA.sim.fase = 'lista'; FLOTA.sim.abierta = false; c.style.display = 'none'; c.innerHTML = ''; };
@@ -185,21 +185,21 @@ function simPintar(vacio) {
 function quedanEnBodega(g) {
   const ps = S.pedidos.filter(p => !p.ruta_id && zonaPed(p) === g.z && ['no_cabe', 'sin_vehiculo'].includes(motivoFuera(p))); if (!ps.length) return '';
   const t = totalesDe(ps);
-  return `<div class="sim-fuera"><b>Se ${ps.length === 1 ? 'queda' : 'quedan'} en bodega: ${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'} · B/. ${fmt(t.valor_neto)} sin ITBMS</b><ul>${ps.sort((a, b) => +b.valor - +a.valor).map(p => `<li><span class="code">${esc(p.numero_factura || p.numero_so)}</span> ${esc(((cli(p.cliente_id) || {}).nombre || '').slice(0, 28))} · ${n0(p.cajas)} cj — <span class="mini">${esc(p.causa || '')}</span></li>`).join('')}</ul></div>`;
+  return `<div class="sim-fuera"><b>Se ${ps.length === 1 ? 'queda' : 'quedan'} en bodega: ${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'} · B/. ${fmt(t.valor)}</b><ul>${ps.sort((a, b) => +b.valor - +a.valor).map(p => `<li><span class="code">${esc(p.numero_factura || p.numero_so)}</span> ${esc(((cli(p.cliente_id) || {}).nombre || '').slice(0, 28))} · ${n0(p.cajas)} cj — <span class="mini">${esc(p.causa || '')}</span></li>`).join('')}</ul></div>`;
 }
 function camion(t, vacio) {
   const esc100 = Math.max(1, t.final);                          // si se pasa del 100 %, el contenedor se encoge para que se vea el exceso
   const anchoCaja = 100 / esc100;
   const bloques = t.pasos.map(x => {
     const ini = x.f - x.ancho, sobre = x.f > 1 + 1e-9;
-    return `<i class="blk ${sobre ? 'over' : ''} ${vacio ? 'pend' : ''}" data-blk="${x.p.id}" style="right:${(ini / esc100) * 100}%;width:${Math.max(0.6, (x.ancho / esc100) * 100)}%;--h:${(x.i * 47) % 360}" title="${esc(x.p.numero_factura || x.p.numero_so)} · ${esc(x.c.nombre || '')} · B/. ${fmt(neto(x.p))} sin ITBMS · ${x.p.cajas} cajas"><span>${x.ancho / esc100 > 0.07 ? esc((x.p.numero_factura || x.p.numero_so || '').slice(-6)) : ''}</span></i>`;
+    return `<i class="blk ${sobre ? 'over' : ''} ${vacio ? 'pend' : ''}" data-blk="${x.p.id}" style="right:${(ini / esc100) * 100}%;width:${Math.max(0.6, (x.ancho / esc100) * 100)}%;--h:${(x.i * 47) % 360}" title="${esc(x.p.numero_factura || x.p.numero_so)} · ${esc(x.c.nombre || '')} · B/. ${fmt(monto(x.p))} · ${x.p.cajas} cajas"><span>${x.ancho / esc100 > 0.07 ? esc((x.p.numero_factura || x.p.numero_so || '').slice(-6)) : ''}</span></i>`;
   }).join('');
   const pct = Math.round((vacio ? 0 : t.final) * 100);
   return `<div class="truck ${pct > 100 ? 'excede' : ''}"><div class="t-body"><div class="t-box"><div class="t-lim" style="width:${anchoCaja}%"></div>${bloques}<b class="t-pct">${pct} %</b></div><div class="t-cab"><i></i></div></div><div class="t-wheels"><i></i><i></i><i></i></div></div>`;
 }
 function medidores(t, acc) {
   const b = (l, x, m, u, dec) => { const pc = m ? Math.min(100, x / m * 100) : 0; const q = m - x; return `<div><div class="cap"><span>${l} <span class="code">${dec ? n2(x) : n0(x)}/${dec ? n2(m) : n0(m)}${u ? ' ' + u : ''}</span></span><b class="code ${q < 0 ? 'neg' : ''}">${q < 0 ? 'excede ' + (dec ? n2(-q) : n0(-q)) : 'queda ' + (dec ? n2(q) : n0(q))}</b></div><div class="bar ${pc >= 100 ? 'c' : pc >= 85 ? 'w' : ''}"><i style="width:${pc}%"></i></div></div>`; };
-  const m = t.cap.valor, x = neto(acc), pc = m ? Math.min(100, x / m * 100) : 0, q = m - x;
+  const m = t.cap.valor, x = monto(acc), pc = m ? Math.min(100, x / m * 100) : 0, q = m - x;
   return `<div><div class="cap"><span>B/. <span class="code">${fmt(x)}/${fmt(m)}</span></span><b class="code ${q < -0.005 ? 'neg' : ''}">${q < -0.005 ? 'excede ' + fmt(-q) : 'queda ' + fmt(q)}</b></div><div class="bar ${pc >= 100 ? 'c' : pc >= 85 ? 'w' : ''}"><i style="width:${pc}%"></i></div></div><div class="mini">Referencia: ${n0(acc.cajas)} cajas · ${n0(acc.peso_kg)} kg · ${n2(acc.volumen_m3)} m³</div>`;
 }
 function tarjetaSim(t, g, vacio) {
@@ -210,13 +210,13 @@ function tarjetaSim(t, g, vacio) {
     <div class="sim-th"><span class="swatch" style="background:${r.color || v.color}"></span><b>${esc(r.codigo)}</b> <span class="mini">${esc(viajeDe(g, r))} · ${esc(v.placa || '')} ${esc(tipoVeh(v.tipo))} · ${esc(r.conductor || '')}</span><span class="sim-st" data-st>${vacio ? 'en bodega' : t.final > 1 ? 'excede capacidad' : 'cargado'}</span></div>
     <div class="sim-stage">${camion(t, vacio)}<div class="sim-meters" data-met>${medidores(t, acc)}</div></div>
     <div class="sim-left" data-left>${resumenQueda(t, acc, min, vacio)}</div>
-    <div class="sim-cols"><div class="sim-list"><div class="mini sim-cap">Orden de carga (pedido por pedido)</div><ol>${t.pasos.map(x => `<li class="${vacio ? '' : 'on'}" data-row="${x.p.id}"><span class="k">${x.i + 1}</span><span class="nm"><b>${esc(x.p.numero_factura || x.p.numero_so)}</b> ${esc((x.c.nombre || '').slice(0, 30))}${x.s ? ` <span class="mini">· entrega #${x.s.secuencia}${x.s.eta ? ' ' + x.s.eta : ''}</span>` : ''}</span><span class="code">B/. ${fmt(neto(x.p))}</span><span class="code fl ${x.f > 1 ? 'neg' : ''}">${Math.round(x.f * 100)} %</span></li>`).join('')}</ol></div>
+    <div class="sim-cols"><div class="sim-list"><div class="mini sim-cap">Orden de carga (pedido por pedido)</div><ol>${t.pasos.map(x => `<li class="${vacio ? '' : 'on'}" data-row="${x.p.id}"><span class="k">${x.i + 1}</span><span class="nm"><b>${esc(x.p.numero_factura || x.p.numero_so)}</b> ${esc((x.c.nombre || '').slice(0, 30))}${x.s ? ` <span class="mini">· entrega #${x.s.secuencia}${x.s.eta ? ' ' + x.s.eta : ''}</span>` : ''}</span><span class="code">B/. ${fmt(monto(x.p))}</span><span class="code fl ${x.f > 1 ? 'neg' : ''}">${Math.round(x.f * 100)} %</span></li>`).join('')}</ol></div>
     <div class="sim-map" data-map>${mapaSim(t)}</div></div></div>`;
 }
 function resumenQueda(t, acc, min, vacio, hechos) {
-  const q = t.cap.valor - neto(acc);
+  const q = t.cap.valor - monto(acc);
   const pct = Math.round(fraccion(acc, t.cap) * 100);
-  const vn = neto(acc), venta = vacio ? '' : cts(vn) >= cts(min) ? `<span class="pill p-ok nodot">venta B/. ${fmt(vn)} sin ITBMS ≥ mínimo</span>` : `<span class="pill p-warn nodot">venta B/. ${fmt(vn)} sin ITBMS · faltan B/. ${fmt(min - vn)} para el mínimo</span>`;
+  const vn = monto(acc), venta = vacio ? '' : cts(vn) >= cts(min) ? `<span class="pill p-ok nodot">venta B/. ${fmt(vn)} ≥ mínimo</span>` : `<span class="pill p-warn nodot">venta B/. ${fmt(vn)} · faltan B/. ${fmt(min - vn)} para el mínimo</span>`;
   const cnt = vacio ? 0 : hechos ?? t.pasos.length;
   return `<span>${cnt} de ${t.pasos.length} pedidos · <b>${pct} %</b> ocupado${t.lim && !vacio ? ` (lo limita ${t.lim})` : ''}</span><span>${q < -0.005 ? 'Excede' : 'Queda libre'}: <b class="${q < -0.005 ? 'neg' : ''}">B/. ${fmt(Math.abs(q))}</b> de B/. ${fmt(t.cap.valor)}</span>${venta}`;
 }
@@ -323,7 +323,7 @@ async function recorrerUno(t, tok, retardo) {
     card.querySelector('.t-pct').textContent = Math.round(Math.max(0, fraccion(abordo, t.cap)) * 100) + ' %';
     card.querySelector('[data-met]').innerHTML = medidores(t, abordo);
     const hechas = t.entrega.indexOf(x) + 1;
-    card.querySelector('[data-left]').innerHTML = `<span>Entregados ${hechas} de ${t.entrega.length}${x.s && x.s.eta ? ' · ETA ' + x.s.eta : ''} · ${esc((cli(x.p.cliente_id) || {}).nombre || '')}</span><span>A bordo: <b>B/. ${fmt(neto(abordo))}</b> sin ITBMS · ${n0(abordo.cajas)} cajas</span>`;
+    card.querySelector('[data-left]').innerHTML = `<span>Entregados ${hechas} de ${t.entrega.length}${x.s && x.s.eta ? ' · ETA ' + x.s.eta : ''} · ${esc((cli(x.p.cliente_id) || {}).nombre || '')}</span><span>A bordo: <b>B/. ${fmt(monto(abordo))}</b> · ${n0(abordo.cajas)} cajas</span>`;
     await simEspera(260);
   }
   if (truck && m) await animarCamino(truck, trail, m.camino, pos, m.camino.length - 1, 900, tok);
@@ -331,7 +331,7 @@ async function recorrerUno(t, tok, retardo) {
   if (clock && t.r.hora_fin_prevista) clock.textContent = t.r.hora_fin_prevista;
   card.querySelector('.truck').classList.remove('rueda'); card.classList.remove('activo');
   st.textContent = `de regreso ${t.r.hora_fin_prevista || ''} · ${f1(t.r.km_plan)} km`;
-  card.querySelector('[data-left]').innerHTML = `<span>Ruta completa: ${t.entrega.length} entregas · ${f1(t.r.km_plan)} km · regreso ${esc(t.r.hora_fin_prevista || '—')}</span>${t.pasos.length ? (cts(neto(t.pasos[t.pasos.length - 1].acc)) >= cts(min) ? '<span class="pill p-ok nodot">cumple mínimo de venta</span>' : '<span class="pill p-warn nodot">bajo el mínimo de venta</span>') : ''}`;
+  card.querySelector('[data-left]').innerHTML = `<span>Ruta completa: ${t.entrega.length} entregas · ${f1(t.r.km_plan)} km · regreso ${esc(t.r.hora_fin_prevista || '—')}</span>${t.pasos.length ? (cts(monto(t.pasos[t.pasos.length - 1].acc)) >= cts(min) ? '<span class="pill p-ok nodot">cumple mínimo de venta</span>' : '<span class="pill p-warn nodot">bajo el mínimo de venta</span>') : ''}`;
 }
 if ($('b-sim')) $('b-sim').onclick = () => simAbrir(false);
 window.usarEnPlan = usarEnPlan; window.renderFlotaPlan = renderFlotaPlan; window.simAbrir = simAbrir;
