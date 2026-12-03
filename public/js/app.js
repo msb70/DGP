@@ -347,7 +347,7 @@ async function planificar() {
   for (const r of nuevas) await secuenciar(r);
   for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
   await Promise.all(pedUpd.map(p => DB.update('pedidos', { id: p.id }, { estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null })));
-  for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor)} bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor)}. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
+  for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor)} bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor)} y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o márcalo para que salga igualmente. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
   await DB.audit('rutas', 'propuesta', `Propuesta del motor: ${nuevas.length} rutas con ${S.vehiculos.filter(usarEnPlan).length} vehículos seleccionados, ${nuevas.reduce((s, r) => s + r._ped.length, 0)} entregas · límite por monto máximo de cada vehículo · ${nuevas.filter(r => r.bajo_minimo).length} bajo el mínimo de venta`, 'motor de rutas', true);
   $('plan-msg').innerHTML = ''; toast(`Propuesta: ${nuevas.length} rutas`); await loadAll(); render();
   if (nuevas.length) simAbrir(true);                                 // simulación animada del llenado de cada camión
@@ -382,7 +382,7 @@ async function rehacerRuta(r, motivo) {
   const peds = S.pedidos.filter(p => p.ruta_id === r.id);
   if (!peds.length && !S.paradas.some(x => x.ruta_id === r.id && x.tipo === 'servicio')) { await DB.remove('paquetes', { ruta_id: r.id }); const man = S.manifiestos.find(m => m.ruta_id === r.id); if (man) { await DB.remove('manifiesto_lineas', { manifiesto_id: man.id }); await DB.remove('manifiestos', { id: man.id }); } await DB.remove('paradas', { ruta_id: r.id }); await DB.remove('rutas', { id: r.id }); await DB.audit('rutas', 'ruta_eliminada', `${r.codigo} quedó sin pedidos y se eliminó · ${motivo}`, ACTOR, false, r.id); return; }
   r._serv = r._serv || S.paradas.filter(x => x.ruta_id === r.id && x.tipo === 'servicio');   // las paradas de servicio no se pierden al rehacer
-  const v = veh(r.vehiculo_id); const t = totalesDe(peds); Object.assign(r, t); r._ped = peds; r.minimo = minimoDe(v); r.bajo_minimo = cts(r.valor) < cts(r.minimo);
+  const v = veh(r.vehiculo_id); const t = totalesDe(peds); Object.assign(r, t); r._ped = peds; r.minimo = minimoDe(v); r.bajo_minimo = cts(r.valor) < cts(r.minimo); if (!r.bajo_minimo && r.minimo_aceptado_por) { r.minimo_aceptado_por = null; r.minimo_aceptado_at = null; }
   r.limite = cts(t.valor) > cts(maximoDe(v)) ? `excede el monto máximo (B/. ${fmt(t.valor)} de ${fmt(maximoDe(v))})` : null;
   await secuenciar(r); await DB.remove('paradas', { ruta_id: r.id }); await DB.insert('paradas', r._stops.map(s => Object.assign({ ruta_id: r.id }, s)));
   const pub = r.estado !== 'simulada'; if (pub) { r.version = (+r.version || 1) + 1; r.cambios = (+r.cambios || 0) + 1; }
@@ -437,14 +437,44 @@ async function generarDocsRuta(r, reimprimir = false) {
   if (nuevos.length) await DB.insert('paquetes', nuevos);
   void seqDe;
 }
-async function aprobar() {
+async function aprobar(confirmado = false) {   // confirmado === true solo desde la advertencia de mínimos
   if (!exige('planificar')) return;
   const sim = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === planFecha()); if (!sim.length) return;
+  const pend = sim.filter(r => cts(monto(r)) < cts(+r.minimo || minimoDe(veh(r.vehiculo_id))) && !r.minimo_aceptado_por);
+  if (pend.length && confirmado !== true) {
+    modal(`<div class="hd"><h2>${pend.length === 1 ? 'Un viaje no llega' : pend.length + ' viajes no llegan'} al mínimo</h2></div>
+      <ul class="mini">${pend.map(r => { const v = veh(r.vehiculo_id) || {}; const mn = +r.minimo || minimoDe(v); return `<li><b>${esc(r.codigo)}</b> · ${esc(v.placa || '')}: B/. ${fmt(monto(r))} de B/. ${fmt(mn)} (faltan B/. ${fmt(mn - monto(r))})</li>`; }).join('')}</ul>
+      <p class="mini">Puedes cerrar y agregarlos a otro camión desde su tarjeta, o publicar ahora y que salgan igualmente (queda registrado que lo aceptaste y se avisa a los ejecutivos y al gerente comercial).</p>
+      <div class="row" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn sec" onclick="closeModal()">Revisar antes</button><button class="btn" id="ap-igual">Publicar y que salgan igualmente</button></div>`);
+    $('ap-igual').onclick = async () => { closeModal(); await aceptarBajoMinimo(pend.map(r => r.id)); await aprobar(true); };
+    return;
+  }
   for (const r of sim) { await DB.update('rutas', { id: r.id }, { estado: 'publicada' }); r.estado = 'publicada'; await generarDocsRuta(r); }
   await DB.remove('alertas', { tipo: 'minimo_ruta' });
   for (const r of sim.filter(x => x.bajo_minimo)) await avisarBajoMinimo(r);
   await DB.audit('rutas', 'publicacion', `${sim.length} rutas aprobadas y publicadas · manifiestos y ${S.pedidos.filter(p => sim.some(r => r.id === p.ruta_id)).length} paquetes (uno por factura) generados`, ACTOR, false);
   toast('Rutas publicadas · paquetes listos para imprimir'); await loadAll(); render(); nav('picking');
+}
+/* 3-dic-2026 (DGP): si un viaje no llega a su mínimo ni repartiendo las órdenes de su ruta, se advierte y el planificador
+   decide: agregarlo completo a otro camión con espacio, o dejar que salga igualmente (queda registrado quién lo aceptó). */
+function avisoBajoMinimo(r, v, rn, min, otras) {
+  const destinos = otras.map(o => { const w = veh(o.vehiculo_id) || {}; const ok = cts(monto(o)) + cts(rn) <= cts(maximoDe(w)); return `<option value="${o.id}" ${ok ? '' : 'disabled'}>${esc(o.codigo)} · ${esc(w.placa || '')} · ${ok ? `libre B/. ${fmt(maximoDe(w) - monto(o))}` : 'sin espacio'}</option>`; }).join('');
+  const hayDestino = otras.some(o => cts(monto(o)) + cts(rn) <= cts(maximoDe(veh(o.vehiculo_id) || {})));
+  if (r.minimo_aceptado_por) return `<div class="note" style="margin-top:8px">Sale bajo el mínimo: lo aceptó <b>${esc(r.minimo_aceptado_por)}</b>. <button class="btn xs sec" data-desacepta="${r.id}">Deshacer</button></div>`;
+  return `<div class="note warn" style="margin-top:8px"><b>No llega al mínimo de B/. ${fmt(min)}</b> (lleva B/. ${fmt(rn)}, faltan B/. ${fmt(min - rn)}) y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o deja que salga igualmente.
+    <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap">${otras.length ? `<select class="xs" data-anexr="${r.id}"><option value="">Agregar a otro camión…</option>${destinos}</select>` : ''}<button class="btn xs sec" data-saleigual="${r.id}">Que salga igualmente</button></div>
+    ${otras.length && !hayDestino ? '<div class="mini">Ningún otro camión tiene espacio para toda esta carga.</div>' : ''}</div>`;
+}
+async function aceptarBajoMinimo(ids, deshacer = false) {
+  if (!exige('planificar')) return;
+  for (const id of ids) {
+    const r = S.rutas.find(x => x.id === id); if (!r) continue; const v = veh(r.vehiculo_id) || {};
+    const patch = deshacer ? { minimo_aceptado_por: null, minimo_aceptado_at: null } : { minimo_aceptado_por: ACTOR, minimo_aceptado_at: new Date().toISOString() };
+    await DB.update('rutas', { id }, patch); Object.assign(r, patch);
+    await DB.audit('rutas', deshacer ? 'bajo_minimo_revertido' : 'bajo_minimo_aceptado', deshacer ? `${r.codigo} · ${v.placa}: se retira la aceptación de salir bajo el mínimo` : `${r.codigo} · ${v.placa}: sale igualmente con B/. ${fmt(monto(r))} de un mínimo de B/. ${fmt(r.minimo || minimoDe(v))}`, ACTOR, false, id);
+  }
+  if (ids.length === 1) toast(deshacer ? 'Aceptación retirada' : 'Saldrá igualmente bajo el mínimo');
+  await loadAll(); render();
 }
 /* K6: ruta bajo el mínimo → aviso segmentado a los dueños de las cuentas de la ruta + gerente comercial (G4). */
 async function avisarBajoMinimo(r) {
@@ -576,14 +606,16 @@ function render() {
     const vm = Math.min(100, rn / min * 100); const otras = S.rutas.filter(o => o.id !== r.id && editable(o));
     return `<div class="card veh" style="--vc:${r.color || v.color}"><div class="hd"><div><h3><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)}</h3><div class="mini">${v.placa} ${tipoVeh(v.tipo)} · ${esc(r.conductor)}${r.ayudante ? ' + ' + esc(r.ayudante) : ''}</div></div><div>${rpill(r.estado)}${r.version > 1 ? ` <span class="pill p-info nodot">v${r.version} · ${r.cambios || 0} cambios</span>` : ''}</div></div>
     <div class="stack" style="gap:7px"><div><div class="cap"><span>Carga con ITBMS vs máximo del vehículo</span><span class="code ${exc ? 'neg' : ''}">B/. ${fmt(rn)} / ${fmt(max)}${exc ? ` · excede B/. ${fmt(rn - max)}` : ` · libre B/. ${fmt(max - rn)}`}</span></div><div class="bar ${pcMax >= 100 ? 'c' : pcMax >= 85 ? 'w' : ''}"><i style="width:${pcMax}%"></i></div></div><div><div class="cap"><span>Venta vs mínimo de la ruta</span><span class="code">B/. ${fmt(rn)} / ${fmt(min)}</span></div><div class="bar ${cts(rn) >= cts(min) ? '' : 'w'}"><i style="width:${vm}%"></i></div></div><div class="mini">Referencia (no limita): ${r.cajas} cajas · ${f1(r.peso_kg)} kg · ${(+r.volumen_m3 || 0).toFixed(2)} m³</div></div>
-    <div class="row" style="margin-top:12px;justify-content:space-between"><span class="mini">${ped.length} facturas · ${f1(r.km_plan)} km · regreso ${r.hora_fin_prevista || '—'}</span>${cts(rn) < cts(min) ? `<span class="pill p-warn">Bajo mínimo · faltan B/. ${fmt(min - rn)}</span>` : '<span class="pill p-ok">Cumple mínimo</span>'}${r.limite ? `<span class="pill p-mut">Llena por ${esc(r.limite)}</span>` : ''}</div>
-    ${cts(rn) < cts(min) && editable(r) && otras.length ? `<div class="row" style="margin-top:8px"><select class="xs" data-anexr="${r.id}"><option value="">Anexar ruta completa a…</option>${otras.map(o => `<option value="${o.id}">${o.codigo} · ${(veh(o.vehiculo_id) || {}).placa} · B/. ${fmt(monto(o))}/${fmt(maximoDe(veh(o.vehiculo_id)))}</option>`).join('')}</select><span class="mini">${esc(sugerenciaAnexo(r) ? 'Sugerida: ' + sugerenciaAnexo(r) : 'Ninguna ruta tiene espacio para toda la carga')}</span></div>` : ''}</div>`; }).join('')).join('') : `<div class="card empty" style="grid-column:1/-1">Primero valida los pedidos; luego genera la propuesta. El motor llena cada vehículo hasta su monto máximo (B/.) y avisa cuando una ruta no alcanza la venta mínima.</div>`;
+    <div class="row" style="margin-top:12px;justify-content:space-between"><span class="mini">${ped.length} facturas · ${f1(r.km_plan)} km · regreso ${r.hora_fin_prevista || '—'}</span>${cts(rn) < cts(min) ? (r.minimo_aceptado_por ? `<span class="pill p-info" title="Aceptado por ${esc(r.minimo_aceptado_por)}">Sale bajo mínimo · aceptado</span>` : `<span class="pill p-warn">Bajo mínimo · faltan B/. ${fmt(min - rn)}</span>`) : '<span class="pill p-ok">Cumple mínimo</span>'}${r.limite ? `<span class="pill p-mut">Llena por ${esc(r.limite)}</span>` : ''}</div>
+    ${cts(rn) < cts(min) && editable(r) ? avisoBajoMinimo(r, v, rn, min, otras) : ''}</div>`; }).join('')).join('') : `<div class="card empty" style="grid-column:1/-1">Primero valida los pedidos; luego genera la propuesta. El motor llena cada vehículo hasta su monto máximo (B/.) y avisa cuando una ruta no alcanza la venta mínima.</div>`;
   $('plan-detail').innerHTML = RD.length ? gruposRuta(RD).map(g => cabeceraRuta(g) + g.rutas.map(r => { const v = veh(r.vehiculo_id) || {}; const st = S.paradas.filter(p => p.ruta_id === r.id).sort((a, b) => a.secuencia - b.secuencia); const otras = S.rutas.filter(o => o.id !== r.id && editable(o)); return `<h3 style="margin:12px 0 8px;color:${r.color || v.color}"><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)} · ${v.placa} ${tipoVeh(v.tipo)}</h3><div class="tw"><table><thead><tr><th class="num">#</th><th>Parada</th><th>Tipo</th><th>Ventana</th><th class="num">ETA</th><th class="num">Km tramo</th><th class="num">Servicio</th><th>Estado</th><th>${editable(r) ? 'Cambio (B8)' : ''}</th></tr></thead><tbody>${st.map(s => { const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? S.pedidos.find(x => x.id === s.pedido_id) : null; return `<tr><td class="num">${s.secuencia}</td><td>${c ? `<b>${esc(c.nombre)}</b> <span class="mini">${p ? p.numero_factura + ' · ' + p.cajas + ' cajas' : ''}</span>${p && +p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}` : esc(s.notas)}</td><td>${s.tipo === 'servicio' && typeof svEtiqueta === 'function' ? `<span class="pill p-info nodot">${esc(svEtiqueta(s))}</span>` : spill(s.tipo)}</td><td class="code">${s.ventana_inicio ? s.ventana_inicio + '–' + s.ventana_fin : '—'}</td><td class="num">${s.eta}${(s.notas || '').includes('FUERA') ? ' <span class="pill p-crit nodot">fuera</span>' : (s.notas || '').includes('Espera') ? ' <span class="pill p-info nodot">espera</span>' : ''}</td><td class="num">${f1(s.km_tramo)}</td><td class="num">${s.duracion_min}′</td><td>${stpill(s.estado)}</td><td>${p && editable(r) && otras.length ? `<select class="xs" data-mover="${p.id}"><option value="">Mover a…</option>${otras.map(o => `<option value="${o.id}">${o.codigo} · ${esc(o.color_nombre || '')} · ${(veh(o.vehiculo_id) || {}).placa || ''}</option>`).join('')}<option value="__diferir">Diferir a mañana</option></select>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`; }).join('')).join('') : `<div class="empty">Genera la propuesta para ver la secuencia de paradas.</div>`;
   document.querySelectorAll('[data-resolver]').forEach(b => b.onclick = () => resolverExcepcion(b.dataset.resolver)); document.querySelectorAll('[data-dif]').forEach(b => b.onclick = () => diferir(b.dataset.dif)); document.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => promesaPago(b.dataset.pp));
   document.querySelectorAll('[data-ubic]').forEach(a => a.onclick = e => { e.preventDefault(); corregirUbicacion(a.dataset.ubic); });
   document.querySelectorAll('[data-anexar]').forEach(x => x.onchange = () => x.value && moverPedido(x.dataset.anexar, x.value, 'anexo de pedido a ruta planificada'));
   document.querySelectorAll('[data-mover]').forEach(x => x.onchange = () => { if (!x.value) return; if (x.value === '__diferir') diferir(x.dataset.mover); else moverPedido(x.dataset.mover, x.value, 'urgencia / reorganización'); });
   document.querySelectorAll('[data-anexr]').forEach(x => x.onchange = () => x.value && anexarRuta(x.dataset.anexr, x.value));
+  document.querySelectorAll('[data-saleigual]').forEach(b => b.onclick = () => aceptarBajoMinimo([b.dataset.saleigual]));
+  document.querySelectorAll('[data-desacepta]').forEach(b => b.onclick = () => aceptarBajoMinimo([b.dataset.desacepta], true));
   renderManif(); if (typeof renderManifDia === 'function') renderManifDia(); if (S.view === 'conductores' && typeof renderConductores === 'function') renderConductores(); renderSeguimiento(); renderCostos(); renderReglas(); renderCatalogo(); renderConfig(); renderUsuario();
   renderPicking(); renderVerif(); renderGD(); renderIncentivos(); renderAvisos();
 }
@@ -757,7 +789,7 @@ if ($('user-sel')) $('user-sel').onchange = e => { ACTOR = e.target.value; try {
 { const cambiar = f => { if (!f) return; S.planFecha = f; render(); };
   $('plan-fecha').onchange = e => cambiar(e.target.value); $('plan-dprev').onclick = () => cambiar(sumarDias(planFecha(), -1));
   $('plan-dnext').onclick = () => cambiar(sumarDias(planFecha(), 1)); $('plan-dhoy').onclick = () => cambiar(hoy()); }
-$('b-validar').onclick = validar; $('b-plan').onclick = planificar; $('b-aprobar').onclick = aprobar; $('b-liberar').onclick = () => liberar(); $('m-ruta').onchange = renderManif; $('b-cerrar').onclick = cerrar;
+$('b-validar').onclick = validar; $('b-plan').onclick = planificar; $('b-aprobar').onclick = () => aprobar(); $('b-liberar').onclick = () => liberar(); $('m-ruta').onchange = renderManif; $('b-cerrar').onclick = cerrar;
 $('b-print').onclick = imprimirManifiesto; $('b-ir-verif').onclick = () => { const b = document.querySelector('.nav button[data-v="verif"]'); if (b) b.click(); };
 [['f-chofer', 'chofer'], ['f-ruta', 'ruta'], ['f-estado-ruta', 'estadoRuta'], ['f-estado', 'estado'], ['f-inc', 'inc']].forEach(([id, k]) => $(id).onchange = () => { SEG[k] = $(id).value; renderSeguimiento(); });
 $('f-clear').onclick = () => { Object.keys(SEG).forEach(k => SEG[k] = ''); ['f-chofer', 'f-ruta', 'f-estado-ruta', 'f-estado', 'f-inc'].forEach(id => $(id).value = ''); renderSeguimiento(); };

@@ -23,3 +23,4 @@
 2026-11-27_reunion_ajustes.sql
 2026-12-03_capacidad_por_monto.sql
 2026-12-03b_capacidad_con_itbms.sql
+2026-12-03c_bajo_minimo_aceptado.sql

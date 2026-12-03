@@ -304,3 +304,4 @@ div.campo-error,label.campo-error{outline:2px solid #DC2626;outline-offset:2px}
 @keyframes la-pop{from{transform:scale(.9);opacity:0}to{transform:scale(1);opacity:1}}
 @keyframes la-ok{from{transform:scale(.6);opacity:0}to{transform:scale(1);opacity:1}}
 @media (prefers-reduced-motion:reduce){#lib-anim .la-move{animation:none;left:calc(50% - 75px)}#lib-anim .la-truck,#lib-anim .la-road::after{animation:none}}
+.note.warn{color:#92400E;background:#FEF3C7;border:1px solid #FCD34D;border-radius:8px;padding:8px 10px}
