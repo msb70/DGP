@@ -27,8 +27,8 @@ alter table vehiculos drop constraint if exists ck_vehiculos_cap_valor;
 alter table vehiculos add constraint ck_vehiculos_cap_valor check (cap_valor is null or cap_valor > 0);
 alter table vehiculos drop constraint if exists ck_vehiculos_min_max;
 alter table vehiculos add constraint ck_vehiculos_min_max check (min_valor is null or cap_valor is null or min_valor <= cap_valor);
-comment on column vehiculos.cap_valor is 'Capacidad: monto máximo de órdenes (B/.) que lleva el vehículo. Vacío = regla maximo_ruta.';
-comment on column vehiculos.min_valor is 'Venta mínima (B/.) de la ruta del vehículo (aviso, no tope). Vacío = regla minimo_ruta.';
+comment on column vehiculos.cap_valor is 'Capacidad: monto máximo de órdenes SIN ITBMS (B/.) que lleva el vehículo. Vacío = regla maximo_ruta.';
+comment on column vehiculos.min_valor is 'Venta mínima SIN ITBMS (B/.) de la ruta del vehículo (aviso, no tope). Vacío = regla minimo_ruta.';
 
 -- 3. Valores de DGP por vehículo (una sola vez) ─────────────────────────────────────────────────
 do $$ begin
