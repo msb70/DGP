@@ -1,0 +1,26 @@
+# Orden de aplicación de las migraciones (después de dgp_mvp_completo.sql y v3_produccion.sql).
+# Es el orden en que se crearon y aplicaron; el alfabético NO sirve (las del 20-nov dependen entre sí).
+# Las pruebas e2e lo leen. Líneas con # o vacías se ignoran. «solo-produccion» = no se aplica en pruebas.
+2026-10-10_qa_10b.sql
+2026-10-10_hermes_10c.sql
+2026-10-10_whatsapp_10d.sql
+2026-10-30_limpieza_demo.sql solo-produccion
+2026-11-16_rutas_direcciones.sql
+2026-11-16b_coordenadas_compartidas.sql
+2026-11-17_gps_primera_entrega.sql
+2026-11-17_flota_real.sql
+2026-11-20_causas_resolucion.sql
+2026-11-20_conductor_ruta.sql
+2026-11-20_cambio_conductor.sql
+2026-11-20_cambio_conductor_nombre_usuario.sql
+2026-11-20_cambio_conductor_liberadas.sql
+2026-11-20_cobros.sql
+2026-11-20_cobros_actas.sql
+2026-11-20_catalogos_entrega_incidentes.sql
+2026-11-20_recepcion_camiones.sql
+2026-11-20_cron_cambios_devoluciones_armado.sql
+2026-11-21_combustible_ruta.sql
+2026-11-27_reunion_ajustes.sql
+2026-12-03_capacidad_por_monto.sql
+2026-12-03b_capacidad_con_itbms.sql
+2026-12-03c_bajo_minimo_aceptado.sql

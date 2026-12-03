@@ -21,9 +21,9 @@ const n2 = x => (+x || 0).toLocaleString('es-PA', { minimumFractionDigits: 2, ma
 /* ---------- Panel de flota ---------- */
 function renderFlotaPlan() {
   const box = $('plan-flota-card'); if (!box) return;
-  const vs = S.vehiculos.slice().sort((a, b) => (a.activo === false) - (b.activo === false) || +b.cap_cajas - +a.cap_cajas || String(a.placa).localeCompare(b.placa));
+  const vs = S.vehiculos.slice().sort((a, b) => (a.activo === false) - (b.activo === false) || maximoDe(b) - maximoDe(a) || String(a.placa).localeCompare(b.placa));
   const act = vs.filter(v => v.activo !== false), sel = act.filter(usarEnPlan);
-  const tot = sel.reduce((t, v) => ({ cajas: t.cajas + (+v.cap_cajas || 0), kg: t.kg + (+v.cap_peso_kg || 0), m3: t.m3 + (+v.cap_volumen_m3 || 0) }), { cajas: 0, kg: 0, m3: 0 });
+  const tot = sel.reduce((t, v) => ({ max: t.max + maximoDe(v), min: t.min + minimoDe(v) }), { max: 0, min: 0 });
   const edita = puede('catalogo.editar');
   const uso = v => S.rutas.filter(r => r.vehiculo_id === v.id && rutaDelPlan(r));
   const tile = v => {
@@ -33,7 +33,7 @@ function renderFlotaPlan() {
     const estado = !on ? '<span class="pill p-mut nodot">Inactivo</span>' : pub ? `<span class="pill p-info nodot" title="Ya publicado: no entra en una nueva propuesta">${esc(pub.codigo)} · ${rpillTxt(pub.estado)}</span>` : prop ? `<span class="pill ${fill(prop) > 100 ? 'p-crit' : 'p-ok'} nodot">${esc(prop.codigo)} · ${fill(prop)} % lleno</span>` : us ? '<span class="pill p-ok nodot">Disponible</span>' : '<span class="pill p-warn nodot">No se usa hoy</span>';
     return `<div class="ft ${on ? '' : 'off'} ${on && !us ? 'nouse' : ''}" style="--vc:${v.color || '#64748B'}">
       <div class="ft-hd"><span class="swatch" style="background:${v.color || '#64748B'}"></span><div style="min-width:0"><b>${esc(v.placa)}</b> <span class="mini">${esc(tipoVeh(v.tipo))}</span><div class="mini ell">${esc(v.nombre || '')}${v.conductor ? ' · ' + esc(v.conductor) : ''}</div></div>${estado}</div>
-      <div class="ft-cap"><span title="Cajas"><b>${n0(v.cap_cajas)}</b> cajas</span><span title="Peso máximo"><b>${n0(v.cap_peso_kg)}</b> kg</span><span title="Volumen"><b>${(+v.cap_volumen_m3 || 0).toLocaleString('es-PA', { maximumFractionDigits: 2 })}</b> m³</span><span title="Venta mínima de la ruta"><b>B/. ${n0(minimoDe(v))}</b> mín.</span></div>
+      <div class="ft-cap"><span title="Monto máximo de órdenes que lleva (límite de llenado)"><b>B/. ${n0(maximoDe(v))}</b> máx.</span><span title="Venta mínima de la ruta (aviso, no bloquea)"><b>B/. ${n0(minimoDe(v))}</b> mín.</span><span class="mini" title="Referencia física (no limita la carga)">${n0(v.cap_cajas)} cj · ${n0(v.cap_peso_kg)} kg</span></div>
       <div class="ft-ft">
         <label class="sw" title="${edita ? 'Activo / inactivo en la flota (se guarda para todos)' : 'Solo quien edita catálogos cambia el estado'}"><input type="checkbox" data-fact="${v.id}" ${on ? 'checked' : ''} ${edita ? '' : 'disabled'}><i></i><span>${on ? 'Activo' : 'Inactivo'}</span></label>
         <label class="chk ${on ? '' : 'dis'}"><input type="checkbox" data-fuse="${v.id}" ${us ? 'checked' : ''} ${on ? '' : 'disabled'}> Usar en la propuesta</label>
@@ -42,7 +42,7 @@ function renderFlotaPlan() {
   };
   box.innerHTML = `<div class="hd"><div><h2>Flota para esta planificación</h2><div class="sub">Todos los vehículos con su capacidad. Solo los <b>activos</b> pueden usarse; de ellos, marca cuáles entran en la propuesta (por defecto, todos). El estado activo se guarda en la base; la selección de hoy, en este navegador.</div></div>
     <div class="row"><button class="btn xs sec" id="fl-todos">Usar todos los activos</button><button class="btn xs sec" id="fl-ninguno">Ninguno</button></div></div>
-    <div class="ft-sum"><span><b>${act.length}</b> activos de ${vs.length}</span><span><b>${sel.length}</b> en la propuesta</span><span>Capacidad seleccionada: <b>${n0(tot.cajas)}</b> cajas · <b>${n0(tot.kg)}</b> kg · <b>${tot.m3.toLocaleString('es-PA', { maximumFractionDigits: 1 })}</b> m³</span></div>
+    <div class="ft-sum"><span><b>${act.length}</b> activos de ${vs.length}</span><span><b>${sel.length}</b> en la propuesta</span><span>Capacidad seleccionada: <b>B/. ${fmt(tot.max)}</b> en órdenes (mínimo para justificar las rutas: B/. ${fmt(tot.min)})</span></div>
     <div class="ft-grid">${vs.map(tile).join('') || '<div class="empty">No hay vehículos en el catálogo.</div>'}</div>`;
   box.querySelectorAll('[data-fuse]').forEach(c => c.onchange = () => { if (c.checked) FLOTA.excl.delete(c.dataset.fuse); else FLOTA.excl.add(c.dataset.fuse); guardarExcl(); renderFlotaPlan(); notaFlota(); });
   box.querySelectorAll('[data-fact]').forEach(c => c.onchange = () => cambiarActivo(c.dataset.fact, c.checked, c));
@@ -59,7 +59,7 @@ function notaFlota() {
   const el = $('plan-flota'); if (!el) return;
   const pub = new Set(S.rutas.filter(r => r.estado !== 'simulada' && rutaDelPlan(r)).map(r => r.vehiculo_id));
   const act = S.vehiculos.filter(v => v.activo !== false), sel = act.filter(usarEnPlan);
-  el.textContent = `Flota activa ${act.length} · en la propuesta ${sel.length} · libres para planificar ${sel.filter(v => !pub.has(v.id)).length} · mínimo de venta: panel B/. ${fmt(R('minimo_ruta').panel || 2500)}, camión B/. ${fmt(R('minimo_ruta').camion || 5000)}`;
+  el.textContent = `Flota activa ${act.length} · en la propuesta ${sel.length} · libres para planificar ${sel.filter(v => !pub.has(v.id)).length} · capacidad por monto: panel B/. ${fmt(R('minimo_ruta').panel || 2500)}–${fmt(R('maximo_ruta').panel || 3500)}, camión B/. ${fmt(R('minimo_ruta').camion || 5000)}–${fmt(R('maximo_ruta').camion || 8000)} (mínimo–máximo)`;
 }
 async function cambiarActivo(id, activo, input) {
   if (!exige('catalogo.editar')) { input.checked = !activo; return; }
@@ -76,25 +76,28 @@ async function cambiarActivo(id, activo, input) {
 function editarCapacidad(id) {
   const v = veh(id); if (!v || !exige('catalogo.editar')) return;
   const f = (k, l, step) => `<label class="mini" style="display:block">${l}<input id="fc-${k}" type="number" min="0" step="${step}" value="${v[k] ?? ''}" style="width:100%"></label>`;
-  modal(`<h2 style="margin-bottom:4px">Capacidad de ${esc(v.placa)}</h2><p class="mini" style="margin-top:0">${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))}. El motor llena el vehículo hasta el primero de estos límites que se alcance.</p>
-    <div class="grid g2" style="gap:10px">${f('cap_cajas', 'Cajas', 1)}${f('cap_peso_kg', 'Peso máximo (kg)', 1)}${f('cap_volumen_m3', 'Volumen (m³)', 0.1)}${f('min_valor', 'Venta mínima de la ruta (B/.) · vacío = regla general', 1)}</div>
+  modal(`<h2 style="margin-bottom:4px">Capacidad de ${esc(v.placa)}</h2><p class="mini" style="margin-top:0">${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))}. La capacidad se mide en <b>monto de las órdenes (B/.)</b>: el motor llena el vehículo hasta el máximo; el mínimo es la venta que justifica la ruta (solo avisa). Cajas, peso y volumen son referencia y no limitan.</p>
+    <div class="grid g2" style="gap:10px">${f('cap_valor', 'Monto máximo de órdenes (B/.) · vacío = regla general', 1)}${f('min_valor', 'Venta mínima de la ruta (B/.) · vacío = regla general', 1)}${f('cap_cajas', 'Cajas (referencia)', 1)}${f('cap_peso_kg', 'Peso (kg, referencia)', 1)}${f('cap_volumen_m3', 'Volumen (m³, referencia)', 0.1)}</div>
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="fc-ok">Guardar</button></div>`);
   $('fc-ok').onclick = async () => {
     const val = k => { const x = $('fc-' + k).value; return x === '' ? null : +x; };
-    const nv = { cap_cajas: val('cap_cajas'), cap_peso_kg: val('cap_peso_kg'), cap_volumen_m3: val('cap_volumen_m3'), min_valor: val('min_valor') };
-    if (['cap_cajas', 'cap_peso_kg', 'cap_volumen_m3'].some(k => nv[k] == null || nv[k] < 0)) { toast('Cajas, peso y volumen son obligatorios y no pueden ser negativos'); return; }
+    const nv = { cap_valor: val('cap_valor'), min_valor: val('min_valor'), cap_cajas: val('cap_cajas'), cap_peso_kg: val('cap_peso_kg'), cap_volumen_m3: val('cap_volumen_m3') };
+    if (Object.values(nv).some(x => x != null && x < 0)) { toast('Ningún valor puede ser negativo'); return; }
+    if (nv.cap_valor != null && nv.cap_valor <= 0) { toast('El monto máximo debe ser mayor que cero (déjalo vacío para usar la regla general)'); return; }
+    const mx = nv.cap_valor ?? maximoDe(Object.assign({}, v, { cap_valor: null })), mn = nv.min_valor ?? minimoDe(Object.assign({}, v, { min_valor: null }));
+    if (mn > mx) { toast(`El mínimo (B/. ${fmt(mn)}) no puede ser mayor que el máximo (B/. ${fmt(mx)})`); return; }
     if (nv.cap_cajas != null) nv.cap_cajas = Math.round(nv.cap_cajas);
-    const antes = `${v.cap_cajas} cajas/${v.cap_peso_kg} kg/${v.cap_volumen_m3} m³/mín ${v.min_valor ?? 'regla'}`;
+    const antes = `máx ${v.cap_valor ?? 'regla'}/mín ${v.min_valor ?? 'regla'}/${v.cap_cajas} cajas/${v.cap_peso_kg} kg/${v.cap_volumen_m3} m³`;
     await DB.update('vehiculos', { id }, nv);
-    await DB.audit('vehiculos', 'capacidad', `${v.placa}: ${antes} → ${nv.cap_cajas} cajas/${nv.cap_peso_kg} kg/${nv.cap_volumen_m3} m³/mín ${nv.min_valor ?? 'regla'}`, ACTOR, false, id);
+    await DB.audit('vehiculos', 'capacidad', `${v.placa}: ${antes} → máx ${nv.cap_valor ?? 'regla'}/mín ${nv.min_valor ?? 'regla'}/${nv.cap_cajas} cajas/${nv.cap_peso_kg} kg/${nv.cap_volumen_m3} m³`, ACTOR, false, id);
     closeModal(); toast('Capacidad guardada. Vuelve a generar la propuesta para aplicarla.'); await loadAll(); render();
   };
 }
 
 /* ---------- Lo que no entra en la propuesta y por qué ---------- */
 const FUERA = {
-  no_cabe: ['No cabe en ningún vehículo', 'p-crit', 'El pedido solo, sin nada más, supera la capacidad del vehículo más grande seleccionado.'],
-  sin_vehiculo: ['Sin vehículo libre', 'p-warn', 'Cabría en un vehículo, pero los seleccionados ya van llenos o están reservados para otras rutas de hoy.'],
+  no_cabe: ['No cabe en ningún vehículo', 'p-crit', 'La orden sola supera el monto máximo (B/.) del vehículo de mayor capacidad seleccionado: hay que dividirla.'],
+  sin_vehiculo: ['Sin vehículo libre', 'p-warn', 'Cabría en un vehículo, pero los seleccionados ya llegaron a su monto máximo o están reservados para otras rutas de hoy.'],
   excepcion: ['Bloqueado en validación', 'p-crit', 'No pasó la validación (monto mínimo, crédito, dirección); no entra en la planificación.'],
   otro_dia: ['Sale otro día', 'p-info', 'Su ruta de Zoho no sale hoy (regla «rutas_por_dia»).'],
   retiro: ['Retiro en bodega', 'p-mut', 'Ruta 9: el cliente lo retira; no va en camión.'],
@@ -119,9 +122,9 @@ function renderFueraPlan() {
   const grupos = Object.keys(FUERA).map(k => ({ k, items: fuera.filter(x => x.k === k).map(x => x.p) })).filter(g => g.items.length);
   const cap = grupos.filter(g => ['no_cabe', 'sin_vehiculo'].includes(g.k)); const tc = totalesDe(cap.flatMap(g => g.items));
   const destinos = S.rutas.filter(editable);
-  const fila = (p, k) => { const c = cli(p.cliente_id) || {}; const z = zona(zonaPed(p)); const accion = ['sin_vehiculo', 'otro'].includes(k) && destinos.length && puede('planificar') ? `<select class="xs" data-fanexar="${p.id}"><option value="">Anexar a ruta…</option>${destinos.map(r => { const v = veh(r.vehiculo_id) || {}; const ok = cabe(r, v, p); const lleno = !(ok.vol && ok.peso && ok.cajas); return `<option value="${r.id}" ${lleno ? 'disabled' : ''}>${esc(r.codigo)} · ${esc(v.placa || '')} · ${lleno ? 'sin espacio' : `libre ${n0((+v.cap_cajas || 0) - +r.cajas)} cj`}</option>`; }).join('')}</select>` : '';
-    return `<tr><td class="code"><b>${esc(p.numero_factura || p.numero_so)}</b><br><span class="mini">${esc(p.numero_so)}</span></td><td>${esc(c.nombre || '')}</td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}">${esc((z.nombre || '').split(' ·')[0])}</span></td><td class="num">${n0(p.cajas)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${fmt(p.valor)}</td><td class="note">${esc(p.causa || FUERA[k][2])}</td><td>${accion}</td></tr>`; };
-  const tabla = g => `<div class="tw"><table><thead><tr><th>Factura</th><th>Cliente</th><th>Ruta</th><th class="num">Cajas</th><th class="num">Kg</th><th class="num">B/.</th><th>Por qué</th><th></th></tr></thead><tbody>${g.items.sort((a, b) => +b.cajas - +a.cajas).map(p => fila(p, g.k)).join('')}</tbody></table></div>`;
+  const fila = (p, k) => { const c = cli(p.cliente_id) || {}; const z = zona(zonaPed(p)); const accion = ['sin_vehiculo', 'otro'].includes(k) && destinos.length && puede('planificar') ? `<select class="xs" data-fanexar="${p.id}"><option value="">Anexar a ruta…</option>${destinos.map(r => { const v = veh(r.vehiculo_id) || {}; const ok = cabe(r, v, p); const lleno = !ok.valor; return `<option value="${r.id}" ${lleno ? 'disabled' : ''}>${esc(r.codigo)} · ${esc(v.placa || '')} · ${lleno ? 'sin espacio' : `libre B/. ${fmt(maximoDe(v) - monto(r))}`}</option>`; }).join('')}</select>` : '';
+    return `<tr><td class="code"><b>${esc(p.numero_factura || p.numero_so)}</b><br><span class="mini">${esc(p.numero_so)}</span></td><td>${esc(c.nombre || '')}</td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}">${esc((z.nombre || '').split(' ·')[0])}</span></td><td class="num">${n0(p.cajas)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${fmt(monto(p))}</td><td class="note">${esc(p.causa || FUERA[k][2])}</td><td>${accion}</td></tr>`; };
+  const tabla = g => `<div class="tw"><table><thead><tr><th>Factura</th><th>Cliente</th><th>Ruta</th><th class="num">Cajas</th><th class="num">Kg</th><th class="num">B/.</th><th>Por qué</th><th></th></tr></thead><tbody>${g.items.sort((a, b) => +b.valor - +a.valor).map(p => fila(p, g.k)).join('')}</tbody></table></div>`;
   box.innerHTML = `<div class="hd"><div><h2>Lo que no entra en la propuesta de hoy</h2><div class="sub">Cada pedido que se queda en bodega, con el motivo concreto. Los de capacidad se resuelven activando o marcando más vehículos (arriba), anexándolos a una ruta con espacio o corrigiendo el pedido en Zoho.</div></div>
     ${cap.length ? `<span class="pill p-crit nodot">${(n => n === 1 ? '1 pedido no cabe' : n + ' pedidos no caben')(cap.reduce((s, g) => s + g.items.length, 0))} · ${n0(tc.cajas)} cajas · ${n0(tc.peso_kg)} kg · B/. ${fmt(tc.valor)}</span>` : '<span class="pill p-ok nodot">Todo lo que sale hoy cabe en los camiones</span>'}</div>
     ${grupos.map(g => { const t = totalesDe(g.items); const abierto = ['no_cabe', 'sin_vehiculo'].includes(g.k); return `<details class="fuera" ${abierto ? 'open' : ''}><summary><span class="pill ${FUERA[g.k][1]} nodot">${FUERA[g.k][0]}</span> <b>${g.items.length}</b> ${g.items.length === 1 ? 'pedido' : 'pedidos'} · ${n0(t.cajas)} cajas · ${n0(t.peso_kg)} kg · B/. ${fmt(t.valor)} <span class="mini">— ${FUERA[g.k][2]}</span></summary>${tabla(g)}</details>`; }).join('') || '<div class="empty">Todos los pedidos elegibles están en la propuesta.</div>'}`;
@@ -129,8 +132,8 @@ function renderFueraPlan() {
 }
 
 /* ---------- Datos de la simulación ---------- */
-function capDe(v) { return { cajas: +v.cap_cajas || 0, peso: +v.cap_peso_kg || 0, vol: +v.cap_volumen_m3 || 0 }; }
-function fraccion(t, cap) { return Math.max(cap.cajas ? t.cajas / cap.cajas : 0, cap.peso ? t.peso_kg / cap.peso : 0, cap.vol ? t.volumen_m3 / cap.vol : 0); }
+function capDe(v) { return { valor: maximoDe(v) }; }                // 3-dic-2026: capacidad por monto de las órdenes
+function fraccion(t, cap) { return cap.valor ? monto(t) / cap.valor : 0; }      //
 function llenadoDe(r, v) { return fraccion(totalesDe(S.pedidos.filter(p => p.ruta_id === r.id)), capDe(v || veh(r.vehiculo_id) || {})); }
 function viajeSim(r) {
   const v = veh(r.vehiculo_id) || {}; const cap = capDe(v);
@@ -138,12 +141,12 @@ function viajeSim(r) {
   let entrega = st.map(s => ({ s, p: S.pedidos.find(x => x.id === s.pedido_id) })).filter(x => x.p);
   S.pedidos.filter(p => p.ruta_id === r.id && !entrega.some(x => x.p.id === p.id)).forEach(p => entrega.push({ s: null, p }));
   const carga = entrega.slice().reverse();                       // se carga primero lo que se entrega último (sale por la puerta al final)
-  let acc = { valor: 0, peso_kg: 0, volumen_m3: 0, cajas: 0 }, prev = 0;
+  let acc = { valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0 }, prev = 0;
   const pasos = carga.map((x, i) => {
-    acc = { valor: acc.valor + +x.p.valor, peso_kg: acc.peso_kg + +x.p.peso_kg, volumen_m3: acc.volumen_m3 + +x.p.volumen_m3, cajas: acc.cajas + +x.p.cajas };
+    acc = { valor: acc.valor + +x.p.valor, valor_neto: cts(acc.valor_neto + neto(x.p)) / 100, peso_kg: acc.peso_kg + +x.p.peso_kg, volumen_m3: acc.volumen_m3 + +x.p.volumen_m3, cajas: acc.cajas + +x.p.cajas };
     const f = fraccion(acc, cap); const paso = { i, p: x.p, s: x.s, c: cli(x.p.cliente_id) || {}, acc: Object.assign({}, acc), f, ancho: Math.max(0, f - prev) }; prev = f; return paso;
   });
-  const lim = !pasos.length ? '' : (() => { const t = pasos[pasos.length - 1].acc; const d = [['cajas', cap.cajas ? t.cajas / cap.cajas : 0], ['peso', cap.peso ? t.peso_kg / cap.peso : 0], ['volumen', cap.vol ? t.volumen_m3 / cap.vol : 0]].sort((a, b) => b[1] - a[1]); return d[0][0]; })();
+  const lim = pasos.length ? 'el monto máximo' : '';
   return { r, v, cap, pasos, final: prev, lim, entrega };
 }
 function gruposSim() {
@@ -168,12 +171,12 @@ function simPintar(vacio) {
   const usados = new Set(S.rutas.filter(rutaViva).map(r => r.vehiculo_id));
   const sinCarga = S.vehiculos.filter(v => usarEnPlan(v) && !usados.has(v.id));
   const vel = FLOTA.sim.vel;
-  c.innerHTML = `<div class="hd"><div><h2>Simulación: llenado de camiones y recorrido</h2><div class="sub">Cada camión se llena pedido por pedido en el orden de carga (primero lo que se entrega de último). La barra muestra el espacio usado según el límite que se alcanza antes (cajas, peso o volumen) y lo que queda libre. Después el camión recorre la ruta y descarga en cada parada.</div></div>
+  c.innerHTML = `<div class="hd"><div><h2>Simulación: llenado de camiones y recorrido</h2><div class="sub">Cada camión se llena pedido por pedido en el orden de carga (primero lo que se entrega de último). La barra muestra el monto cargado (B/.) frente al máximo del vehículo y lo que queda libre. Después el camión recorre la ruta y descarga en cada parada.</div></div>
     <div class="row"><button class="btn sm" id="sim-cargar">▶ Cargar camiones</button><button class="btn sm info" id="sim-rec">🚚 Recorrer ruta</button><button class="btn sm sec" id="sim-fin">Ver resultado</button>
     <label class="mini">Velocidad <select class="xs" id="sim-vel">${[0.5, 1, 2, 4].map(x => `<option value="${x}" ${x === vel ? 'selected' : ''}>${x}×</option>`).join('')}</select></label><button class="btn sm sec" id="sim-x" title="Cerrar simulación">✕</button></div></div>
     <div class="tabs" id="sim-tabs"><button data-g="__todas" class="${FLOTA.sim.grupo === '__todas' ? 'on' : ''}">Todas las rutas</button>${gs.map(g => `<button data-g="${esc(g.z)}" class="${FLOTA.sim.grupo === g.z ? 'on' : ''}"><span class="swatch" style="background:${g.zona.color || '#64748B'}"></span>${esc((g.zona.nombre || g.z).split(' ·')[0])}</button>`).join('')}</div>
     ${vis.map(g => `<div class="sim-grupo">${cabeceraRuta(g)}<div class="sim-trips">${g.rutas.map(r => tarjetaSim(viajeSim(r), g, vacio)).join('')}</div>${quedanEnBodega(g)}</div>`).join('')}
-    ${sinCarga.length ? `<div class="sim-grupo"><div class="grupo-ruta" style="display:flex;gap:10px;align-items:center;margin:14px 0 2px;padding:8px 12px;border-left:6px solid #94A3B8;background:#94A3B814;border-radius:8px"><b>Vehículos seleccionados sin carga</b><span class="mini">quedan libres hoy</span></div><div class="sim-trips">${sinCarga.map(v => `<div class="sim-trip libre" style="--vc:${v.color || '#94A3B8'}"><div class="sim-th"><b>${esc(v.placa)}</b> <span class="mini">${esc(tipoVeh(v.tipo))} · ${esc(v.conductor || '')}</span></div>${camion({ v, cap: capDe(v), pasos: [], final: 0 }, true)}<div class="sim-left">Libre: <b>${n0(v.cap_cajas)}</b> cajas · <b>${n0(v.cap_peso_kg)}</b> kg · <b>${(+v.cap_volumen_m3 || 0).toLocaleString('es-PA', { maximumFractionDigits: 2 })}</b> m³</div></div>`).join('')}</div></div>` : ''}`;
+    ${sinCarga.length ? `<div class="sim-grupo"><div class="grupo-ruta" style="display:flex;gap:10px;align-items:center;margin:14px 0 2px;padding:8px 12px;border-left:6px solid #94A3B8;background:#94A3B814;border-radius:8px"><b>Vehículos seleccionados sin carga</b><span class="mini">quedan libres hoy</span></div><div class="sim-trips">${sinCarga.map(v => `<div class="sim-trip libre" style="--vc:${v.color || '#94A3B8'}"><div class="sim-th"><b>${esc(v.placa)}</b> <span class="mini">${esc(tipoVeh(v.tipo))} · ${esc(v.conductor || '')}</span></div>${camion({ v, cap: capDe(v), pasos: [], final: 0 }, true)}<div class="sim-left">Libre: <b>B/. ${fmt(maximoDe(v))}</b> en órdenes</div></div>`).join('')}</div></div>` : ''}`;
   $('sim-cargar').onclick = () => simCargar(); $('sim-rec').onclick = () => simRecorrer(); $('sim-fin').onclick = () => { FLOTA.sim.token++; FLOTA.sim.fase = 'lista'; simPintar(false); };
   $('sim-vel').onchange = e => { FLOTA.sim.vel = +e.target.value; };
   $('sim-x').onclick = () => { FLOTA.sim.token++; FLOTA.sim.fase = 'lista'; FLOTA.sim.abierta = false; c.style.display = 'none'; c.innerHTML = ''; };
@@ -182,39 +185,40 @@ function simPintar(vacio) {
 function quedanEnBodega(g) {
   const ps = S.pedidos.filter(p => !p.ruta_id && zonaPed(p) === g.z && ['no_cabe', 'sin_vehiculo'].includes(motivoFuera(p))); if (!ps.length) return '';
   const t = totalesDe(ps);
-  return `<div class="sim-fuera"><b>Se ${ps.length === 1 ? 'queda' : 'quedan'} en bodega: ${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'} · ${n0(t.cajas)} cajas · ${n0(t.peso_kg)} kg</b><ul>${ps.sort((a, b) => +b.cajas - +a.cajas).map(p => `<li><span class="code">${esc(p.numero_factura || p.numero_so)}</span> ${esc(((cli(p.cliente_id) || {}).nombre || '').slice(0, 28))} · ${n0(p.cajas)} cj — <span class="mini">${esc(p.causa || '')}</span></li>`).join('')}</ul></div>`;
+  return `<div class="sim-fuera"><b>Se ${ps.length === 1 ? 'queda' : 'quedan'} en bodega: ${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'} · B/. ${fmt(t.valor)}</b><ul>${ps.sort((a, b) => +b.valor - +a.valor).map(p => `<li><span class="code">${esc(p.numero_factura || p.numero_so)}</span> ${esc(((cli(p.cliente_id) || {}).nombre || '').slice(0, 28))} · ${n0(p.cajas)} cj — <span class="mini">${esc(p.causa || '')}</span></li>`).join('')}</ul></div>`;
 }
 function camion(t, vacio) {
   const esc100 = Math.max(1, t.final);                          // si se pasa del 100 %, el contenedor se encoge para que se vea el exceso
   const anchoCaja = 100 / esc100;
   const bloques = t.pasos.map(x => {
     const ini = x.f - x.ancho, sobre = x.f > 1 + 1e-9;
-    return `<i class="blk ${sobre ? 'over' : ''} ${vacio ? 'pend' : ''}" data-blk="${x.p.id}" style="right:${(ini / esc100) * 100}%;width:${Math.max(0.6, (x.ancho / esc100) * 100)}%;--h:${(x.i * 47) % 360}" title="${esc(x.p.numero_factura || x.p.numero_so)} · ${esc(x.c.nombre || '')} · ${x.p.cajas} cajas · ${f1(x.p.peso_kg)} kg"><span>${x.ancho / esc100 > 0.07 ? esc((x.p.numero_factura || x.p.numero_so || '').slice(-6)) : ''}</span></i>`;
+    return `<i class="blk ${sobre ? 'over' : ''} ${vacio ? 'pend' : ''}" data-blk="${x.p.id}" style="right:${(ini / esc100) * 100}%;width:${Math.max(0.6, (x.ancho / esc100) * 100)}%;--h:${(x.i * 47) % 360}" title="${esc(x.p.numero_factura || x.p.numero_so)} · ${esc(x.c.nombre || '')} · B/. ${fmt(monto(x.p))} · ${x.p.cajas} cajas"><span>${x.ancho / esc100 > 0.07 ? esc((x.p.numero_factura || x.p.numero_so || '').slice(-6)) : ''}</span></i>`;
   }).join('');
   const pct = Math.round((vacio ? 0 : t.final) * 100);
   return `<div class="truck ${pct > 100 ? 'excede' : ''}"><div class="t-body"><div class="t-box"><div class="t-lim" style="width:${anchoCaja}%"></div>${bloques}<b class="t-pct">${pct} %</b></div><div class="t-cab"><i></i></div></div><div class="t-wheels"><i></i><i></i><i></i></div></div>`;
 }
 function medidores(t, acc) {
   const b = (l, x, m, u, dec) => { const pc = m ? Math.min(100, x / m * 100) : 0; const q = m - x; return `<div><div class="cap"><span>${l} <span class="code">${dec ? n2(x) : n0(x)}/${dec ? n2(m) : n0(m)}${u ? ' ' + u : ''}</span></span><b class="code ${q < 0 ? 'neg' : ''}">${q < 0 ? 'excede ' + (dec ? n2(-q) : n0(-q)) : 'queda ' + (dec ? n2(q) : n0(q))}</b></div><div class="bar ${pc >= 100 ? 'c' : pc >= 85 ? 'w' : ''}"><i style="width:${pc}%"></i></div></div>`; };
-  return `${b('Cajas', acc.cajas, t.cap.cajas, '', false)}${b('Peso', acc.peso_kg, t.cap.peso, 'kg', false)}${b('Volumen', acc.volumen_m3, t.cap.vol, 'm³', true)}`;
+  const m = t.cap.valor, x = monto(acc), pc = m ? Math.min(100, x / m * 100) : 0, q = m - x;
+  return `<div><div class="cap"><span>B/. <span class="code">${fmt(x)}/${fmt(m)}</span></span><b class="code ${q < -0.005 ? 'neg' : ''}">${q < -0.005 ? 'excede ' + fmt(-q) : 'queda ' + fmt(q)}</b></div><div class="bar ${pc >= 100 ? 'c' : pc >= 85 ? 'w' : ''}"><i style="width:${pc}%"></i></div></div><div class="mini">Referencia: ${n0(acc.cajas)} cajas · ${n0(acc.peso_kg)} kg · ${n2(acc.volumen_m3)} m³</div>`;
 }
 function tarjetaSim(t, g, vacio) {
-  const r = t.r, v = t.v; const fin = t.pasos.length ? t.pasos[t.pasos.length - 1].acc : { cajas: 0, peso_kg: 0, volumen_m3: 0, valor: 0 };
-  const acc = vacio ? { cajas: 0, peso_kg: 0, volumen_m3: 0, valor: 0 } : fin;
+  const r = t.r, v = t.v; const fin = t.pasos.length ? t.pasos[t.pasos.length - 1].acc : { cajas: 0, peso_kg: 0, volumen_m3: 0, valor: 0, valor_neto: 0 };
+  const acc = vacio ? { cajas: 0, peso_kg: 0, volumen_m3: 0, valor: 0, valor_neto: 0 } : fin;
   const min = +r.minimo || minimoDe(v);
   return `<div class="sim-trip" id="st-${r.id}" style="--vc:${r.color || v.color || '#64748B'}">
     <div class="sim-th"><span class="swatch" style="background:${r.color || v.color}"></span><b>${esc(r.codigo)}</b> <span class="mini">${esc(viajeDe(g, r))} · ${esc(v.placa || '')} ${esc(tipoVeh(v.tipo))} · ${esc(r.conductor || '')}</span><span class="sim-st" data-st>${vacio ? 'en bodega' : t.final > 1 ? 'excede capacidad' : 'cargado'}</span></div>
     <div class="sim-stage">${camion(t, vacio)}<div class="sim-meters" data-met>${medidores(t, acc)}</div></div>
     <div class="sim-left" data-left>${resumenQueda(t, acc, min, vacio)}</div>
-    <div class="sim-cols"><div class="sim-list"><div class="mini sim-cap">Orden de carga (pedido por pedido)</div><ol>${t.pasos.map(x => `<li class="${vacio ? '' : 'on'}" data-row="${x.p.id}"><span class="k">${x.i + 1}</span><span class="nm"><b>${esc(x.p.numero_factura || x.p.numero_so)}</b> ${esc((x.c.nombre || '').slice(0, 30))}${x.s ? ` <span class="mini">· entrega #${x.s.secuencia}${x.s.eta ? ' ' + x.s.eta : ''}</span>` : ''}</span><span class="code">${n0(x.p.cajas)} cj · ${n0(x.p.peso_kg)} kg</span><span class="code fl ${x.f > 1 ? 'neg' : ''}">${Math.round(x.f * 100)} %</span></li>`).join('')}</ol></div>
+    <div class="sim-cols"><div class="sim-list"><div class="mini sim-cap">Orden de carga (pedido por pedido)</div><ol>${t.pasos.map(x => `<li class="${vacio ? '' : 'on'}" data-row="${x.p.id}"><span class="k">${x.i + 1}</span><span class="nm"><b>${esc(x.p.numero_factura || x.p.numero_so)}</b> ${esc((x.c.nombre || '').slice(0, 30))}${x.s ? ` <span class="mini">· entrega #${x.s.secuencia}${x.s.eta ? ' ' + x.s.eta : ''}</span>` : ''}</span><span class="code">B/. ${fmt(monto(x.p))}</span><span class="code fl ${x.f > 1 ? 'neg' : ''}">${Math.round(x.f * 100)} %</span></li>`).join('')}</ol></div>
     <div class="sim-map" data-map>${mapaSim(t)}</div></div></div>`;
 }
 function resumenQueda(t, acc, min, vacio, hechos) {
-  const q = { cajas: t.cap.cajas - acc.cajas, kg: t.cap.peso - acc.peso_kg, m3: t.cap.vol - acc.volumen_m3 };
+  const q = t.cap.valor - monto(acc);
   const pct = Math.round(fraccion(acc, t.cap) * 100);
-  const venta = vacio ? '' : acc.valor >= min ? `<span class="pill p-ok nodot">venta B/. ${fmt(acc.valor)} ≥ mínimo</span>` : `<span class="pill p-warn nodot">venta B/. ${fmt(acc.valor)} · faltan B/. ${fmt(min - acc.valor)} para el mínimo</span>`;
+  const vn = monto(acc), venta = vacio ? '' : cts(vn) >= cts(min) ? `<span class="pill p-ok nodot">venta B/. ${fmt(vn)} ≥ mínimo</span>` : `<span class="pill p-warn nodot">venta B/. ${fmt(vn)} · faltan B/. ${fmt(min - vn)} para el mínimo</span>`;
   const cnt = vacio ? 0 : hechos ?? t.pasos.length;
-  return `<span>${cnt} de ${t.pasos.length} pedidos · <b>${pct} %</b> ocupado${t.lim && !vacio ? ` (lo limita ${t.lim})` : ''}</span><span>Queda libre: <b class="${q.cajas < 0 ? 'neg' : ''}">${n0(q.cajas)}</b> cajas · <b class="${q.kg < 0 ? 'neg' : ''}">${n0(q.kg)}</b> kg · <b class="${q.m3 < 0 ? 'neg' : ''}">${n2(q.m3)}</b> m³</span>${venta}`;
+  return `<span>${cnt} de ${t.pasos.length} pedidos · <b>${pct} %</b> ocupado${t.lim && !vacio ? ` (lo limita ${t.lim})` : ''}</span><span>${q < -0.005 ? 'Excede' : 'Queda libre'}: <b class="${q < -0.005 ? 'neg' : ''}">B/. ${fmt(Math.abs(q))}</b> de B/. ${fmt(t.cap.valor)}</span>${venta}`;
 }
 /* Mini mapa SVG del recorrido: calle (OSRM) si existe, paradas numeradas y bodega */
 function proyeccion(t) {
@@ -300,7 +304,7 @@ async function recorrerUno(t, tok, retardo) {
   const card = $('st-' + t.r.id); if (!card) return; await simEspera(retardo); if (tok !== FLOTA.sim.token) return;
   const m = proyeccion(t); const svg = card.querySelector('.sim-svg'); const st = card.querySelector('[data-st]'); card.classList.add('activo');
   const min = +t.r.minimo || minimoDe(t.v);
-  let abordo = t.pasos.length ? Object.assign({}, t.pasos[t.pasos.length - 1].acc) : { cajas: 0, peso_kg: 0, volumen_m3: 0, valor: 0 };
+  let abordo = t.pasos.length ? Object.assign({}, t.pasos[t.pasos.length - 1].acc) : { cajas: 0, peso_kg: 0, volumen_m3: 0, valor: 0, valor_neto: 0 };
   const truck = svg && svg.querySelector('[data-truck]'), trail = svg && svg.querySelector('[data-trail]'), clock = svg && svg.querySelector('[data-clock]');
   if (truck) truck.style.display = '';
   card.querySelector('.truck').classList.add('rueda');
@@ -315,11 +319,11 @@ async function recorrerUno(t, tok, retardo) {
     if (clock && x.s && x.s.eta) clock.textContent = x.s.eta;
     const blk = card.querySelector(`[data-blk="${x.p.id}"]`); if (blk) { blk.classList.remove('drop'); blk.classList.add('out'); }
     const row = card.querySelector(`[data-row="${x.p.id}"]`); if (row) { row.classList.add('entregado'); const ol = row.parentElement; ol.scrollTop = row.offsetTop - ol.offsetTop - 40; }
-    abordo = { cajas: abordo.cajas - +x.p.cajas, peso_kg: abordo.peso_kg - +x.p.peso_kg, volumen_m3: abordo.volumen_m3 - +x.p.volumen_m3, valor: abordo.valor - +x.p.valor };
+    abordo = { cajas: abordo.cajas - +x.p.cajas, peso_kg: abordo.peso_kg - +x.p.peso_kg, volumen_m3: abordo.volumen_m3 - +x.p.volumen_m3, valor: abordo.valor - +x.p.valor, valor_neto: cts(neto(abordo) - neto(x.p)) / 100 };
     card.querySelector('.t-pct').textContent = Math.round(Math.max(0, fraccion(abordo, t.cap)) * 100) + ' %';
     card.querySelector('[data-met]').innerHTML = medidores(t, abordo);
     const hechas = t.entrega.indexOf(x) + 1;
-    card.querySelector('[data-left]').innerHTML = `<span>Entregados ${hechas} de ${t.entrega.length}${x.s && x.s.eta ? ' · ETA ' + x.s.eta : ''} · ${esc((cli(x.p.cliente_id) || {}).nombre || '')}</span><span>A bordo: <b>${n0(abordo.cajas)}</b> cajas · <b>${n0(abordo.peso_kg)}</b> kg</span>`;
+    card.querySelector('[data-left]').innerHTML = `<span>Entregados ${hechas} de ${t.entrega.length}${x.s && x.s.eta ? ' · ETA ' + x.s.eta : ''} · ${esc((cli(x.p.cliente_id) || {}).nombre || '')}</span><span>A bordo: <b>B/. ${fmt(monto(abordo))}</b> · ${n0(abordo.cajas)} cajas</span>`;
     await simEspera(260);
   }
   if (truck && m) await animarCamino(truck, trail, m.camino, pos, m.camino.length - 1, 900, tok);
@@ -327,7 +331,7 @@ async function recorrerUno(t, tok, retardo) {
   if (clock && t.r.hora_fin_prevista) clock.textContent = t.r.hora_fin_prevista;
   card.querySelector('.truck').classList.remove('rueda'); card.classList.remove('activo');
   st.textContent = `de regreso ${t.r.hora_fin_prevista || ''} · ${f1(t.r.km_plan)} km`;
-  card.querySelector('[data-left]').innerHTML = `<span>Ruta completa: ${t.entrega.length} entregas · ${f1(t.r.km_plan)} km · regreso ${esc(t.r.hora_fin_prevista || '—')}</span>${t.pasos.length ? (t.pasos[t.pasos.length - 1].acc.valor >= min ? '<span class="pill p-ok nodot">cumple mínimo de venta</span>' : '<span class="pill p-warn nodot">bajo el mínimo de venta</span>') : ''}`;
+  card.querySelector('[data-left]').innerHTML = `<span>Ruta completa: ${t.entrega.length} entregas · ${f1(t.r.km_plan)} km · regreso ${esc(t.r.hora_fin_prevista || '—')}</span>${t.pasos.length ? (cts(monto(t.pasos[t.pasos.length - 1].acc)) >= cts(min) ? '<span class="pill p-ok nodot">cumple mínimo de venta</span>' : '<span class="pill p-warn nodot">bajo el mínimo de venta</span>') : ''}`;
 }
 if ($('b-sim')) $('b-sim').onclick = () => simAbrir(false);
 window.usarEnPlan = usarEnPlan; window.renderFlotaPlan = renderFlotaPlan; window.simAbrir = simAbrir;

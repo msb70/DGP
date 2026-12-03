@@ -39,14 +39,14 @@ const excRetiro = p => zona(zonaPed(p)).tipo === 'retiro';
 const excSinCoord = p => !excRetiro(p) && dst(p).lat == null;
 const excLibre = v => !S.rutas.some(r => r.vehiculo_id === v.id && r.fecha === hoy());
 const excN = x => Math.round(+x || 0).toLocaleString('es-PA');
-const excCap = (r, v) => `${excN(r.cajas)}/${excN(v.cap_cajas)} cajas · ${excN(r.peso_kg)}/${excN(v.cap_peso_kg)} kg`;
+const excCap = (r, v) => `B/. ${fmt(monto(r))}/${fmt(maximoDe(v))}`;   // capacidad por monto (3-dic-2026)
 
 function resolverExcepcion(pedId) {
   if (!exige('planificar')) return;
   const p = S.pedidos.find(x => x.id === pedId); if (!p) return; const c = cli(p.cliente_id) || {}; const zp = zonaPed(p);
   const rutas = S.rutas.filter(editable).sort((a, b) => (b.zona_codigo === zp) - (a.zona_codigo === zp) || a.codigo.localeCompare(b.codigo));
   const zonas = S.zonas.filter(z => z.activa !== false).sort((a, b) => (+a.orden || 99) - (+b.orden || 99) || a.codigo.localeCompare(b.codigo));
-  const vehs = S.vehiculos.filter(v => v.activo !== false && +v.cap_cajas > 0).sort((a, b) => excLibre(b) - excLibre(a) || (a.placa || '').localeCompare(b.placa || ''));
+  const vehs = S.vehiculos.filter(v => v.activo !== false && maximoDe(v) > 0).sort((a, b) => excLibre(b) - excLibre(a) || (a.placa || '').localeCompare(b.placa || ''));
   const sinCoord = excSinCoord(p); const d = dst(p); const cliCoord = p.direccion_id && c.lat != null ? { lat: +c.lat, lng: +c.lng } : null; // la dirección del pedido no tiene coordenada pero el cliente sí
   modal(`<div class="hd"><div><h2>Resolver excepción · ${esc(p.numero_so)}</h2><div class="mini">${esc(c.nombre || '')} · ${esc(p.numero_factura || 'sin factura')} · B/. ${fmt(p.valor)} · ${p.cajas} cajas · ${f1(p.peso_kg)} kg</div></div></div>
   <div class="alert warn" style="margin-bottom:10px"><span class="dot"></span><div><b>Motivo de la excepción</b><div class="mini">${esc(p.causa || '—')}</div></div></div>
@@ -61,7 +61,7 @@ function resolverExcepcion(pedId) {
   <select id="ex-ruta" style="width:100%;margin-top:4px" ${rutas.length ? '' : 'disabled'}>${rutas.map(r => { const v = veh(r.vehiculo_id) || {}; return `<option value="${r.id}">${r.zona_codigo === zp ? '★ ' : ''}${esc(r.codigo)} · ${esc(r.color_nombre || zona(r.zona_codigo).nombre || '')} · ${esc(v.placa || '')} ${esc(v.nombre || tipoVeh(v.tipo))} · ${excCap(r, v)} · ${esc(r.estado)}</option>`; }).join('')}</select>
   <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="nueva" ${rutas.length ? '' : 'checked'}> Crear un viaje nuevo con un camión</label>
   <div class="row" style="margin-top:4px;gap:8px"><select id="ex-zona" style="flex:1;min-width:0">${zonas.map(z => `<option value="${z.codigo}" ${z.codigo === zp ? 'selected' : ''}>${esc(z.codigo)} · ${esc(z.nombre)}</option>`).join('')}</select>
-    <select id="ex-veh" style="flex:1;min-width:0">${vehs.map(v => `<option value="${v.id}">${esc(v.placa)} ${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))} · ${excN(v.cap_cajas)} cajas · ${excN(v.cap_peso_kg)} kg${excLibre(v) ? ' · libre' : ' · ya sale hoy (otro viaje)'}</option>`).join('')}</select></div>
+    <select id="ex-veh" style="flex:1;min-width:0">${vehs.map(v => `<option value="${v.id}">${esc(v.placa)} ${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))} · máx. B/. ${fmt(maximoDe(v))}${excLibre(v) ? ' · libre' : ' · ya sale hoy (otro viaje)'}</option>`).join('')}</select></div>
   <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="diferir"> Diferir a mañana</label></div>
   <label class="mini" id="ex-forzar-box" style="display:block;margin-top:10px;padding:4px 6px;border-radius:8px"><input type="checkbox" id="ex-forzar"> Agregar aunque supere la capacidad del camión (queda marcado y auditado)</label>
   <div class="mini" style="margin-top:8px">★ = misma ruta de Zoho del pedido${zp ? ` (${esc(zp)})` : ''}. ${p.zoho_salesorder_id ? 'La ruta de la orden en Zoho no cambia.' : ''}</div>
@@ -101,11 +101,11 @@ async function aplicarResolucion(pedId, cliCoord) {
   if (acc === 'ruta') { dest = S.rutas.find(r => r.id === $('ex-ruta').value); if (!dest || !editable(dest)) return formError('ex-err', 'Esa ruta ya salió o ya no existe. Elige otra.', 'ex-ruta'); }
   else {
     const v = veh($('ex-veh').value), z = $('ex-zona').value; if (!v || !z) return formError('ex-err', 'Elige la ruta de Zoho y el camión del viaje nuevo.', $('ex-veh').value ? 'ex-zona' : 'ex-veh');
-    const ok = cabe({ volumen_m3: 0, peso_kg: 0, cajas: 0 }, v, p); const f = Object.keys(ok).find(k => !ok[k]);
-    if (f && !forzar) return formError('ex-err', `No cabe en ${v.placa}: supera ${QN[f]}. Elige otro camión o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box');
+    const ok = cabe({ valor: 0 }, v, p); const f = Object.keys(ok).find(k => !ok[k]);
+    if (f && !forzar) return formError('ex-err', `No cabe en ${v.placa}: la orden (B/. ${fmt(monto(p))}) supera ${QN[f]} de B/. ${fmt(maximoDe(v))}. Elige otro camión o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box');
     nueva = { v, z };
   }
-  if (dest && !forzar) { const w = veh(dest.vehiculo_id); const ok = cabe({ volumen_m3: dest.volumen_m3, peso_kg: dest.peso_kg, cajas: dest.cajas }, w, p); const f = Object.keys(ok).find(k => !ok[k]); if (f) return formError('ex-err', `No cabe en ${dest.codigo} (${w.placa}): supera ${QN[f]}. Elige otra ruta o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box'); }
+  if (dest && !forzar) { const w = veh(dest.vehiculo_id); const ok = cabe(dest, w, p); const f = Object.keys(ok).find(k => !ok[k]); if (f) return formError('ex-err', `No cabe en ${dest.codigo} (${w.placa}): B/. ${fmt(monto(dest) + monto(p))} supera ${QN[f]} de B/. ${fmt(maximoDe(w))}. Elige otra ruta o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box'); }
   // 1. guardar la ubicación en la dirección (el trigger de la base la copia a los pedidos de esa dirección)
   if (ubic) {
     const e = { entrega_lat: ubic.lat, entrega_lng: ubic.lng, entrega_geo_estado: 'aproximada' };
@@ -132,9 +132,9 @@ async function aplicarResolucion(pedId, cliCoord) {
 async function crearViajeManual(p, v, z, motivo) {
   const hoyR = S.rutas.filter(r => r.fecha === hoy()); const n = hoyR.reduce((m, r) => Math.max(m, +(String(r.codigo).match(/(\d+)$/) || [0, 0])[1]), 0) + 1;
   const publicar = hoyR.some(r => r.estado !== 'simulada'); const zz = zona(z); const preest = /^R\d+$/.test(z);
-  const r = { id: DB.uuid(), codigo: `R-${String(n).padStart(2, '0')}`, fecha: hoy(), vehiculo_id: v.id, conductor: v.conductor, ayudante: v.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: publicar ? 'publicada' : 'simulada', version: 1, cambios: 0, valor: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zz.color ? zz.color : v.color, color_nombre: preest ? (zz.nombre || '').split(' ·')[0] + ' · viaje adicional' : (v.color_nombre || ''), minimo: minimoDe(v) };
-  Object.assign(r, totalesDe([p])); r._ped = [p]; r.bajo_minimo = r.valor < r.minimo;
-  const ok = cabe({ volumen_m3: 0, peso_kg: 0, cajas: 0 }, v, p); const f = Object.keys(ok).filter(k => !ok[k]).map(k => QN[k]); if (f.length) r.limite = `excede ${f.join(', ')}`;
+  const r = { id: DB.uuid(), codigo: `R-${String(n).padStart(2, '0')}`, fecha: hoy(), vehiculo_id: v.id, conductor: v.conductor, ayudante: v.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: publicar ? 'publicada' : 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zz.color ? zz.color : v.color, color_nombre: preest ? (zz.nombre || '').split(' ·')[0] + ' · viaje adicional' : (v.color_nombre || ''), minimo: minimoDe(v) };
+  Object.assign(r, totalesDe([p])); r._ped = [p]; r.bajo_minimo = cts(r.valor) < cts(r.minimo);
+  const ok = cabe({ valor: 0 }, v, p); const f = Object.keys(ok).filter(k => !ok[k]).map(k => QN[k]); if (f.length) r.limite = `excede ${f.join(', ')}`;
   await secuenciar(r); const paradas = r._stops; const { _ped, _stops, ...row } = r;
   await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s)));
   await DB.update('pedidos', { id: p.id }, { ruta_id: r.id, estado: 'planificado', causa: `Viaje nuevo ${r.codigo} con ${v.placa} (${motivo})` });

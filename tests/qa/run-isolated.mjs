@@ -35,7 +35,8 @@ try {
   fs.mkdirSync(runtime, { recursive: true });
   await cluster.initialise(); await cluster.start();
   await run('code-data', process.execPath, ['tests/qa/code-data.mjs']);
-  await run('edge', env.DENO, ['test', 'tests/edge']);
+  await run('capacidad-monto', process.execPath, ['tests/qa/capacidad-monto.mjs']);
+  await run('edge', env.DENO, ['test', '--allow-env=GOOGLE_MAPS_API_KEY,APPS_SCRIPT_GEO_URL,APPS_SCRIPT_GEO_CLAVE', 'tests/edge']);   // A7: solo las variables que toca la prueba de geo
   await run('typecheck', env.DENO, ['check', ...['usuarios', 'whatsapp', 'zoho', 'ia'].map(n => `supabase/functions/${n}/index.ts`)]);
   await run('sql', 'bash', ['tests/run-sql-tests.sh']);
   await run('sql-audit', process.execPath, ['tests/qa/sql-audit.mjs']);
