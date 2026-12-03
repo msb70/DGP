@@ -51,7 +51,7 @@ function renderFlotaPlan() {
   $('fl-ninguno').onclick = () => { act.forEach(v => FLOTA.excl.add(v.id)); guardarExcl(); renderFlotaPlan(); notaFlota(); };
   notaFlota();
   const bs = $('b-sim'); if (bs) bs.disabled = !S.rutas.some(r => rutaViva(r) && S.pedidos.some(p => p.ruta_id === r.id));
-  renderFueraPlan();
+  renderFueraPlan(); if (typeof renderComprasPlan === 'function') renderComprasPlan();
   if (FLOTA.sim.abierta && FLOTA.sim.fase !== 'corriendo') simPintar(false);
 }
 const rpillTxt = e => ({ simulada: 'propuesta', pendiente_autorizacion: 'por autorizar', autorizada: 'autorizada', publicada: 'publicada', liberada: 'liberada', en_ruta: 'en ruta' }[e] || e);

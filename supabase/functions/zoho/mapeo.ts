@@ -17,6 +17,7 @@ export const cf = (obj: any, campo?: string) => {
   if (!campo || !obj) return null;
   if (obj[campo] != null) return obj[campo];
   const n = norm(campo); const api = "cf_" + n.replace(/[^a-z0-9]+/g, "_");
+  if (obj[api] != null && obj[api] !== "") return obj[api];   // los listados traen el campo también como clave directa (cf_rutas)
   const l = (obj.custom_fields || []).find((c: any) => c.api_name === campo || c.label === campo || c.placeholder === campo
     || norm(c.label) === n || c.api_name === api || c.placeholder === api);
   if (!l) return null;
@@ -74,16 +75,30 @@ export function mapCliente(c: any, cfg: any = {}) {
 }
 
 const kg = (w: any, unidad: string) => { const n = Number(w); if (!n) return null; const u = (unidad || "kg").toLowerCase(); return +(u === "g" ? n / 1000 : u === "lb" ? n * 0.453592 : u === "oz" ? n * 0.0283495 : n).toFixed(3); };
-export function mapArticulo(i: any) {
+/* Medidas del artículo (3-dic-2026). En Zoho Inventory están en el propio artículo: length, width, height, dimension_unit,
+   weight y weight_unit (el listado NO trae package_details: por eso antes casi nunca se llenaban). package_details se mantiene
+   como respaldo y, si no hay medidas, el campo propio «Dimensiones» (cf_dimensiones, «6x6x14», en cm). */
+const unidadM = (u: string) => { const x = String(u || "cm").toLowerCase(); return x === "in" ? 0.0254 : x === "m" ? 1 : x === "mm" ? 0.001 : x === "ft" ? 0.3048 : 0.01; };
+const cfDimensiones = (txt: any): number[] | null => { const n = String(txt || "").replace(/,/g, ".").match(/\d+(?:\.\d+)?/g); return n && n.length >= 3 ? n.slice(0, 3).map(Number) : null; };
+export const VOL_MAX_M3 = 2;   // ningún artículo de DGP ocupa más de 2 m³ por unidad (el contenedor de 1.100 L ronda 1,6 m³)
+export function medidasArticulo(i: any): { volumen_m3: number | null; peso_kg: number | null } {
   const pd = i.package_details || {};
-  const dims = [pd.length, pd.width, pd.height].map(Number);
-  const m = (pd.dimension_unit || "cm").toLowerCase() === "in" ? 0.0254 : 0.01;
-  const vol = dims.every((x) => x > 0) ? +(dims[0] * dims[1] * dims[2] * m * m * m).toFixed(4) : null;
+  let dims = [i.length, i.width, i.height].map(Number), u = i.dimension_unit;
+  if (!dims.every((x) => x > 0)) { dims = [pd.length, pd.width, pd.height].map(Number); u = pd.dimension_unit; }
+  if (!dims.every((x) => x > 0)) { const c = cfDimensiones(i.cf_dimensiones ?? (i.custom_fields || []).find((f: any) => f.api_name === "cf_dimensiones")?.value); if (c) { dims = c; u = "cm"; } }
+  const m = unidadM(u);
+  let vol = dims.every((x) => x > 0) ? +(dims[0] * dims[1] * dims[2] * m * m * m).toFixed(4) : null;
+  if (vol != null && vol > VOL_MAX_M3) vol = null;   // dato imposible en Zoho (p. ej. mm cargados como cm): no se usa
+  const w = Number(i.weight) > 0 ? kg(i.weight, i.weight_unit) : kg(pd.weight, pd.weight_unit || i.weight_unit);
+  return { volumen_m3: vol || null, peso_kg: w };
+}
+export function mapArticulo(i: any) {
+  const med = medidasArticulo(i);
   return {
     zoho_item_id: String(i.item_id), sku: limpio(i.sku) || `Z${i.item_id}`, nombre: limpio(i.name),
     precio: i.rate != null ? Number(i.rate) : null, categoria: limpio(i.category_name) || null,
     codigo_barras: limpio(i.ean || i.upc || i.isbn) || null,
-    peso_kg: kg(pd.weight ?? i.weight, pd.weight_unit || i.weight_unit), volumen_m3: vol,
+    peso_kg: med.peso_kg, volumen_m3: med.volumen_m3,
     origen: "zoho",
   };
 }
@@ -173,4 +188,58 @@ export function buscarPaquete(previos: any[], pkgId: string | null | undefined, 
 export function buscarComentarioDespacho(previos: any[], numero: string) {
   const marca = `DESPACHO DGP ${limpio(numero)} ·`;
   return (previos || []).find((x: any) => String(x.description || "").startsWith(marca)) || null;
+}
+
+// ===================== COMPRAS (3-dic-2026) =====================
+/* Proveedor de Zoho → proveedores. Su ruta sale del mismo campo «Rutas» de los clientes (cf_rutas). Una ruta de retiro en
+   bodega (Ruta 9) no es una ruta de camión: el proveedor queda sin ruta y sus órdenes no entran. */
+export function mapProveedor(c: any, zonas: any[], cfg: any = {}) {
+  const ru = rutaDeOrden(c, zonas, cfg);
+  const z = zonas.find((x) => x.codigo === ru.zona_codigo);
+  const deCamion = !!z && z.tipo !== "retiro" && z.activa !== false;
+  return {
+    zoho_contact_id: String(c.contact_id), nombre: limpio(c.contact_name || c.vendor_name || c.company_name),
+    ruta_zoho: ru.ruta_zoho, zona_codigo: deCamion ? ru.zona_codigo : null,
+    telefono: limpio(c.mobile || c.phone) || null,
+  };
+}
+/* Orden de compra que todavía hay que ir a buscar: emitida o recibida en parte, y con algo pendiente de recibir. */
+export function compraAbierta(po: any) {
+  const st = String(po.status || "").toLowerCase(); const rec = String(po.received_status || "").toLowerCase();
+  if (!["issued", "open", "partially_received"].includes(st)) return false;
+  if (rec === "received") return false;
+  if (po.quantity_yet_to_receive != null && Number(po.quantity_yet_to_receive) <= 0) return false;
+  return true;
+}
+/* Orden de compra (detalle) → compras. Líneas: lo que falta por recibir. */
+export function mapCompra(po: any, prov: { id: string; nombre: string; zona_codigo: string | null }) {
+  const lineas = (po.line_items || []).map((l: any) => ({ sku: limpio(l.sku) || (l.item_id ? `Z${l.item_id}` : ""), articulo: limpio(l.name || l.description).slice(0, 120),
+    cantidad: Math.max(0, (Number(l.quantity) || 0) - (Number(l.quantity_received) || 0)) })).filter((l: any) => l.cantidad > 0);
+  return {
+    zoho_purchaseorder_id: String(po.purchaseorder_id), numero: limpio(po.purchaseorder_number), proveedor_id: prov.id, proveedor: prov.nombre,
+    zona_codigo: prov.zona_codigo, fecha_entrega: po.delivery_date || po.expected_delivery_date || po.date || null,
+    zoho_estado: String(po.status || ""), total: po.total != null ? Number(po.total) : null, lineas,
+  };
+}
+
+// ===================== COORDENADAS A ZOHO (3-dic-2026) =====================
+/* Las direcciones de los contactos de Zoho traen latitude/longitude (vacíos en DGP). Para escribir la coordenada de UNA dirección
+   hay que saber dónde está: dirección de envío o de facturación del contacto (se actualiza el contacto) o dirección adicional
+   (se actualiza esa dirección). Se manda la dirección completa tal como está en Zoho más la coordenada, para no borrar nada. */
+const CAMPOS_DIR = ["attention", "address", "street2", "city", "state", "state_code", "zip", "country", "county", "phone", "fax"];
+export function direccionConCoordenadas(contacto: any, addressId: string, lat: number, lng: number) {
+  const copia = (a: any) => { const o: any = {}; for (const k of CAMPOS_DIR) if (a?.[k] != null) o[k] = a[k]; o.latitude = String(+(+lat).toFixed(7)); o.longitude = String(+(+lng).toFixed(7)); return o; };
+  const id = String(addressId);
+  if (String(contacto?.shipping_address?.address_id || "") === id) return { via: "contacto" as const, campo: "shipping_address", body: { contact_name: contacto.contact_name, shipping_address: copia(contacto.shipping_address) } };
+  if (String(contacto?.billing_address?.address_id || "") === id) return { via: "contacto" as const, campo: "billing_address", body: { contact_name: contacto.contact_name, billing_address: copia(contacto.billing_address) } };
+  const ad = (contacto?.addresses || []).find((a: any) => String(a.address_id) === id);
+  if (ad) return { via: "adicional" as const, campo: "addresses", body: copia(ad) };
+  return null;
+}
+/* ¿Zoho guardó la coordenada? (se relee el contacto después de escribir) */
+export function coordenadaGuardada(contacto: any, addressId: string, lat: number, lng: number) {
+  const id = String(addressId);
+  const a = [contacto?.shipping_address, contacto?.billing_address, ...(contacto?.addresses || [])].find((x: any) => x && String(x.address_id) === id);
+  if (!a) return false;
+  return Math.abs(Number(a.latitude) - lat) < 1e-5 && Math.abs(Number(a.longitude) - lng) < 1e-5;
 }

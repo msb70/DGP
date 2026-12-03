@@ -19,14 +19,14 @@ piezas.push(app.slice(app.indexOf('function repartirMinimos('), app.indexOf('asy
 piezas.push(app.slice(app.indexOf('async function planificar()'), app.indexOf('function sugerenciaAnexo(')));
 piezas.push(linea(flota, /^function capDe\(/), linea(flota, /^function fraccion\(/));
 
-function motor({ vehiculos, pedidos, reglas = {} }) {
-  const db = { rutas: [], pedidos: [], audit: [], alertas: [] };
+function motor({ vehiculos, pedidos, reglas = {}, compras = [], proveedores = [] }) {
+  const db = { rutas: [], pedidos: [], audit: [], alertas: [], serv: {} };
   const S = { zonas: [{ codigo: 'R1', nombre: 'Ruta 1 · Centro', color: '#2563EB', dias: [] }, { codigo: 'R2', nombre: 'Ruta 2 · Este', color: '#0D9488', dias: [] }],
     clientes: [{ id: 'c1', zona_codigo: 'R1', lat: 9.0, lng: -79.5 }, { id: 'c2', zona_codigo: 'R2', lat: 9.05, lng: -79.45 }],
-    vehiculos, pedidos, rutas: [], paradas: [], reglas, bodega: { codigo: 'VA', lat: 8.956, lng: -79.672 }, planFecha: '2026-12-04' };
+    vehiculos, pedidos, rutas: [], paradas: [], reglas, compras, proveedores, bodega: { codigo: 'VA', lat: 8.956, lng: -79.672 }, planFecha: '2026-12-04' };
   const ctx = vm.createContext({
     S, R: k => S.reglas[k] || {}, hoy: () => '2026-12-03', exige: () => true, usarEnPlan: v => v && v.activo !== false, toast: () => { }, render: () => { }, loadAll: async () => { }, simAbrir: () => { },
-    $: () => ({ innerHTML: '' }), ACTOR: 'QA', secuenciar: async r => { r._stops = []; },
+    $: () => ({ innerHTML: '' }), ACTOR: 'QA', secuenciar: async r => { r._stops = []; db.serv[r.id] = r._serv || []; },
     DB: { uuid: (() => { let i = 0; return () => 'u' + (++i); })(), remove: async () => { }, insert: async (t, rows) => { if (t === 'rutas') db.rutas.push(...rows); },
       update: async (t, m, u) => { if (t === 'pedidos') db.pedidos.push(Object.assign({ id: m.id }, u)); }, audit: async (...a) => db.audit.push(a), alerta: async (...a) => db.alertas.push(a) },
     Intl, Date, Math, console
@@ -136,6 +136,22 @@ await test('ITBMS: la capacidad se mide CON ITBMS (total); valor_neto es solo in
   const c = cargaPorVeh(m.db, m.S);
   assert(Object.keys(c).length === 2 && Object.values(c).every(x => x <= 8000), 'debe repartir en 2 viajes por el total con ITBMS: ' + JSON.stringify(c));
   assert(m.db.rutas.every(r => r.valor_neto < r.valor), 'la ruta debe guardar también el monto sin ITBMS (informativo)');
+});
+await test('Compras: la orden pendiente de la ruta entra como recogida en el primer viaje; sin ubicación del proveedor, aviso', async () => {
+  const hoyF = '2026-12-04';
+  const proveedores = [{ id: 'pv1', nombre: 'Importadora Fiambreras', lat: 9.02, lng: -79.49, direccion: 'Río Abajo' }, { id: 'pv2', nombre: 'Sin Ubicación S.A.', lat: null, lng: null }];
+  const compras = [{ id: 'c1', numero: 'OC-1', proveedor_id: 'pv1', proveedor: 'Importadora Fiambreras', zona_codigo: 'R1', fecha_entrega: hoyF, estado: 'pendiente', lineas: [{ sku: 'F', articulo: 'Fiambrera', cantidad: 20 }] },
+    { id: 'c2', numero: 'OC-2', proveedor_id: 'pv1', zona_codigo: 'R1', fecha_entrega: '2026-12-20', estado: 'pendiente', lineas: [] },
+    { id: 'c3', numero: 'OC-3', proveedor_id: 'pv2', zona_codigo: 'R1', fecha_entrega: hoyF, estado: 'pendiente', lineas: [] },
+    { id: 'c4', numero: 'OC-4', proveedor_id: 'pv1', zona_codigo: 'R2', fecha_entrega: hoyF, estado: 'pendiente', lineas: [] }];
+  const pedidos = Array.from({ length: 10 }, () => ped(1000, 'R1'));   // R1 en dos viajes; R2 sin pedidos
+  const { ctx, db } = motor({ vehiculos: flotaDGP(), pedidos, compras, proveedores }); await ctx.planificar();
+  const viajesR1 = db.rutas.filter(r => r.zona_codigo === 'R1'); assert(viajesR1.length === 2, 'R1 debía ir en 2 viajes');
+  const serv = viajesR1.map(r => (db.serv[r.id] || []).map(x => x.referencia));
+  assert(JSON.stringify(serv) === '[["OC-1"],[]]', 'recogidas por viaje: ' + JSON.stringify(serv) + ' (solo OC-1, en el primer viaje; OC-2 es para el 20-dic)');
+  const r1 = db.serv[viajesR1[0].id][0]; assert(r1.subtipo === 'recogida' && r1.compra_id === 'c1' && r1.lat === 9.02 && r1.detalle.esperado[0].cantidad === 20, 'parada de recogida mal armada: ' + JSON.stringify(r1));
+  assert(db.alertas.some(a => a[0] === 'compras' && /sin ubicación/.test(a[2]) && /OC-3/.test(a[3])), 'sin aviso del proveedor sin ubicación');
+  assert(db.alertas.some(a => a[0] === 'compras' && /sin viaje/.test(a[2]) && /OC-4/.test(a[3])), 'sin aviso de la orden cuya ruta no tiene viaje');
 });
 await test('Migración: DE2623 5.000–8.000, demás 2.500–3.500, regla maximo_ruta y una sola carga', () => {
   assert(/cap_valor = 8000, min_valor = 5000 where placa = 'DE2623'/.test(sql), 'camión');
