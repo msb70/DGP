@@ -35,6 +35,7 @@ try {
   fs.mkdirSync(runtime, { recursive: true });
   await cluster.initialise(); await cluster.start();
   await run('code-data', process.execPath, ['tests/qa/code-data.mjs']);
+  await run('capacidad-monto', process.execPath, ['tests/qa/capacidad-monto.mjs']);
   await run('edge', env.DENO, ['test', 'tests/edge']);
   await run('typecheck', env.DENO, ['check', ...['usuarios', 'whatsapp', 'zoho', 'ia'].map(n => `supabase/functions/${n}/index.ts`)]);
   await run('sql', 'bash', ['tests/run-sql-tests.sh']);
