@@ -406,6 +406,7 @@ async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = f
     }
   }
   await DB.audit('pedidos', 'reasignacion', `${p.numero_so} ${orig ? orig.codigo + ' → ' : 'anexado a '}${dest.codigo} · motivo: ${motivo}`, ACTOR, false, p.id);
+  if (dest.estado !== 'simulada' && typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(dest.id, p.numero_factura || p.numero_so);   // 3-dic: manifiesto adicional
   toast(`${p.numero_factura} → ${dest.codigo}`); await loadAll(); render();
 }
 async function anexarRuta(origId, destId) {
@@ -413,6 +414,7 @@ async function anexarRuta(origId, destId) {
   if (cts(monto(dest)) + cts(t.valor) > cts(maximoDe(w))) { toast(`${orig.codigo} no cabe completa en ${dest.codigo}: B/. ${fmt(monto(dest) + t.valor)} supera el máximo de B/. ${fmt(maximoDe(w))} (${w.placa})`); return; }
   for (const p of peds) await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, causa: `Anexado desde ${orig.codigo} (ruta bajo mínimo)` });
   await loadAll(); const o2 = S.rutas.find(r => r.id === origId), d2 = S.rutas.find(r => r.id === destId); await rehacerRuta(o2, 'anexo de ruta bajo mínimo'); await rehacerRuta(d2, 'anexo de ruta bajo mínimo');
+  if (dest.estado !== 'simulada' && typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(dest.id, peds.map(p => p.numero_factura || p.numero_so).join(', '));
   await DB.remove('alertas', { tipo: 'minimo_ruta' }); await DB.audit('rutas', 'anexo', `${orig.codigo} (${peds.length} pedidos, B/. ${fmt(t.valor)}) anexada a ${dest.codigo}`, ACTOR, false, dest.id);
   toast(`${orig.codigo} anexada a ${dest.codigo}`); await loadAll(); render();
 }

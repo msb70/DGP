@@ -124,7 +124,9 @@ async function cerrarParada(s, resultado) {
   const patch = { estado: resultado === 'total' ? 'atendida' : resultado === 'parcial' ? 'parcial' : 'no_entregada', checkout_at: now };
   let texto = ''; const lineas = [];
   const fotos = S.form.fotos || []; if (fotos.length) { patch.fotos = fotos; patch.foto = fotos[0]; }
-  if (resultado !== 'no') { const rec = $('f-rec').value.trim(); if (rec.length < 2) { toast('Escribe el nombre de quien recibe'); $('f-rec').focus(); return; } patch.receptor = rec; patch.firma = S.form.firma || null; }
+  if (resultado !== 'no') { const rec = $('f-rec').value.trim(); if (rec.length < 2) { toast('Escribe el nombre de quien recibe'); $('f-rec').focus(); return; } patch.receptor = rec; }
+  if (!S.form.firma) { toast(resultado === 'no' ? 'Falta la firma del conductor: sin firma no se registra la no entrega' : 'Falta la firma de quien recibe: sin firma no se registra la entrega'); const cv = document.querySelector('canvas.sig'); if (cv) cv.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+  patch.firma = S.form.firma; patch.firma_de = resultado === 'no' ? 'conductor' : 'receptor';
   let causaSel = null, notaC = '';
   if (resultado !== 'total') { const k = resultado === 'parcial' ? 'p' : 'n'; causaSel = causasEntregaPara(S.causasEntrega, resultado === 'parcial' ? 'parcial' : 'no_entrega').find(x => x.codigo === $('f-causa-' + k).value); notaC = $('f-nota-' + k).value.trim();
     if (!causaSel) { toast(`Elige la causa de la ${resultado === 'parcial' ? 'entrega parcial' : 'no entrega'}`); $('f-causa-' + k).focus(); return; }
@@ -145,7 +147,7 @@ async function cerrarParada(s, resultado) {
   await paso({ fn: 'rpc', name: 'registrar_entrega', args: { parada: s.id, resultado, datos: patch, lineas } });
   Object.assign(s, patch); if (p.id) p.estado = resultado === 'total' ? 'entregado' : resultado === 'parcial' ? 'parcial' : 'no_entregado';
   for (const x of lineas) { const l = S.lineas.find(l => l.id === x.id); if (l) l.entregado = x.entregado; }
-  await evento(resultado === 'total' ? 'entrega' : resultado === 'parcial' ? 'entrega_parcial' : 'no_entrega', texto, { parada_id: s.id, detalle: { factura: p.numero_factura, receptor: patch.receptor, causa_codigo: causaSel ? causaSel.codigo : null, causa: causaSel ? causaSel.nombre : null, nota: notaC || null, evidencia: { firma: !!patch.firma, foto: !!patch.foto } } });
+  await evento(resultado === 'total' ? 'entrega' : resultado === 'parcial' ? 'entrega_parcial' : 'no_entrega', texto, { parada_id: s.id, detalle: { factura: p.numero_factura, receptor: patch.receptor, causa_codigo: causaSel ? causaSel.codigo : null, causa: causaSel ? causaSel.nombre : null, nota: notaC || null, evidencia: { firma: !!patch.firma, firma_de: patch.firma_de, foto: !!patch.foto } } });
   if (resultado !== 'total') await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: resultado === 'parcial' ? 'parcial' : 'no_entrega', severidad: resultado === 'parcial' ? 'media' : 'alta', titulo: `${S.ruta.codigo} · ${c.nombre}: ${resultado === 'parcial' ? 'entrega parcial' : 'no entregada'}`, detalle: `${p.numero_factura}: ${patch.resultado}. Acción para ${c.ejecutivo}. RF-045.`, entidad: 'parada', destinatario: c.ejecutivo, created_at: now }] });
   S.form = {}; toast(patch.resultado); render();
   avisarSiguiente(s);
@@ -300,6 +302,9 @@ async function cobroGuardar(id) {
   S.form.cobro = null; toast(si ? `Cobro recibido · B/. ${fmt(m)}` : 'Cobro marcado como no recibido'); render();
 }
 // -------- firma y foto --------
+/* 3-dic-2026 (DGP): sin firma no se cierra la parada. Entrega total o parcial: firma quien recibe. No entregada: firma el conductor. */
+function borrarFirma() { S.form.firma = null; const c = document.querySelector('canvas.sig'); if (c) c.getContext('2d').clearRect(0, 0, c.width, c.height); }
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('[data-firma-borrar]')) borrarFirma(); });
 function initSig() { const c = document.querySelector('canvas.sig'); if (!c) return; const ctx = c.getContext('2d'); c.width = c.offsetWidth * 2; c.height = 280; ctx.scale(2, 2); ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.strokeStyle = '#0F172A'; let d = false; const pos = e => { const r = c.getBoundingClientRect(); const t = e.touches ? e.touches[0] : e; return [t.clientX - r.left, t.clientY - r.top]; };
   const down = e => { d = true; ctx.beginPath(); ctx.moveTo(...pos(e)); e.preventDefault(); }, move = e => { if (!d) return; ctx.lineTo(...pos(e)); ctx.stroke(); S.form.firma = c.toDataURL('image/png'); e.preventDefault(); }, up = () => d = false;
   c.addEventListener('pointerdown', down); c.addEventListener('pointermove', move); window.addEventListener('pointerup', up); }
@@ -387,7 +392,7 @@ function render() {
       const ls = S.lineas.filter(l => l.pedido_id === p.id);
       body += `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · ${new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' })}</div>
       <label>Recibe (nombre) *</label><input id="f-rec" placeholder="Nombre de quien recibe" autocomplete="off" value="${esc(S.form.rec ?? c.recibe_defecto ?? '')}">
-      <label>Firma del receptor</label><canvas class="sig"></canvas>
+      <label id="f-firma-lbl">Firma de quien recibe *</label><canvas class="sig"></canvas><button type="button" class="big sec" data-firma-borrar style="padding:6px;margin-top:4px">Borrar firma</button>
       <label>Fotos de evidencia (hasta ${(S.reglas.fotos_entrega || {}).maximo || 3})</label>${fotoBotones()}<div class="fotos" id="fotos">${(S.form.fotos || []).map(f => `<img src="${f}" alt="">`).join('')}</div>
       <button class="big" data-ent="total" data-s="${s.id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg>Entrega total</button><div class="row"><button class="big warn" data-modo="p">Parcial</button><button class="big crit" data-modo="n">No entregada</button></div>
       <div id="pan-p" class="panel-ent" hidden><h2 style="margin:10px 0 2px">Entrega parcial</h2><label>Artículos (cajas entregadas / requeridas)</label>${ls.map(l => { const a = S.articulos.find(x => x.sku === l.sku) || {}; return `<div class="q"><span>${esc(a.nombre || l.sku)}<br><span class="mini">${l.sku}</span></span><span class="mini">/ ${l.cantidad_cajas}</span><input type="number" inputmode="numeric" min="0" max="${l.cantidad_cajas}" step="1" data-q="${l.sku}" data-req="${l.cantidad_cajas}" value="${l.cantidad_cajas}"></div>`; }).join('')}
@@ -413,7 +418,8 @@ function render() {
   document.querySelectorAll('[data-ci]').forEach(b => b.onclick = () => checkin(S.paradas.find(s => s.id === b.dataset.ci)));
   document.querySelectorAll('[data-ent]').forEach(b => b.onclick = () => cerrarParada(S.paradas.find(s => s.id === b.dataset.s), b.dataset.ent));
   document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => { const m = b.dataset.modo; const pp = $('pan-p'), pn = $('pan-n'); const abrir = m === 'p' ? pp : pn, cerrar = m === 'p' ? pn : pp;
-    abrir.hidden = !abrir.hidden; cerrar.hidden = true; document.querySelectorAll('[data-modo]').forEach(x => x.classList.toggle('sel', x.dataset.modo === m && !abrir.hidden)); if (!abrir.hidden) abrir.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+    const eraConductor = !pn.hidden; abrir.hidden = !abrir.hidden; cerrar.hidden = true; const esConductor = !pn.hidden;
+    if (eraConductor !== esConductor) { borrarFirma(); const lb = $('f-firma-lbl'); if (lb) lb.textContent = esConductor ? 'Firma del conductor * (no entregada: confirma que estuviste en el sitio)' : 'Firma de quien recibe *'; } document.querySelectorAll('[data-modo]').forEach(x => x.classList.toggle('sel', x.dataset.modo === m && !abrir.hidden)); if (!abrir.hidden) abrir.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   const fr = $('f-rec'); if (fr) fr.oninput = () => { S.form.rec = fr.value; };
   fotoEventos();
   document.querySelectorAll('[data-srv]').forEach(b => b.onclick = () => cerrarServicio(S.paradas.find(s => s.id === b.dataset.s), b.dataset.srv === 'ok'));
