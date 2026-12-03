@@ -142,6 +142,7 @@ async function crearViajeManual(p, v, z, motivo) {
   if (publicar && rr) { await generarDocsRuta(rr); if (rr.conductor) await DB.notificar('telegram', rr.conductor, 'conductor', `Nuevo viaje ${rr.codigo}`, `${rr.codigo} con ${v.placa}: ${p.numero_factura || p.numero_so} (${(cli(p.cliente_id) || {}).nombre || ''}). Imprimir su paquete con color ${rr.color_nombre || ''}.`, 'viaje adicional', rr.id); }
   await DB.audit('rutas', 'viaje_manual', `${r.codigo} creado a mano con ${v.placa} (${z}) para ${p.numero_so} · ${r.estado}${r.limite ? ' · ' + r.limite : ''}`, ACTOR, false, r.id);
   toast(`${p.numero_so} → viaje nuevo ${r.codigo} (${v.placa})`); await loadAll();
+  if (r.estado !== 'simulada' && typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(r.id, p.numero_factura || p.numero_so);   // 3-dic: manifiesto adicional
 }
 
 // ===================== CORREGIR UBICACIÓN DE UNA ENTREGA (27-nov) =====================

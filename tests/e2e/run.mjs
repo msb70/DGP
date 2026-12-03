@@ -99,6 +99,8 @@ async function login(page, url, email, pass) {
   await page.fill('#auth-email', email); await page.fill('#auth-pass', pass); await page.click('#auth-go');
 }
 async function cambiarClave(page, nueva) { await page.waitForSelector('#auth-p1'); await page.fill('#auth-p1', nueva); await page.fill('#auth-p2', nueva); await page.click('#auth-form button[type=submit]'); }
+// Dibuja una firma en el lienzo de la app del conductor (como lo haría el cliente con el dedo)
+async function firmar(page) { await page.locator('canvas.sig').scrollIntoViewIfNeeded(); const b = await page.locator('canvas.sig').boundingBox(); await page.mouse.move(b.x + 20, b.y + 30); await page.mouse.down(); await page.mouse.move(b.x + 80, b.y + 60, { steps: 5 }); await page.mouse.move(b.x + 140, b.y + 25, { steps: 5 }); await page.mouse.up(); }
 const torreLista = page => page.waitForFunction(() => /Sincronizado/.test(document.getElementById('ctx-sync')?.textContent || ''), null, { timeout: 30000 });
 const tokenDe = page => page.evaluate(() => JSON.parse(localStorage.getItem('dgp-auth')).access_token);
 const rest = (ruta, tok, init = {}) => fetch(`${API}/rest/v1/${ruta}`, { ...init, headers: { apikey: ANON, Authorization: `Bearer ${tok}`, 'content-type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) } });
@@ -175,6 +177,40 @@ await prueba('Planificador valida, genera propuesta y publica rutas', async () =
   assert(sql(`select count(*) from auditoria where actor='Pedro Planificador' and entidad='rutas'`) !== '0', 'acciones sin actor real en auditoría');
   assert(sql(`select count(*) from rutas where estado = 'publicada' and valor < minimo and minimo_aceptado_por is distinct from 'Pedro Planificador'`) === '0', 'se publicó un viaje bajo el mínimo sin registrar quién lo aceptó');
 }, plan);
+// 3-dic-2026 (reunión): armado con «marcar todo», manifiesto fijo al empezar y factura de última hora en un manifiesto adicional
+await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adicional con su armador y quitar factura con mensaje claro', async () => {
+  const vid = sql(`select id from vehiculos where placa='DE2623'`);
+  const fecha = sql(`select fecha::text from rutas where vehiculo_id='${vid}' and estado='publicada' order by fecha desc limit 1`);
+  assert(fecha, 'el camión DE2623 no tiene ruta publicada');
+  await admin.evaluate(async () => { await loadAll(); render(); });   // las rutas las publicó el planificador en su sesión
+  await admin.click('.nav button[data-v=manif]'); await admin.waitForSelector(`[data-mdarm="${vid}"]`, { timeout: 15000 });
+  await admin.selectOption(`[data-mdarm="${vid}"]`, 'Marta Rojas');
+  await hasta(() => sql(`select armador||'|'||numero from armados where vehiculo_id='${vid}'`) === 'Marta Rojas|1', 15000, 'armador principal no asignado');
+  await admin.waitForSelector(`[data-mdarmar="${vid}"]`); await admin.click(`[data-mdarmar="${vid}"]`);
+  await admin.click('#ma-todo'); await admin.click('#ma-save');
+  await hasta(() => sql(`select estado||'|'||(pedidos is not null)::text from armados where vehiculo_id='${vid}' and numero=1`) === 'en_proceso|true', 15000, 'el armado no quedó en proceso con sus facturas fijas');
+  const nPed = +sql(`select cardinality(pedidos) from armados where vehiculo_id='${vid}' and numero=1`);
+  const uds = +sql(`select coalesce(sum(l.cantidad_cajas),0) from pedido_lineas l join pedidos p on p.id=l.pedido_id join rutas r on r.id=p.ruta_id where r.vehiculo_id='${vid}' and r.fecha='${fecha}'`);
+  const sac = +sql(`select coalesce(sum(value::numeric),0) from armados, jsonb_each_text(sacado) where vehiculo_id='${vid}' and numero=1`);
+  assert(sac === uds, `«Marcar todo» no marcó las cantidades del manifiesto: ${sac} de ${uds} · ` + sql(`select sacado::text from armados where vehiculo_id='${vid}' and numero=1`).slice(0, 300) + ' · ' + sql(`select string_agg(l.sku||'='||l.cantidad_cajas, ',') from pedido_lineas l join pedidos p on p.id=l.pedido_id join rutas r on r.id=p.ruta_id where r.vehiculo_id='${vid}' and r.fecha='${fecha}'`).slice(0, 300));
+  // Factura de última hora: se pasa una factura de otro camión al DE2623 (planificador, forzando la capacidad)
+  const dest = sql(`select id from rutas where vehiculo_id='${vid}' and estado='publicada' and fecha='${fecha}' limit 1`);
+  const pid = sql(`select p.id from pedidos p join rutas r on r.id=p.ruta_id where r.vehiculo_id<>'${vid}' and r.estado='publicada' and r.fecha='${fecha}' limit 1`);
+  const fac = sql(`select coalesce(numero_factura, numero_so) from pedidos where id='${pid}'`);
+  await admin.evaluate(async ([pid, dest]) => { await loadAll(); await moverPedido(pid, dest, 'factura de última hora (prueba)', true); }, [pid, dest]);
+  await hasta(() => sql(`select count(*) from alertas where titulo like '%${fac}%armado ya empezado%'`) !== '0', 15000, 'no avisó a bodega que hace falta manifiesto adicional');
+  assert(+sql(`select cardinality(pedidos) from armados where vehiculo_id='${vid}' and numero=1`) === nPed, 'la factura nueva se coló en el manifiesto ya en armado');
+  await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=manif]');
+  await admin.waitForSelector(`[data-mdnuevoadic="${vid}"]`, { timeout: 15000 }); await admin.click(`[data-mdnuevoadic="${vid}"]`);
+  await admin.click('#ad-ok'); await admin.waitForFunction(() => /Elige el armador/.test(document.getElementById('ad-err')?.textContent || ''));
+  await admin.selectOption('#ad-arm', 'Diego Castillo'); await admin.click('#ad-ok');
+  await hasta(() => sql(`select armador||'|'||numero||'|'||array_to_string(pedidos, ',') from armados where vehiculo_id='${vid}' and numero=2`) === `Diego Castillo|2|${pid}`, 15000, 'no se creó el manifiesto adicional #2 con la factura nueva y su armador');
+  await admin.waitForSelector('[data-mdadic]', { timeout: 15000 });
+  // Quitar factura: buscar algo que no existe da un mensaje claro (antes: «Elige la factura»)
+  await admin.click('#md-quitar-fac'); await admin.fill('#mq-q', 'NO-EXISTE-999'); await admin.click('#mq-ok');
+  await admin.waitForFunction(() => /Ninguna factura de este día coincide/.test(document.getElementById('mq-err')?.textContent || '')); await admin.evaluate(() => closeModal());
+  await admin.screenshot({ path: path.join(OUT, 'manifiesto-adicional.png'), fullPage: true });
+}, admin);
 await prueba('Planificador no puede saltarse la UI: la base rechaza editar reglas, usuarios y auditoría', async () => {
   const tok = await tokenDe(plan);
   const r1 = await (await rest('reglas?clave=eq.monto_minimo', tok, { method: 'PATCH', body: JSON.stringify({ descripcion: 'hack' }) })).json(); assert(Array.isArray(r1) && r1.length === 0, 'editó una regla');
@@ -331,9 +367,28 @@ await prueba('Webhook de Meta: firma obligatoria y estados entregado/leído', as
 await prueba('Conductor entrega, registra no-entrega, combustible y demora sin errores de permisos', async () => {
   await cond.evaluate(async () => { const s = curStop(); await checkin(s); render(); });
   await cond.waitForSelector('#f-rec', { timeout: 15000 }); await cond.fill('#f-rec', 'Recepción tienda');
-  await cond.evaluate(async () => { await cerrarParada(curStop(), 'total'); });
+  // 3-dic-2026: sin firma no se registra la entrega (la app avisa y la parada sigue en sitio)
+  const sid1 = await cond.evaluate(() => curStop().id);
+  await cond.click('[data-ent="total"]'); await cond.waitForFunction(() => /Falta la firma de quien recibe/.test(document.getElementById('toast')?.textContent || ''));
+  assert(sql(`select estado from paradas where id='${sid1}'`) === 'en_sitio', 'registró la entrega sin firma');
+  await firmar(cond); await cond.click('[data-ent="total"]');
+  await hasta(() => sql(`select estado||'|'||coalesce(firma_de,'-')||'|'||(firma like 'data:image/%')::text from paradas where id='${sid1}'`) === 'atendida|receptor|true', 15000, 'la entrega firmada no quedó registrada con la firma de quien recibe');
+  // No entregada: firma el conductor
   await cond.evaluate(async () => { const s = curStop(); if (s) { await checkin(s); render(); } });
-  if (await cond.$('#f-causa')) await cond.evaluate(async () => { await cerrarParada(curStop(), 'no'); });
+  await cond.waitForSelector('[data-modo="n"]', { timeout: 15000 }); const sid2 = await cond.evaluate(() => curStop().id);
+  await cond.click('[data-modo="n"]'); await cond.selectOption('#f-causa-n', 'cerrado');
+  assert(/Firma del conductor/.test(await cond.textContent('#f-firma-lbl')), 'la etiqueta no pide la firma del conductor');
+  await cond.click('[data-ent="no"]'); await cond.waitForFunction(() => /Falta la firma del conductor/.test(document.getElementById('toast')?.textContent || ''));
+  assert(sql(`select estado from paradas where id='${sid2}'`) === 'en_sitio', 'registró la no entrega sin firma');
+  await firmar(cond); await cond.click('[data-ent="no"]');
+  await hasta(() => sql(`select estado||'|'||coalesce(firma_de,'-') from paradas where id='${sid2}'`) === 'no_entregada|conductor', 15000, 'la no entrega firmada no quedó registrada con la firma del conductor');
+  // La base también lo exige: una llamada directa sin firma se rechaza
+  const sid3 = sql(`select p.id from paradas p join rutas r on r.id=p.ruta_id where r.conductor='${conductorNombre}' and p.tipo='entrega' and p.estado in ('pendiente','en_sitio') limit 1`);
+  if (sid3) {
+    const rr = await rest('rpc/registrar_entrega', await tokenDe(cond), { method: 'POST', body: JSON.stringify({ parada: sid3, resultado: 'total', datos: { receptor: 'Sin Firma', resultado: 'Entrega total' }, lineas: [] }) });
+    assert(rr.status >= 400 && /firma/i.test(await rr.text()), `la base aceptó una entrega sin firma (${rr.status})`);
+    assert(sql(`select estado from paradas where id='${sid3}'`) !== 'atendida', 'la parada quedó atendida sin firma');
+  }
   // En producción el conductor teclea litros, costo y estación (los diálogos ya no traen valores de ejemplo)
   await cond.evaluate(async () => { const r = { 'Litros cargados': '38', 'Costo B/.': '37.24', 'Estación de servicio': 'Terpel Costa del Este' }; const op = window.prompt; window.prompt = (m, d) => r[m] ?? d; try { await combustible(); } finally { window.prompt = op; } await demora(); });
   await espera(1500);

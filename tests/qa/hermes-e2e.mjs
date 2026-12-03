@@ -80,7 +80,7 @@ export async function hermes(h) {
     const r = await cond.evaluate(async ({ sid, sku }) => {
       let llamadas = 0; const old = DB.rpc; DB.rpc = async (...a) => { llamadas++; return old.apply(DB, a); };
       const msgs = [];
-      try { for (const v of ['-1', '4', '1.5', '']) { qaCampos(`<input id="f-rec" value="QA"><select id="f-causa-p"><option value="faltante">Faltante</option></select><input id="f-nota-p" value=""><input data-q="${sku}" data-req="3" value="${v}">`); await cerrarParada(S.paradas.find(s => s.id === sid), 'parcial'); msgs.push(document.getElementById('toast').textContent); } }
+      try { for (const v of ['-1', '4', '1.5', '']) { S.form.firma = 'data:image/png;base64,QUE='; qaCampos(`<input id="f-rec" value="QA"><select id="f-causa-p"><option value="faltante">Faltante</option></select><input id="f-nota-p" value=""><input data-q="${sku}" data-req="3" value="${v}">`); await cerrarParada(S.paradas.find(s => s.id === sid), 'parcial'); msgs.push(document.getElementById('toast').textContent); } }
       finally { DB.rpc = old; } return { llamadas, msgs };
     }, { sid, sku });
     obs.parcialInvalida = r;
@@ -89,10 +89,10 @@ export async function hermes(h) {
     assert(sql(`select estado from paradas where id='${sid}'`) === 'en_sitio' && sql(`select estado from pedidos where id='${pid}'`) === 'planificado', 'cambió el estado con datos inválidos');
   }, cond);
   await prueba('DATA-001: entrega rechazada por la base no marca la parada ni el pedido y no anuncia éxito', async () => {
-    await cond.evaluate(async sid => { qaCampos('<input id="f-rec" value="QA">'); const fix = qaRomper('rpc', n => n === 'registrar_entrega'); try { await cerrarParada(S.paradas.find(s => s.id === sid), 'total'); } finally { fix(); } }, sid);
+    await cond.evaluate(async sid => { qaCampos('<input id="f-rec" value="QA">'); S.form.firma = 'data:image/png;base64,QUE='; const fix = qaRomper('rpc', n => n === 'registrar_entrega'); try { await cerrarParada(S.paradas.find(s => s.id === sid), 'total'); } finally { fix(); } }, sid);
     assert(sql(`select estado from paradas where id='${sid}'`) === 'en_sitio' && sql(`select estado from pedidos where id='${pid}'`) === 'planificado', 'quedó marcada pese al rechazo');
     assert(evs('entrega') === 0 && await toastNoGuardo(), 'registró evento o no avisó');
-    const ok = await cond.evaluate(async sid => { qaCampos('<input id="f-rec" value="QA">'); await cerrarParada(S.paradas.find(s => s.id === sid), 'total'); return document.getElementById('toast').textContent; }, sid);
+    const ok = await cond.evaluate(async sid => { qaCampos('<input id="f-rec" value="QA">'); S.form.firma = 'data:image/png;base64,QUE='; await cerrarParada(S.paradas.find(s => s.id === sid), 'total'); return document.getElementById('toast').textContent; }, sid);
     assert(sql(`select estado from paradas where id='${sid}'`) === 'atendida' && sql(`select estado from pedidos where id='${pid}'`) === 'entregado', 'la entrega legítima no se guardó: ' + ok);
   }, cond);
   await prueba('DATA-001: cierre de ruta rechazado no la cierra ni registra la llegada', async () => {
