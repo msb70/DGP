@@ -111,7 +111,7 @@ async function cargarOperacion() {
 const hist = (t, o, n, gte) => PROD && DB.getMode() === 'supabase' ? DB.recent(t, o, n, gte) : DB.all(t, null, o);
 async function loadAll() {
   const reglas = await DB.all('reglas');
-  S.integraciones = DB.getMode() === 'supabase' ? await DB.all('integraciones').catch(() => []) : []; S.causas = await DB.all('causas_resolucion', null, 'orden').catch(() => []); S.causasCobro = await DB.all('causas_no_cobro', null, 'orden').catch(() => []); S.causasEntrega = await DB.all('causas_entrega', null, 'orden').catch(() => []); S.tiposIncidente = await DB.all('tipos_incidente', null, 'orden').catch(() => []); S.reglasRows = reglas; S.reglas = {}; reglas.forEach(r => S.reglas[r.clave] = r.valor);
+  S.integraciones = DB.getMode() === 'supabase' ? await DB.all('integraciones').catch(() => []) : []; S.causas = await DB.all('causas_resolucion', null, 'orden').catch(() => []); S.compras = await DB.all('compras').catch(() => []); S.proveedores = await DB.all('proveedores').catch(() => []);   /* 3-dic: órdenes de compra */ S.causasCobro = await DB.all('causas_no_cobro', null, 'orden').catch(() => []); S.causasEntrega = await DB.all('causas_entrega', null, 'orden').catch(() => []); S.tiposIncidente = await DB.all('tipos_incidente', null, 'orden').catch(() => []); S.reglasRows = reglas; S.reglas = {}; reglas.forEach(r => S.reglas[r.clave] = r.valor);
   const d = diasAtras(3);
   const [bod, zonas, clientes, articulos, vehiculos, personas, op, eventos, alertas, auditoria, posiciones, actas, incentivos, notificaciones] = await Promise.all([
     DB.all('bodegas'), DB.all('zonas'), DB.all('clientes', null, 'codigo'), DB.all('articulos', null, 'sku'), DB.all('vehiculos', null, 'placa'), DB.all('personas', null, 'nombre'), cargarOperacion(),
@@ -253,6 +253,20 @@ function repartirMinimos(viajes) {
     mov.rec.peds.push(mov.p); mov.rec.t = totalesDe(mov.rec.peds);
   }
 }
+/* 3-dic-2026: órdenes de compra de proveedores con ruta en Zoho. Las pendientes de la ruta con fecha de entrega hasta el día
+   planificado entran como parada de recogida en el primer viaje de esa ruta (el del vehículo más grande). Sin ubicación del
+   proveedor no se puede secuenciar: queda pendiente con aviso. La base pasa la compra a «planificada» al crear la parada. */
+function recogidasDe(z, F) {
+  const regla = R('compras'); if (regla.activo === false) return { listas: [], sinUbic: [] };
+  const prov = id => (S.proveedores || []).find(x => x.id === id) || {};
+  const pend = (S.compras || []).filter(c => c.estado === 'pendiente' && c.zona_codigo === z && (!c.fecha_entrega || c.fecha_entrega <= F));
+  const listas = [], sinUbic = [];
+  for (const c of pend) { const pv = prov(c.proveedor_id); if (pv.lat == null || pv.lng == null) { sinUbic.push(c); continue; }
+    listas.push({ tipo: 'servicio', subtipo: 'recogida', compra_id: c.id, referencia: c.numero, lugar: c.proveedor || pv.nombre, cliente_id: null, lat: +pv.lat, lng: +pv.lng,
+      duracion_min: +regla.duracion_min || 20, detalle: { esperado: (c.lineas || []).map(l => ({ articulo: l.articulo || l.sku, cantidad: +l.cantidad })), direccion: pv.direccion || null, orden_compra: c.numero },
+      notas: `Orden de compra ${c.numero}${c.fecha_entrega ? ' · entrega ' + c.fecha_entrega : ''}`, prioridad: 0 }); }
+  return { listas, sinUbic };
+}
 async function planificar() {
   if (!exige('planificar')) return;
   const F = planFecha(); if (F < hoy()) { toast('No se planifica un día pasado: elige hoy o una fecha futura.'); return; }
@@ -280,7 +294,7 @@ async function planificar() {
   if (!elegibles.length) { toast(`Ninguna ruta preestablecida sale el ${fechaLarga(F)} con pedidos elegibles (${fueraDia.length} pedidos esperan su día o son retiro en bodega).`); await loadAll(); render(); return; }
 
   $('plan-msg').innerHTML = '<div class="note">Calculando rutas y trazando calles con OSRM…</div>';
-  await DB.remove('alertas', { tipo: ['capacidad', 'minimo_ruta', 'flota'] });
+  await DB.remove('alertas', { tipo: ['capacidad', 'minimo_ruta', 'flota', 'compras'] });
   const ocupados = new Set(S.rutas.filter(r => ocupaVehiculo(r, F)).map(r => r.vehiculo_id));
   const libres = S.vehiculos.filter(v => usarEnPlan(v) && !ocupados.has(v.id) && maximoDe(v) > 0).sort((a, b) => maximoDe(b) - maximoDe(a));
   const flotaSel = libres.slice(); const n0 = x => (+x || 0).toLocaleString('es-PA', { maximumFractionDigits: 1 });
@@ -335,17 +349,23 @@ async function planificar() {
       await DB.alerta('flota', 'alta', `${nomR}: ${sinVeh.length} pedidos sin vehículo`, porque + '.', 'ruta', ACTOR);
     }
     const preest = /^R\d+$/.test(z), nomZ = zona(z).nombre.split(' ·')[0];
+    const recog = recogidasDe(z, F);
+    if (recog.sinUbic.length) await DB.alerta('compras', 'media', `${nomR}: ${recog.sinUbic.length} orden(es) de compra sin ubicación del proveedor`, `${recog.sinUbic.map(c => c.numero + ' · ' + (c.proveedor || '')).join('; ')}. Fija la ubicación del proveedor en «Órdenes de compra por recoger» para que entren en la ruta.`, 'ruta', ACTOR);
     viajes.forEach((t, k) => {
       const cand = t.v;
       const r = { id: DB.uuid(), codigo: `R-${String(n++).padStart(2, '0')}`, fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
-      r._ped = t.peds;
+      r._ped = t.peds; if (k === 0 && recog.listas.length) r._serv = recog.listas;   // recogidas de órdenes de compra: primer viaje de la ruta
       for (const p of t.peds) { Object.assign(r, { valor: r.valor + +p.valor, valor_neto: cts(r.valor_neto + neto(p)) / 100, peso_kg: r.peso_kg + +p.peso_kg, volumen_m3: r.volumen_m3 + +p.volumen_m3, cajas: r.cajas + +p.cajas }); p.estado = 'planificado'; p.ruta_id = r.id; p.causa = null; pedUpd.push(p); }
       r.bajo_minimo = cts(r.valor) < cts(r.minimo); nuevas.push(r);
     });
     if (viajes.length > 1) await DB.audit('rutas', 'regla_capacidad_monto', `${nomZ}: B/. ${fmt(dem.valor)} no caben en un vehículo libre · ${viajes.length} viajes (${viajes.map(t => t.v.placa + ' B/. ' + fmt(t.t.valor) + '/' + fmt(maximoDe(t.v))).join(', ')})`, 'motor de reglas', true);
   }
+  // Órdenes de compra de una ruta que sale hoy pero no tiene viaje (sin pedidos de clientes o sin vehículo): avisar, no se pierden
+  { const zHoy = new Set(nuevas.map(r => r.zona_codigo)); const saleHoy = zc => { const zz = zona(zc); return zz.tipo !== 'retiro' && (!porDia || !zz.dias || !zz.dias.length || zz.dias.includes(dia)); };
+    const sinViaje = (S.compras || []).filter(c => c.estado === 'pendiente' && c.zona_codigo && !zHoy.has(c.zona_codigo) && saleHoy(c.zona_codigo) && (!c.fecha_entrega || c.fecha_entrega <= F));
+    if (sinViaje.length) await DB.alerta('compras', 'media', `${sinViaje.length} orden(es) de compra sin viaje el ${fechaLarga(F)}`, `Su ruta sale hoy pero no tiene viaje (sin pedidos de clientes o sin vehículo libre): ${sinViaje.map(c => `${c.numero} ${c.proveedor || ''} (${(zona(c.zona_codigo).nombre || c.zona_codigo).split(' ·')[0]})`).join('; ')}. Quedan pendientes para el siguiente viaje de su ruta, o agrégalas a mano como recogida.`, 'ruta', ACTOR); }
   for (const r of nuevas) await secuenciar(r);
-  for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
+  for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, _serv, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
   await Promise.all(pedUpd.map(p => DB.update('pedidos', { id: p.id }, { estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null })));
   for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor)} bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor)} y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o márcalo para que salga igualmente. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
   await DB.audit('rutas', 'propuesta', `Propuesta del motor: ${nuevas.length} rutas con ${S.vehiculos.filter(usarEnPlan).length} vehículos seleccionados, ${nuevas.reduce((s, r) => s + r._ped.length, 0)} entregas · límite por monto máximo de cada vehículo · ${nuevas.filter(r => r.bajo_minimo).length} bajo el mínimo de venta`, 'motor de rutas', true);
@@ -363,7 +383,7 @@ async function secuenciar(r) {
     const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); t += d / vel * 60; let espera = 0;
     if (c.ventana_inicio && t < tmin(c.ventana_inicio)) { espera = tmin(c.ventana_inicio) - t; t = tmin(c.ventana_inicio); }
     const fuera = c.ventana_fin && t > tmin(c.ventana_fin) + tol;
-    if (p._serv) { stops.push({ tipo: 'servicio', subtipo: p._serv.subtipo || 'servicio', referencia: p._serv.referencia || null, lugar: p._serv.lugar || null, detalle: p._serv.detalle || null, pedido_id: null, cliente_id: p._serv.cliente_id || null, lat: +c.lat, lng: +c.lng, eta: hhmm(t), duracion_min: c.tiempo_servicio_min, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: p._serv.notas }); t += c.tiempo_servicio_min; cur = c; continue; }
+    if (p._serv) { stops.push({ tipo: 'servicio', compra_id: p._serv.compra_id || null, subtipo: p._serv.subtipo || 'servicio', referencia: p._serv.referencia || null, lugar: p._serv.lugar || null, detalle: p._serv.detalle || null, pedido_id: null, cliente_id: p._serv.cliente_id || null, lat: +c.lat, lng: +c.lng, eta: hhmm(t), duracion_min: c.tiempo_servicio_min, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: p._serv.notas }); t += c.tiempo_servicio_min; cur = c; continue; }
     stops.push({ tipo: 'entrega', pedido_id: p.id, cliente_id: c.id, lat: +c.lat, lng: +c.lng, eta: hhmm(t), ventana_inicio: c.ventana_inicio, ventana_fin: c.ventana_fin, duracion_min: c.tiempo_servicio_min || 15, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: (+p.prioridad === 1 ? 'URGENTE. ' : '') + (espera > 1 ? `Espera ${Math.round(espera)} min por ventana. ` : '') + (fuera ? 'FUERA DE VENTANA' : '') });
     t += c.tiempo_servicio_min || 15; cur = c;
     if (!lunch && alm && t >= tmin(alm.desde || '12:00')) { stops.push({ tipo: 'almuerzo', lat: +c.lat, lng: +c.lng, eta: hhmm(t), duracion_min: +alm.duracion_min || 45, km_tramo: 0, estado: 'pendiente', notas: 'Almuerzo del equipo según disponibilidad de la ruta' }); t += +alm.duracion_min || 45; lunch = true; }

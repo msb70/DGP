@@ -99,3 +99,41 @@ function agregarServicio(ridPreset, subPreset) {
   };
 }
 if ($('b-servicio')) $('b-servicio').onclick = () => agregarServicio();
+
+/* ===================== ÓRDENES DE COMPRA POR RECOGER (3-dic-2026) =====================
+   Llegan solas de Zoho (proveedores con ruta en el campo «Rutas»). Al planificar el día de su ruta entran como recogida en el
+   primer viaje. Aquí se ven las pendientes y las ya planificadas, y se fija la ubicación del proveedor si Zoho no la tiene. */
+function renderComprasPlan() {
+  const box = $('plan-compras'); if (!box) return;
+  const C = (S.compras || []).filter(c => ['pendiente', 'planificada'].includes(c.estado)).sort((a, b) => (a.fecha_entrega || '').localeCompare(b.fecha_entrega || '') || a.numero.localeCompare(b.numero));
+  if (!C.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = '';
+  const pv = id => (S.proveedores || []).find(x => x.id === id) || {};
+  const ruta = id => S.rutas.find(r => r.id === id) || {};
+  const F = typeof planFecha === 'function' ? planFecha() : hoy();
+  const edita = puede('planificar');
+  box.innerHTML = `<div class="hd"><div><h2>Órdenes de compra por recoger</h2><div class="sub">Vienen de Zoho: proveedores con ruta en el campo «Rutas». Al generar la propuesta del día de su ruta entran solas como parada de recogida (desde su fecha de entrega). Sin ruta en el proveedor no entran.</div></div><span class="pill p-info nodot">${C.filter(c => c.estado === 'pendiente').length} pendientes · ${C.filter(c => c.estado === 'planificada').length} en viaje</span></div>
+    <div class="tw"><table><thead><tr><th>Orden</th><th>Proveedor</th><th>Ruta</th><th>Entrega</th><th>Qué se recoge</th><th>Estado</th><th></th></tr></thead><tbody>${C.map(c => { const p = pv(c.proveedor_id); const r = ruta(c.ruta_id); const sinUb = p.lat == null;
+      const est = c.estado === 'planificada' ? `<span class="pill p-ok nodot">En ${esc(r.codigo || 'viaje')}</span>` : c.fecha_entrega && c.fecha_entrega > F ? `<span class="pill p-mut nodot">Desde el ${esc(c.fecha_entrega)}</span>` : `<span class="pill p-warn nodot">Pendiente</span>`;
+      return `<tr><td class="code"><b>${esc(c.numero)}</b></td><td>${esc(c.proveedor || p.nombre || '')}${sinUb ? '<br><span class="pill p-crit nodot">sin ubicación</span>' : `<br><span class="mini">${esc(String(p.direccion || '').slice(0, 60))}</span>`}</td><td>${esc((zona(c.zona_codigo).nombre || c.zona_codigo || '').split(' ·')[0])}</td><td>${esc(c.fecha_entrega || '—')}</td><td class="mini">${(c.lineas || []).slice(0, 3).map(l => `${esc(String(l.cantidad))} ${esc(l.articulo || l.sku)}`).join('<br>')}${(c.lineas || []).length > 3 ? `<br>+${c.lineas.length - 3} más` : ''}</td><td>${est}</td><td>${edita && c.proveedor_id ? `<button class="btn xs sec" data-provubic="${c.proveedor_id}">${sinUb ? 'Fijar ubicación' : 'Ubicación'}</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
+  box.querySelectorAll('[data-provubic]').forEach(b => b.onclick = () => ubicarProveedor(b.dataset.provubic));
+}
+function ubicarProveedor(id) {
+  const p = (S.proveedores || []).find(x => x.id === id); if (!p || !exige('planificar')) return;
+  modal(`<h2>Ubicación de ${esc(p.nombre)}</h2><p class="mini" style="margin-top:0">Para que sus órdenes de compra entren en la ruta hace falta saber dónde se recogen. Pega la ubicación de Google Maps (latitud, longitud o enlace) o escribe la dirección.</p>
+    <label class="f">Dirección<input id="pu-dir" value="${esc(p.direccion || '')}" maxlength="250"></label>
+    <label class="f" style="margin-top:8px">Ubicación (latitud, longitud o enlace de Google Maps)<input id="pu-geo" value="${p.lat != null ? p.lat + ', ' + p.lng : ''}"></label>
+    <div class="form-err" id="pu-err" hidden></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="pu-ok">Guardar</button></div>`);
+  $('pu-ok').onclick = async () => {
+    const dir = $('pu-dir').value.trim(); const txt = $('pu-geo').value.trim();
+    let g = txt && typeof excParseUbic === 'function' ? excParseUbic(txt) : null;
+    if (txt && (!g || g.fuera)) return formError('pu-err', g && g.fuera ? 'Esa ubicación queda fuera de Panamá.' : 'No se entiende la ubicación: pega «8.98, -79.52» o el enlace de Google Maps.', 'pu-geo');
+    if (!g && dir) { try { const r = await GEO.geocode(dir + ', Panamá'); if (r) g = { lat: r.lat, lng: r.lng, geo: true }; } catch (e) { } }
+    if (!g) return formError('pu-err', 'Sin ubicación: pega la de Google Maps o escribe una dirección más precisa.', 'pu-geo');
+    const patch = { direccion: dir || p.direccion, lat: g.lat, lng: g.lng, geo_estado: g.geo ? 'aproximada' : 'manual', geo_fuente: g.geo ? 'geocodificador' : 'manual', geo_detalle: `Fijada por ${ACTOR}`, updated_at: new Date().toISOString() };
+    try { await DB.update('proveedores', { id }, patch); await DB.audit('proveedores', 'ubicacion', `${p.nombre}: ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}${g.geo ? ' (desde la dirección)' : ''}`, ACTOR, false, id); }
+    catch (e) { return formError('pu-err', 'No se pudo guardar: ' + (e.message || e)); }
+    closeModal(); toast(`${p.nombre}: ubicación guardada. Sus órdenes entran en la próxima propuesta.`); await loadAll(); render();
+  };
+}

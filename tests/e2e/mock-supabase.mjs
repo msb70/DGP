@@ -26,7 +26,10 @@ export function iniciar({ port = 54321, db = 'dgp', funciones = {} } = {}) {
   const colTipos = {}; // tabla → {col: data_type}
   const refresh = new Map();
   const meta = { suscripciones: [], wabaSuscritas: [], proofs: 0, enviados: [], plantillas: [{ name: 'dgp_salida_ruta', status: 'APPROVED', language: 'es' }, { name: 'dgp_demora_ruta', status: 'APPROVED', language: 'es' }] };
-  const zoho = { canjes: [], llamadas: [], paquetes: [], envios: [], comentarios: [], campos: [], filtros: [] };
+  const zoho = { canjes: [], llamadas: [], paquetes: [], envios: [], comentarios: [], campos: [], filtros: [], puts: [],
+    // 3-dic-2026: contactos con direcciones que guardan latitude/longitude (9002 simula un Zoho que responde bien pero no guarda)
+    contactos: { '9001': { contact_id: '9001', contact_name: 'Supermercado Zoho Uno', shipping_address: { address_id: 'SA1', address: 'Vía España', city: 'Panamá', latitude: '', longitude: '' }, billing_address: { address_id: 'BA1', address: 'Vía España', latitude: '', longitude: '' }, addresses: [{ address_id: 'AD2', address: 'Bodega Juan Díaz', city: 'Panamá', latitude: '', longitude: '' }] },
+                 '9002': { contact_id: '9002', contact_name: 'Farmacia Zoho Dos', shipping_address: { address_id: 'SB1', address: 'Calle 50', latitude: '', longitude: '' }, addresses: [] } } };
 
   async function tipos(t) {
     if (colTipos[t]) return colTipos[t];
@@ -235,6 +238,26 @@ export function iniciar({ port = 54321, db = 'dgp', funciones = {} } = {}) {
     if (p === '/inventory/v1/items') return send(res, 200, { code: 0, page_context: pc, items: [{ item_id: '7001', sku: 'ZSKU-1', name: 'Arroz Zoho 25 lb', rate: 18.5, ean: '7451234567890', category_name: 'Granos', package_details: { weight: 11.3, weight_unit: 'kg', length: 40, width: 30, height: 15, dimension_unit: 'cm' } }] });
     if (p === '/inventory/v1/salesorders') { zoho.filtros.push(url.searchParams.get('filter_by')); return send(res, 200, { code: 0, page_context: pc, salesorders: url.searchParams.get('filter_by') === 'Status.Confirmed' ? SO_LISTA : [] }); }
     if (p === '/inventory/v1/salesorders/5001') return send(res, 200, { code: 0, salesorder: SO_5001 });
+    // 3-dic-2026: proveedores con ruta (cf_rutas), órdenes de compra y coordenadas en las direcciones
+    if (p === '/inventory/v1/contacts' && url.searchParams.get('contact_type') === 'vendor') return send(res, 200, { code: 0, page_context: pc, contacts: [
+      { contact_id: 'V1', contact_name: 'Importadora Fiambreras S.A.', contact_type: 'vendor', cf_rutas: 'Ruta 1 Lunes a Miércoles Panamá Centro Ancón Dorado San Francisco Rio abajo', custom_fields: [{ api_name: 'cf_rutas', label: 'Rutas', value: 'Ruta 1 Lunes a Miércoles Panamá Centro Ancón Dorado San Francisco Rio abajo' }] },
+      { contact_id: 'V2', contact_name: 'Agua Cristalina', contact_type: 'vendor', custom_fields: [] }] });
+    if (p === '/inventory/v1/contacts/V1') return send(res, 200, { code: 0, contact: { contact_id: 'V1', contact_name: 'Importadora Fiambreras S.A.', shipping_address: { address: 'Calle 12, Río Abajo', city: 'Panamá' } } });
+    const hoyPO = new Date().toISOString().slice(0, 10);
+    if (p === '/inventory/v1/purchaseorders') return send(res, 200, { code: 0, page_context: pc, purchaseorders: [
+      { purchaseorder_id: 'PO1', purchaseorder_number: 'OC-QA-1', vendor_id: 'V1', vendor_name: 'Importadora Fiambreras S.A.', date: hoyPO, delivery_date: hoyPO, status: 'issued', received_status: 'to_be_received', total: 150, last_modified_time: '2026-12-03T10:00:00-0500' },
+      { purchaseorder_id: 'PO2', purchaseorder_number: 'OC-QA-2', vendor_id: 'V2', vendor_name: 'Agua Cristalina', date: hoyPO, status: 'issued', received_status: 'to_be_received', total: 80 },
+      { purchaseorder_id: 'PO3', purchaseorder_number: 'OC-QA-3', vendor_id: 'V1', vendor_name: 'Importadora Fiambreras S.A.', date: hoyPO, status: 'received', received_status: 'received', total: 10 }] });
+    if (p === '/inventory/v1/purchaseorders/PO1') return send(res, 200, { code: 0, purchaseorder: { purchaseorder_id: 'PO1', purchaseorder_number: 'OC-QA-1', vendor_id: 'V1', date: hoyPO, delivery_date: hoyPO, status: 'issued', total: 150,
+      last_modified_time: '2026-12-03T10:00:00-0500', line_items: [{ sku: 'FIA-32', name: 'Fiambrera 32 oz', quantity: 20, quantity_received: 0 }, { sku: 'TAP-32', name: 'Tapa fiambrera', quantity: 20, quantity_received: 20 }] } });
+    { const m = p.match(/^\/inventory\/v1\/contacts\/(9001|9002)(?:\/address\/(\w+))?$/); if (m) {
+      const c = zoho.contactos[m[1]];
+      if (req.method === 'GET' && !m[2]) return send(res, 200, { code: 0, contact: c });
+      if (req.method === 'PUT') { zoho.puts.push({ p, body });
+        if (m[1] === '9002') return send(res, 200, { code: 0, message: 'Contact has been updated.' });   // responde bien pero no guarda
+        const pon = (a, b) => { if (a && b) { a.latitude = String(b.latitude ?? a.latitude); a.longitude = String(b.longitude ?? a.longitude); } };
+        if (m[2]) pon(c.addresses.find(a => a.address_id === m[2]), body); else { pon(c.shipping_address, body.shipping_address); pon(c.billing_address, body.billing_address); }
+        return send(res, 200, { code: 0, message: 'Contact has been updated.' }); } } }
     if (p === '/inventory/v1/packages' && req.method === 'GET') { const so = url.searchParams.get('salesorder_id'); return send(res, 200, { code: 0, packages: zoho.paquetes.map((x, i) => ({ ...x, package_id: 'PKG' + (i + 1) })).filter(x => x.so === so).map(x => ({ package_id: x.package_id, package_number: x.body.package_number, shipment_id: (zoho.envios.find(e => e.pkg === x.package_id) ? 'SHP' + (zoho.envios.findIndex(e => e.pkg === x.package_id) + 1) : '') })) }); }
     if (p === '/inventory/v1/packages' && req.method === 'POST') { zoho.paquetes.push({ so: url.searchParams.get('salesorder_id'), body }); return send(res, 201, { code: 0, package: { package_id: 'PKG' + zoho.paquetes.length } }); }
     if (p === '/inventory/v1/shipmentorders' && req.method === 'POST') { zoho.envios.push({ pkg: url.searchParams.get('package_ids'), body }); return send(res, 201, { code: 0, shipmentorder: { shipment_id: 'SHP' + zoho.envios.length } }); }

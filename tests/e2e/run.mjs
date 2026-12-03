@@ -256,6 +256,53 @@ await prueba('Zoho: sincroniza clientes, artículos y órdenes de venta', async 
   assert(sql(`select count(*) from pedidos where zoho_salesorder_id='4000'`) === '0', 'trajo una orden de hace más de 30 días');
   assert(mock.zoho.filtros.length && mock.zoho.filtros.every(f => f === 'Status.Confirmed'), 'Inventory debe pedir Status.Confirmed: ' + mock.zoho.filtros.join(','));
 }, admin);
+// 3-dic-2026: órdenes de compra por la ruta del proveedor, coordenadas exactas de vuelta a Zoho y coordenada sospechosa
+await prueba('Zoho: órdenes de compra por ruta del proveedor, coordenadas a Zoho verificadas y avisos de coordenada sospechosa', async () => {
+  const tok = await tokenDe(admin);
+  const r1 = await fn('zoho', tok, { accion: 'sync_compras' }); const j1 = await r1.json(); assert(r1.ok && !j1.error, 'sync_compras: ' + JSON.stringify(j1));
+  assert(sql(`select zona_codigo from proveedores where zoho_contact_id='V1'`) === 'R1', 'el proveedor con «Rutas» no quedó en R1');
+  assert(sql(`select coalesce(zona_codigo,'-') from proveedores where zoho_contact_id='V2'`) === '-', 'proveedor sin ruta con zona');
+  assert(sql(`select string_agg(numero||':'||estado||':'||zona_codigo, ',') from compras`) === 'OC-QA-1:pendiente:R1', 'compras: ' + sql(`select string_agg(numero||':'||estado, ',') from compras`) + ' (solo la abierta del proveedor con ruta)');
+  const lin = JSON.parse(sql(`select lineas::text from compras where numero='OC-QA-1'`)); assert(lin.length === 1 && lin[0].sku === 'FIA-32' && lin[0].cantidad === 20, 'líneas pendientes: ' + JSON.stringify(lin));
+  assert(sql(`select (lat is not null)::text||'|'||coalesce(direccion,'') from proveedores where zoho_contact_id='V1'`) === 'true|Calle 12, Río Abajo, Panamá', 'ubicación del proveedor desde su ficha de Zoho');
+  const r1b = await fn('zoho', tok, { accion: 'sync_compras' }); assert(r1b.ok, 'segunda sincronización'); assert(sql(`select count(*) from compras`) === '1', 'la segunda sincronización duplicó la orden');
+  // La parada manda: crearla en un viaje → planificada; el conductor la cierra → recogida
+  const rid = sql(`select id from rutas where estado <> 'simulada' and conductor <> '${conductorNombre}' order by codigo limit 1`); assert(rid, 'sin ruta para la recogida');
+  const sp = sql(`insert into paradas (ruta_id, secuencia, tipo, subtipo, compra_id, referencia, lugar, lat, lng, estado) select '${rid}', 99, 'servicio', 'recogida', id, numero, proveedor, 9.02, -79.49, 'pendiente' from compras where numero='OC-QA-1' returning id`);
+  assert(sql(`select estado||'|'||(ruta_id='${rid}')::text from compras where numero='OC-QA-1'`) === 'planificada|true', 'la compra no pasó a planificada con la parada');
+  sql(`update paradas set estado='atendida', resultado='Recogida completa' where id='${sp}'`);
+  assert(sql(`select estado from compras where numero='OC-QA-1'`) === 'recogida', 'la compra no quedó recogida al cerrar la parada');
+  sql(`delete from paradas where id='${sp}'`);
+  // Coordenadas: solo las exactas, en la dirección correcta de Zoho, y comprobadas releyendo el contacto
+  const c1 = sql(`select id from clientes where zoho_contact_id='9001'`), c2 = sql(`select id from clientes where zoho_contact_id='9002'`);
+  sql(`insert into cliente_direcciones (cliente_id, clave, zoho_address_id, direccion, lat, lng, geo_estado, geo_fuente, geo_detalle) values
+    ('${c1}', 'QA-SA1', 'SA1', 'Vía España (envío)', 8.9871747, -79.5202735, 'validada', 'gps_entrega', 'GPS de QA al entregar SO-QA'),
+    ('${c1}', 'QA-AD2', 'AD2', 'Bodega Juan Díaz', 9.0333333, -79.4666667, 'automatica', 'google', null),
+    ('${c1}', 'QA-BA1', 'BA1', 'Vía España (facturación)', 8.99, -79.52, 'aproximada', 'apps_script', null),
+    ('${c2}', 'QA-SB1', 'SB1', 'Calle 50', 8.985, -79.515, 'validada', 'manual', null)`);
+  const r2 = await fn('zoho', tok, { accion: 'sync_coordenadas' }); const j2 = await r2.json(); assert(r2.ok, 'sync_coordenadas: ' + JSON.stringify(j2));
+  const puts = mock.zoho.puts.map(x => x.p);
+  assert(puts.includes('/inventory/v1/contacts/9001') && mock.zoho.puts.find(x => x.p === '/inventory/v1/contacts/9001').body.shipping_address.latitude === '8.9871747', 'no escribió la coordenada en la dirección de envío: ' + JSON.stringify(mock.zoho.puts));
+  assert(mock.zoho.puts.find(x => x.p === '/inventory/v1/contacts/9001').body.shipping_address.address === 'Vía España', 'borró el resto de la dirección de envío');
+  assert(puts.includes('/inventory/v1/contacts/9001/address/AD2'), 'no escribió la dirección adicional');
+  assert(!mock.zoho.puts.some(x => x.body && x.body.billing_address), 'envió una coordenada aproximada a Zoho');
+  assert(sql(`select string_agg(clave||':'||coalesce(zoho_geo_lat::text,'-'), ',' order by clave) from cliente_direcciones where clave like 'QA-%'`) === 'QA-AD2:9.0333333,QA-BA1:-,QA-SA1:8.9871747,QA-SB1:-', 'marcas de enviado: ' + sql(`select string_agg(clave||':'||coalesce(zoho_geo_lat::text,'-'), ',' order by clave) from cliente_direcciones where clave like 'QA-%'`));
+  assert(/no guardó/.test(sql(`select zoho_geo_error from cliente_direcciones where clave='QA-SB1'`)), 'no detectó que Zoho no guardó la coordenada');
+  // Coordenada sospechosa: entrega a 2 km de la ubicación validada → alerta alta con quién fijó la guardada
+  const dSA1 = sql(`select id from cliente_direcciones where clave='QA-SA1'`), dBA1 = sql(`select id from cliente_direcciones where clave='QA-BA1'`);
+  const pg1 = sql(`insert into pedidos (numero_so, numero_factura, cliente_id, valor, estado, direccion_id, ruta_id) values ('QA-GPS-1', 'F-QA-GPS-1', '${c1}', 10, 'planificado', '${dSA1}', '${rid}') returning id`);
+  const pa1 = sql(`insert into paradas (ruta_id, secuencia, pedido_id, cliente_id, tipo, lat, lng, estado, checkin_lat, checkin_lng) values ('${rid}', 98, '${pg1}', '${c1}', 'entrega', 8.9871747, -79.5202735, 'en_sitio', 9.0051747, -79.5202735) returning id`);
+  sql(`update paradas set estado='atendida' where id='${pa1}'`);
+  assert(/GPS de QA al entregar SO-QA/.test(sql(`select detalle from alertas where tipo='coordenada' and severidad='alta' and titulo like 'QA-GPS-1:%'`)), 'no avisó de la entrega lejos de la ubicación validada');
+  assert(sql(`select lat::text from cliente_direcciones where id='${dSA1}'`) === '8.9871747', 'movió una ubicación ya validada');
+  // Primera ubicación por GPS a ~5 km de la aproximada: se guarda pero con aviso
+  const pg2 = sql(`insert into pedidos (numero_so, numero_factura, cliente_id, valor, estado, direccion_id, ruta_id) values ('QA-GPS-2', 'F-QA-GPS-2', '${c1}', 10, 'planificado', '${dBA1}', '${rid}') returning id`);
+  const pa2 = sql(`insert into paradas (ruta_id, secuencia, pedido_id, cliente_id, tipo, lat, lng, estado, checkin_lat, checkin_lng) values ('${rid}', 97, '${pg2}', '${c1}', 'entrega', 8.99, -79.52, 'en_sitio', 9.035, -79.52) returning id`);
+  sql(`update paradas set estado='atendida' where id='${pa2}'`);
+  assert(sql(`select geo_estado||'|'||lat::text from cliente_direcciones where id='${dBA1}'`) === 'validada|9.035', 'la primera ubicación por GPS no se guardó');
+  assert(sql(`select count(*) from alertas where tipo='coordenada' and severidad='media' and titulo like 'QA-GPS-2:%'`) === '1', 'sin aviso de primera ubicación lejos de la aproximada');
+  sql(`delete from paradas where id in ('${pa1}','${pa2}')`); sql(`delete from pedidos where id in ('${pg1}','${pg2}')`);
+}, admin);
 await prueba('Zoho Inventory: el paso 7 crea paquete (cantidad verificada) y envío reales', async () => {
   const pid = sql(`select id from pedidos where zoho_salesorder_id='5001'`);
   const qid = sql(`insert into paquetes (pedido_id, numero, estado, lineas, verificador) values ('${pid}', 'PQ-Z-1', 'firmado', '[{"sku":"ZSKU-1","factura":20,"paquete":20,"mercancia":18}]', 'Ana Verificadora') returning id`).split('\n')[0];

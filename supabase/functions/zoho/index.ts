@@ -22,7 +22,7 @@
 //           organización se obtienen con "conectar" (scopes ZohoBooks.fullaccess.all,ZohoInventory.fullaccess.all) y viven en la base.
 //           Respaldo opcional por secretos: ZOHO_REFRESH_TOKEN, ZOHO_ORG_ID, ZOHO_DC (com|eu|in|com.au|jp|ca|sa|uk), ZOHO_INVENTORY_ORG_ID.
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
-import { ACTUALIZABLE, buscarComentarioDespacho, buscarPaquete, comentarioEnvio, diagnosticoLineas, direccionDeContacto, direccionEntrega, dominios, mapArticulo, mapCliente, mapPedido, paqueteZoho, rutaDeOrden } from "./mapeo.ts";
+import { compraAbierta, coordenadaGuardada, direccionConCoordenadas, mapCompra, mapProveedor, ACTUALIZABLE, buscarComentarioDespacho, buscarPaquete, comentarioEnvio, diagnosticoLineas, direccionDeContacto, direccionEntrega, dominios, mapArticulo, mapCliente, mapPedido, paqueteZoho, rutaDeOrden } from "./mapeo.ts";
 import { esCorte, patchGeo, proveedor as geoProveedor, resolver } from "../geo/google.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
@@ -312,6 +312,102 @@ async function syncPedidos(db: any, actor: string, desde?: string, pagina = 1) {
     }
   });
 }
+/* ===================== COMPRAS (3-dic-2026) =====================
+   1) Proveedores con su ruta (campo «Rutas» del contacto en Zoho). 2) Órdenes de compra abiertas de los proveedores con ruta de
+   camión → compras (pendiente). Planificación las mete solas como parada de recogida en el viaje de esa ruta. Una orden que se
+   recibió en Zoho sin pasar por aquí se cierra. Por tramos: el detalle de cada orden es una llamada; COMPRAS_POR_LLAMADA por vez. */
+async function syncCompras(db: any, actor: string, pagina = 1) {
+  const { data: rg } = await db.from("reglas").select("valor").eq("clave", "compras").maybeSingle();
+  const regla: any = rg?.valor || {}; if (regla.activo === false) return { ok: true, leidos: 0, mensaje: "Compras automáticas apagadas (regla compras)" };
+  const cfg = { ...(await cfgDe(db, "zoho_books")), ...(await cfgDe(db, SIS())) };
+  return conLog(db, SIS(), "compras", "entrada", actor, async (log) => {
+    const { data: zonas } = await db.from("zonas").select("codigo,zoho_valor,tipo,activa");
+    // 1. Proveedores (el listado ya trae cf_rutas)
+    const vend = (await paginar(db, PROD(), "/contacts", "contacts", { contact_type: "vendor" }, 25)).filter((c: any) => !c.contact_type || c.contact_type === "vendor");
+    const filas = vend.map((c: any) => mapProveedor(c, zonas || [], cfg)).filter((x: any) => x.nombre);
+    for (let i = 0; i < filas.length; i += 200) {
+      const { error } = await db.from("proveedores").upsert(filas.slice(i, i + 200).map((x: any) => ({ ...x, updated_at: new Date().toISOString() })), { onConflict: "zoho_contact_id" });
+      if (error) throw new Error("proveedores: " + error.message);
+    }
+    const { data: provs } = await db.from("proveedores").select("id,zoho_contact_id,nombre,zona_codigo,direccion,lat,geo_estado");
+    const pv = new Map((provs || []).map((x: any) => [x.zoho_contact_id, x]));
+    log.detalle.push(`${(provs || []).filter((x: any) => x.zona_codigo).length} proveedores con ruta de camión en Zoho`);
+    // 2. Órdenes de compra recientes (de la más nueva a la más vieja, hasta «dias» atrás)
+    const corte = new Date(Date.now() - (Number(regla.dias) || 30) * 86400_000).toISOString().slice(0, 10);
+    const pos: any[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const j = await zoho(db, PROD(), "/purchaseorders", {}, { page: String(page), per_page: "200", sort_column: "date", sort_order: "D" });
+      const L = j.purchaseorders || []; pos.push(...L.filter((p: any) => String(p.date || "") >= corte));
+      if (!j.page_context?.has_more_page || L.some((p: any) => String(p.date || "") < corte)) break;
+    }
+    log.leidos = pos.length;
+    const { data: ya } = await db.from("compras").select("id,zoho_purchaseorder_id,estado,zoho_modificado");
+    const ex = new Map((ya || []).map((x: any) => [x.zoho_purchaseorder_id, x]));
+    // 2a. Recibidas o canceladas en Zoho que seguían pendientes aquí → cerradas
+    for (const p of pos.filter((p: any) => !compraAbierta(p))) {
+      const e: any = ex.get(String(p.purchaseorder_id));
+      if (e && e.estado === "pendiente") { await db.from("compras").update({ estado: "cerrada", zoho_estado: String(p.status || ""), nota: `Cerrada en Zoho (${p.status})`, updated_at: new Date().toISOString() }).eq("id", e.id); log.actualizados++; }
+    }
+    // 2b. Abiertas de proveedores con ruta de camión; las demás no entran
+    const abiertas = pos.filter((p: any) => compraAbierta(p));
+    const conRuta = abiertas.filter((p: any) => (pv.get(String(p.vendor_id)) as any)?.zona_codigo);
+    log.sin_ruta = abiertas.length - conRuta.length; if (log.sin_ruta) log.detalle.push(`${log.sin_ruta} órdenes abiertas de proveedores sin ruta: no entran`);
+    const porHacer = conRuta.filter((p: any) => { const e: any = ex.get(String(p.purchaseorder_id)); return !e || (e.estado === "pendiente" && e.zoho_modificado !== String(p.last_modified_time || "")); });
+    const N = Math.max(1, Math.min(Number(env("ZOHO_COMPRAS_POR_LLAMADA", "25")), 60));
+    const tramo = porHacer.slice((pagina - 1) * N, pagina * N);
+    const geoHechos = new Set<string>();
+    for (const p of tramo) {
+      try {
+        const det = (await zoho(db, PROD(), `/purchaseorders/${p.purchaseorder_id}`)).purchaseorder || p;
+        const prov: any = pv.get(String(p.vendor_id));
+        const fila: any = { ...mapCompra(det, prov), zoho_modificado: String(p.last_modified_time || det.last_modified_time || ""), updated_at: new Date().toISOString() };
+        const e: any = ex.get(String(p.purchaseorder_id));
+        if (e) { const { error } = await db.from("compras").update(fila).eq("id", e.id); if (error) throw new Error(error.message); log.actualizados++; }
+        else { const { error } = await db.from("compras").insert(fila); if (error) throw new Error(error.message); log.creados++; }
+        // ubicación del proveedor (una vez): dirección de su ficha + coordenadas
+        if (prov && prov.lat == null && !prov.geo_estado && !geoHechos.has(prov.id)) {
+          geoHechos.add(prov.id);
+          const c = (await zoho(db, PROD(), `/contacts/${p.vendor_id}`)).contact || {};
+          const dir = direccionDeContacto(c);
+          let patch: any = dir ? { direccion: dir } : { geo_estado: "sin_direccion", geo_detalle: "El proveedor no tiene dirección en Zoho" };
+          if (dir && geoProveedor()) { try { patch = { ...patch, ...patchGeo(await resolver(prov.nombre, dir)) }; } catch (ge) { log.detalle.push(`${prov.nombre}: coordenadas ${(ge as any).message}`); } }
+          await db.from("proveedores").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", prov.id);
+        }
+      } catch (e) { log.errores++; log.detalle.push(`${p.purchaseorder_number}: ${(e as any)?.message || e}`); }
+    }
+    if (pagina * N < porHacer.length) log.siguiente = pagina + 1;
+  });
+}
+
+/* ===================== COORDENADAS A ZOHO (3-dic-2026) =====================
+   Escribe latitude/longitude en la dirección del contacto de Zoho (envío, facturación o adicional) y RELEE el contacto para
+   comprobar que Zoho la guardó. Solo coordenadas precisas (regla coordenadas_zoho.estados): las aproximadas no se envían. */
+async function syncCoordenadas(db: any, actor: string, lote = 20) {
+  return conLog(db, SIS(), "coordenadas", "salida", actor, async (log) => {
+    const { data: pend, error } = await db.rpc("coordenadas_pendientes", { lote });
+    if (error) throw new Error(error.message);
+    log.leidos = (pend || []).length;
+    for (const d of pend || []) {
+      const ahora = new Date().toISOString();
+      try {
+        const c = (await zoho(db, PROD(), `/contacts/${d.zoho_contact_id}`)).contact || {};
+        const e = direccionConCoordenadas(c, d.zoho_address_id, d.lat, d.lng);
+        if (!e) throw new Error("la dirección ya no existe en el contacto de Zoho");
+        const ruta = e.via === "contacto" ? `/contacts/${d.zoho_contact_id}` : `/contacts/${d.zoho_contact_id}/address/${d.zoho_address_id}`;
+        await zoho(db, PROD(), ruta, { method: "PUT", body: JSON.stringify(e.body) });
+        const c2 = (await zoho(db, PROD(), `/contacts/${d.zoho_contact_id}`)).contact || {};
+        if (!coordenadaGuardada(c2, d.zoho_address_id, d.lat, d.lng)) throw new Error("Zoho respondió bien pero no guardó la coordenada en la dirección");
+        await db.from("cliente_direcciones").update({ zoho_geo_lat: d.lat, zoho_geo_lng: d.lng, zoho_geo_at: ahora, zoho_geo_error: null }).eq("id", d.id);
+        log.actualizados++;
+      } catch (e) {
+        const m = (e as any)?.message || String(e); log.errores++; log.detalle.push(`${d.cliente} · ${String(d.direccion || "").slice(0, 60)}: ${m}`);
+        await db.from("cliente_direcciones").update({ zoho_geo_error: m.slice(0, 300), zoho_geo_at: ahora }).eq("id", d.id);
+        if (/límite de tasa|rate/i.test(m)) break;
+      }
+    }
+    if ((pend || []).length === lote && log.actualizados > 0) log.siguiente = 2;   // quedan más: la pantalla / el cron repiten
+  });
+}
 // ZOH-002: tras un efecto en Zoho, cada escritura local se comprueba. Si falla, se informa error (no éxito); el reintento
 // reconcilia con lo que ya existe en Zoho (paquete por package_number, comentario por "DESPACHO DGP <número>") y no duplica.
 async function guardarLocal(q: PromiseLike<{ error: any }>, que: string) {
@@ -498,16 +594,18 @@ Deno.serve(async (req) => {
     if (!["cron_pedidos", "cron_entregados"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
     const c = await conexion(db); if (faltan(c).length) return json({ error: `Zoho no está listo: falta ${faltan(c).join(", ")}` }, 400);
     if (b.accion === "cron_entregados") { try { return json(await marcarEntregados(db, "Entregas automáticas")); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
-    const paso = ["clientes", "articulos", "pedidos"].includes(b.paso) ? b.paso : "pedidos"; const pagina = Math.max(1, Number(b.pagina) || 1);
+    const paso = ["clientes", "articulos", "pedidos", "compras", "coordenadas"].includes(b.paso) ? b.paso : "pedidos"; const pagina = Math.max(1, Number(b.pagina) || 1);
+    const CADENA: Record<string, string | null> = { clientes: "articulos", articulos: "pedidos", pedidos: "compras", compras: "coordenadas", coordenadas: null };   // 3-dic: + compras y coordenadas
     const actor = "Sincronización automática"; const desde = new Date(Date.now() - 3 * 86400_000).toISOString().slice(0, 10);
     try {
-      const r: any = paso === "clientes" ? await syncClientes(db, actor, desde, pagina) : paso === "articulos" ? await syncArticulos(db, actor, desde, pagina) : await syncPedidos(db, actor, undefined, pagina);
-      const sig = r?.siguiente ? { paso, pagina: r.siguiente } : paso === "clientes" ? { paso: "articulos", pagina: 1 } : paso === "articulos" ? { paso: "pedidos", pagina: 1 } : null;
+      const r: any = paso === "clientes" ? await syncClientes(db, actor, desde, pagina) : paso === "articulos" ? await syncArticulos(db, actor, desde, pagina)
+        : paso === "compras" ? await syncCompras(db, actor, pagina) : paso === "coordenadas" ? await syncCoordenadas(db, actor, 20) : await syncPedidos(db, actor, undefined, pagina);
+      const sig = r?.siguiente ? { paso, pagina: r.siguiente } : CADENA[paso] ? { paso: CADENA[paso] as string, pagina: 1 } : null;
       if (sig) await db.rpc("zoho_cron_siguiente", { t: xc, paso: sig.paso, pagina: sig.pagina });
       return json({ ok: true, paso, pagina, siguiente: sig, leidos: r?.leidos, creados: r?.creados, actualizados: r?.actualizados, errores: r?.errores });
     } catch (e) {
       // un paso que falla no detiene la cadena: clientes/artículos con error siguen con las órdenes
-      const sig = paso === "clientes" ? "articulos" : paso === "articulos" ? "pedidos" : null;
+      const sig = CADENA[paso];
       if (sig) await db.rpc("zoho_cron_siguiente", { t: xc, paso: sig, pagina: 1 });
       return json({ error: (e as any)?.message || String(e), paso, pagina }, 500);
     }
@@ -518,7 +616,7 @@ Deno.serve(async (req) => {
   if (!perfil || !perfil.activo) return json({ error: "Sin sesión" }, 401);
   const p: string[] = perfil.permisos || []; const actor = perfil.nombre || perfil.email;
   let b: any; try { b = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
-  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "marcar_entregados" ? ["verificar", "integraciones.gestionar", "recepcion.registrar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : ["integraciones.gestionar"];
+  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "marcar_entregados" ? ["verificar", "integraciones.gestionar", "recepcion.registrar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : b.accion === "sync_compras" ? ["integraciones.gestionar", "planificar"] : ["integraciones.gestionar"];
   if (!necesita.some((x) => p.includes(x))) return json({ error: "Tu rol no tiene permiso para esta acción" }, 403);
   const db = admin();
   try {
@@ -551,6 +649,8 @@ Deno.serve(async (req) => {
     if (b.accion === "registrar_envio") { const r: any = await registrarEnvio(db, actor, b.paquete_id); return json(r, r.en_curso ? 409 : 200); }
     if (b.accion === "crear_devoluciones") return json(await crearDevoluciones(db, actor, String(b.recepcion_id || "")));
     if (b.accion === "marcar_entregados") return json(await marcarEntregados(db, actor, Number(b.limite) || 40));
+    if (b.accion === "sync_compras") return json(await syncCompras(db, actor, Math.max(1, Number(b.pagina) || 1)));
+    if (b.accion === "sync_coordenadas") return json(await syncCoordenadas(db, actor, Math.max(1, Math.min(Number(b.lote) || 20, 60))));
     return json({ error: "Acción desconocida" }, 400);
   } catch (e) {
     if (b.accion === "registrar_envio" && b.paquete_id) await db.from("paquetes").update({ books_error: (e as any).message }).eq("id", b.paquete_id);

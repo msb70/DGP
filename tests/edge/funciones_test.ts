@@ -1,5 +1,5 @@
 // deno test tests/edge  · funciones puras de las Edge Functions (mapeo Zoho y mensajes de WhatsApp)
-import { mapArticulo, mapCliente, mapPedido, netoSinItbms, paqueteZoho, diagnosticoLineas, ACTUALIZABLE, buscarPaquete, buscarComentarioDespacho, comentarioEnvio } from "../../supabase/functions/zoho/mapeo.ts";
+import { mapArticulo, mapCliente, mapPedido, netoSinItbms, medidasArticulo, mapProveedor, compraAbierta, mapCompra, direccionConCoordenadas, coordenadaGuardada, paqueteZoho, diagnosticoLineas, ACTUALIZABLE, buscarPaquete, buscarComentarioDespacho, comentarioEnvio } from "../../supabase/functions/zoho/mapeo.ts";
 import { analizarToken, payload, validarEntrada } from "../../supabase/functions/whatsapp/lib.ts";
 const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} ≠ ${JSON.stringify(b)}`); };
 
@@ -19,6 +19,35 @@ Deno.test("pedido: cajas por unidad y artículos desconocidos", () => {
   const m = mapPedido(so, "cli", { A: { peso_kg: 2, volumen_m3: 0.01, unidades_por_caja: 12 } }, { unidad_zoho: "unidad" });
   eq([m.pedido.cajas, m.pedido.peso_kg, m.desconocidos], [4, 6, ["B"]], "3 cajas de A + 1 de B; B desconocido");
   eq(ACTUALIZABLE.has("planificado"), false, "pedido planificado no se pisa");
+});
+Deno.test("medidas del artículo: campos de primer nivel de Inventory, package_details y cf_dimensiones", () => {
+  // forma real del listado /items de Zoho Inventory de DGP (3-dic-2026)
+  eq(medidasArticulo({ length: "7.000000", width: "7.000000", height: "18.000000", dimension_unit: "cm", weight: "0.900000", weight_unit: "kg" }), { volumen_m3: 0.0009, peso_kg: 0.9 }, "primer nivel");
+  eq(medidasArticulo({ length: "", width: "", height: "", weight: "", package_details: { length: 10, width: 10, height: 10, dimension_unit: "in", weight: 2, weight_unit: "lb" } }), { volumen_m3: 0.0164, peso_kg: 0.907 }, "package_details");
+  eq(medidasArticulo({ cf_dimensiones: "6x6x14" }).volumen_m3, 0.0005, "cf_dimensiones en cm");
+  eq(medidasArticulo({ length: "0", weight: "0" }), { volumen_m3: null, peso_kg: null }, "sin medidas");
+  eq(medidasArticulo({ length: "342", width: "292", height: "285", dimension_unit: "cm" }).volumen_m3, null, "28 m³ por unidad es un error de captura (mm como cm): no se usa");
+  eq(medidasArticulo({ length: "104", width: "120", height: "129", dimension_unit: "cm" }).volumen_m3, 1.6099, "contenedor de 1.100 L sí vale");
+  eq(mapArticulo({ item_id: 1, sku: "A", name: "x", length: "20", width: "30", height: "40", dimension_unit: "cm", weight: "5", weight_unit: "kg" }).volumen_m3, 0.024, "mapArticulo usa las medidas");
+});
+Deno.test("compras: ruta del proveedor (cf_rutas), órdenes abiertas y líneas pendientes", () => {
+  const zonas = [{ codigo: "R2", zoho_valor: "Ruta 2 Miércoles Panamá Este (Costa del este Tocumen Pacora Darién Chepo)", activa: true }, { codigo: "R9", zoho_valor: "Ruta 9  Mates Encomiendas-   Todos los días  Retiro Bodega", tipo: "retiro", activa: true }];
+  // forma real de un proveedor de DGP (listado contact_type=vendor)
+  eq(mapProveedor({ contact_id: 5, contact_name: "Importadora Chen S.A.", cf_rutas: "Ruta 2 Miércoles Panamá Este (Costa del este Tocumen Pacora Darién Chepo)" }, zonas).zona_codigo, "R2", "proveedor con ruta");
+  eq(mapProveedor({ contact_id: 6, contact_name: "X", cf_rutas: "Ruta 9  Mates Encomiendas-   Todos los días  Retiro Bodega" }, zonas).zona_codigo, null, "la ruta de retiro en bodega no es de camión");
+  eq(mapProveedor({ contact_id: 7, contact_name: "Agua Cristalina" }, zonas).zona_codigo, null, "sin ruta");
+  eq([compraAbierta({ status: "issued", received_status: "to_be_received" }), compraAbierta({ status: "received", received_status: "received" }), compraAbierta({ status: "issued", received_status: "received" }), compraAbierta({ status: "draft" })], [true, false, false, false], "abiertas");
+  const c = mapCompra({ purchaseorder_id: 9, purchaseorder_number: "CD-OC-37507", delivery_date: "2026-12-07", status: "issued", total: 120, line_items: [{ sku: "A", name: "Fiambrera 32 oz", quantity: 20, quantity_received: 5 }, { sku: "B", name: "Tapa", quantity: 3, quantity_received: 3 }] }, { id: "p1", nombre: "PROLAT", zona_codigo: "R2" });
+  eq([c.numero, c.fecha_entrega, c.zona_codigo, c.lineas], ["CD-OC-37507", "2026-12-07", "R2", [{ sku: "A", articulo: "Fiambrera 32 oz", cantidad: 15 }]], "orden mapeada con lo pendiente");
+});
+Deno.test("coordenadas a Zoho: dirección de envío, adicional y verificación", () => {
+  const ct = { contact_name: "Más Salud", shipping_address: { address_id: "S1", address: "Obarrio", city: "Panamá", latitude: "", longitude: "" }, billing_address: { address_id: "B1" }, addresses: [{ address_id: "A2", address: "Bodega 2", latitude: "" }] };
+  const e = direccionConCoordenadas(ct, "S1", 8.9871747, -79.5202735);
+  eq([e?.via, e?.body.shipping_address.address, e?.body.shipping_address.latitude, e?.body.contact_name], ["contacto", "Obarrio", "8.9871747", "Más Salud"], "envío: se manda la dirección completa + coordenada");
+  const a = direccionConCoordenadas(ct, "A2", 9, -79.5);
+  eq([a?.via, a?.body.address, a?.body.longitude], ["adicional", "Bodega 2", "-79.5"], "adicional");
+  eq(direccionConCoordenadas(ct, "NO", 9, -79), null, "dirección que ya no existe en Zoho");
+  eq([coordenadaGuardada({ shipping_address: { address_id: "S1", latitude: "8.9871747", longitude: "-79.5202735" } }, "S1", 8.9871747, -79.5202735), coordenadaGuardada(ct, "S1", 8.98, -79.52)], [true, false], "verificación tras escribir");
 });
 Deno.test("monto sin ITBMS: total − impuesto, desglose de impuestos y sin dato", () => {
   eq(netoSinItbms({ total: 1070, tax_total: 70 }), 1000, "total con 7 %");

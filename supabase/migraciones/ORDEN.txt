@@ -26,3 +26,4 @@
 2026-12-03c_bajo_minimo_aceptado.sql
 2026-12-03d_firma_obligatoria.sql
 2026-12-03e_manifiesto_adicional.sql
+2026-12-03f_compras_coordenadas.sql
