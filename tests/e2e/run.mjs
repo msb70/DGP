@@ -241,6 +241,31 @@ await prueba('Secuencia por ruta: cambio solo a camiones de la misma ruta y dife
   await hasta(() => sql(`select estado||'|'||coalesce(fecha_programada::text,'')||'|'||(ruta_id is null)::text from pedidos where id='${pid}'`) === `diferido|${destino}|true`, 15000, 'diferir no guardó la fecha');
   await hasta(() => sql(`select count(*) from auditoria where entidad='pedidos' and accion='diferido' and detalle like '%diferida al ${destino}%'`) !== '0', 15000, 'diferir sin auditoría con la fecha');
 }, admin);
+// 4-dic-2026: Pedidos con el mismo día que Planificación; anexar y resolver excepciones solo a camiones de su ruta
+await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su ruta', async () => {
+  const fecha = sql(`select fecha::text from rutas where estado='publicada' order by fecha desc limit 1`);
+  await admin.evaluate(async f => { await loadAll(); S.planFecha = f; S.pedTodosDias = false; render(); }, fecha);
+  await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=pedidos]');
+  await admin.waitForSelector('#ped-fecha', { timeout: 10000 });
+  assert(await admin.inputValue('#ped-fecha') === fecha, 'el día de Pedidos no es el de Planificación');
+  const fuera = await admin.evaluate(f => [...document.querySelectorAll('#tb-ped [data-anexar], #tb-ped [data-resolver]')].map(x => x.dataset.anexar || x.dataset.resolver).filter(id => !pedDelDia(S.pedidos.find(p => p.id === id), f)), fecha);
+  assert(!fuera.length, 'Pedidos muestra pedidos de otro día: ' + fuera.length);
+  const malos = await admin.evaluate(() => [...document.querySelectorAll('[data-anexar]')].flatMap(sel => { const p = S.pedidos.find(x => x.id === sel.dataset.anexar);
+    return [...sel.options].filter(o => o.value).map(o => S.rutas.find(r => r.id === o.value)).filter(r => !r || r.fecha !== planFecha() || (zonaPed(p) && r.zona_codigo !== zonaPed(p))).map(r => (r || {}).codigo); }));
+  assert(!malos.length, 'anexar ofrece camiones de otra ruta u otro día: ' + malos.join(', '));
+  await admin.check('#ped-todos'); await admin.waitForSelector('#ped-fecha:disabled'); await admin.uncheck('#ped-todos');
+  // moverPedido rechaza anexar un pedido sin camión a un camión de otra ruta
+  const par = sql(`select p.id||'|'||r.id from pedidos p join rutas r on r.estado in ('simulada','publicada') and r.zona_codigo is not null where p.ruta_id is null and p.zona_codigo is not null and p.zona_codigo<>r.zona_codigo and p.estado in ('elegible','diferido') limit 1`);
+  if (par) { const [pid, dest] = par.split('|'); await admin.evaluate(async ([pid, dest]) => { await loadAll(); await moverPedido(pid, dest, 'prueba otra ruta', true); }, [pid, dest]);
+    assert(sql(`select coalesce(ruta_id::text,'') from pedidos where id='${pid}'`) === '', 'se anexó un pedido a un camión de otra ruta'); }
+  // Resolver excepción: solo camiones y viajes nuevos de su ruta
+  const ex = sql(`select id from pedidos where estado='en_excepcion' and zona_codigo is not null limit 1`);
+  if (ex) { await admin.evaluate(async id => { await loadAll(); resolverExcepcion(id); }, ex);
+    await admin.waitForSelector('#ex-zona', { timeout: 10000 });
+    const r = await admin.evaluate(id => { const zp = zonaPed(S.pedidos.find(p => p.id === id)); return { zonas: [...document.querySelectorAll('#ex-zona option')].map(o => o.value).filter(v => v !== zp), rutas: [...document.querySelectorAll('#ex-ruta option')].map(o => S.rutas.find(x => x.id === o.value)).filter(x => !x || x.zona_codigo !== zp).length }; }, ex);
+    assert(!r.zonas.length && !r.rutas, 'resolver excepción ofrece otra ruta: ' + JSON.stringify(r));
+    await admin.evaluate(() => closeModal()); }
+}, admin);
 await prueba('Planificador no puede saltarse la UI: la base rechaza editar reglas, usuarios y auditoría', async () => {
   const tok = await tokenDe(plan);
   const r1 = await (await rest('reglas?clave=eq.monto_minimo', tok, { method: 'PATCH', body: JSON.stringify({ descripcion: 'hack' }) })).json(); assert(Array.isArray(r1) && r1.length === 0, 'editó una regla');

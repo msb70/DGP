@@ -37,15 +37,16 @@ function excParseUbic(txt) {
 }
 const excRetiro = p => zona(zonaPed(p)).tipo === 'retiro';
 const excSinCoord = p => !excRetiro(p) && dst(p).lat == null;
-const excLibre = v => !S.rutas.some(r => r.vehiculo_id === v.id && r.fecha === hoy());
+const excLibre = v => !S.rutas.some(r => r.vehiculo_id === v.id && r.fecha === planFecha());
 const excN = x => Math.round(+x || 0).toLocaleString('es-PA');
 const excCap = (r, v) => `B/. ${fmt(monto(r))}/${fmt(maximoDe(v))}`;   // capacidad por monto (3-dic-2026)
 
 function resolverExcepcion(pedId) {
   if (!exige('planificar')) return;
   const p = S.pedidos.find(x => x.id === pedId); if (!p) return; const c = cli(p.cliente_id) || {}; const zp = zonaPed(p);
-  const rutas = S.rutas.filter(editable).sort((a, b) => (b.zona_codigo === zp) - (a.zona_codigo === zp) || a.codigo.localeCompare(b.codigo));
-  const zonas = S.zonas.filter(z => z.activa !== false).sort((a, b) => (+a.orden || 99) - (+b.orden || 99) || a.codigo.localeCompare(b.codigo));
+  // 4-dic-2026: una excepción siempre va a su ruta: camiones de su ruta del día elegido, o un viaje nuevo de su ruta
+  const rutas = destinosDe(p);
+  const zonas = S.zonas.filter(z => z.activa !== false && (!zp || z.codigo === zp)).sort((a, b) => (+a.orden || 99) - (+b.orden || 99) || a.codigo.localeCompare(b.codigo));
   const vehs = S.vehiculos.filter(v => v.activo !== false && maximoDe(v) > 0).sort((a, b) => excLibre(b) - excLibre(a) || (a.placa || '').localeCompare(b.placa || ''));
   const sinCoord = excSinCoord(p); const d = dst(p); const cliCoord = p.direccion_id && c.lat != null ? { lat: +c.lat, lng: +c.lng } : null; // la dirección del pedido no tiene coordenada pero el cliente sí
   modal(`<div class="hd"><div><h2>Resolver excepción · ${esc(p.numero_so)}</h2><div class="mini">${esc(c.nombre || '')} · ${esc(p.numero_factura || 'sin factura')} · B/. ${fmt(p.valor)} · ${p.cajas} cajas · ${f1(p.peso_kg)} kg</div></div></div>
@@ -57,14 +58,14 @@ function resolverExcepcion(pedId) {
     <label class="mini" style="display:block"><input type="radio" name="ex-ub" value="pegar" ${cliCoord ? '' : 'checked'}> Pegar ubicación (latitud, longitud o enlace de Google Maps / WhatsApp)</label>
     <input id="ex-ubic" placeholder="8.9824, -79.5199  ó  https://maps.google.com/…" style="margin-top:6px;width:100%"><div class="mini" id="ex-ubic-ok" style="margin-top:4px"></div></div>` : ''}
   <div id="ex-acc-box" style="margin-top:12px;padding:6px 8px;border-radius:10px"><b>Acción</b>
-  <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="ex-acc" value="ruta" ${rutas.length ? 'checked' : 'disabled'}> Agregar a una ruta ya planificada${rutas.length ? '' : ' <span class="pill p-mut nodot">no hay rutas abiertas hoy</span>'}</label>
-  <select id="ex-ruta" style="width:100%;margin-top:4px" ${rutas.length ? '' : 'disabled'}>${rutas.map(r => { const v = veh(r.vehiculo_id) || {}; return `<option value="${r.id}">${r.zona_codigo === zp ? '★ ' : ''}${esc(r.codigo)} · ${esc(r.color_nombre || zona(r.zona_codigo).nombre || '')} · ${esc(v.placa || '')} ${esc(v.nombre || tipoVeh(v.tipo))} · ${excCap(r, v)} · ${esc(r.estado)}</option>`; }).join('')}</select>
+  <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="ex-acc" value="ruta" ${rutas.length ? 'checked' : 'disabled'}> Agregar a una ruta ya planificada${rutas.length ? '' : ` <span class="pill p-mut nodot">su ruta no tiene camiones el ${esc(planFecha())}</span>`}</label>
+  <select id="ex-ruta" style="width:100%;margin-top:4px" ${rutas.length ? '' : 'disabled'}>${rutas.map(r => { const v = veh(r.vehiculo_id) || {}; return `<option value="${r.id}">${esc(r.codigo)} · ${esc(v.placa || '')} ${esc(v.nombre || tipoVeh(v.tipo))} · ${excCap(r, v)} · ${esc(r.estado)}</option>`; }).join('')}</select>
   <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="nueva" ${rutas.length ? '' : 'checked'}> Crear un viaje nuevo con un camión</label>
   <div class="row" style="margin-top:4px;gap:8px"><select id="ex-zona" style="flex:1;min-width:0">${zonas.map(z => `<option value="${z.codigo}" ${z.codigo === zp ? 'selected' : ''}>${esc(z.codigo)} · ${esc(z.nombre)}</option>`).join('')}</select>
-    <select id="ex-veh" style="flex:1;min-width:0">${vehs.map(v => `<option value="${v.id}">${esc(v.placa)} ${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))} · máx. B/. ${fmt(maximoDe(v))}${excLibre(v) ? ' · libre' : ' · ya sale hoy (otro viaje)'}</option>`).join('')}</select></div>
-  <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="diferir"> Diferir a mañana</label></div>
+    <select id="ex-veh" style="flex:1;min-width:0">${vehs.map(v => `<option value="${v.id}">${esc(v.placa)} ${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))} · máx. B/. ${fmt(maximoDe(v))}${excLibre(v) ? ' · libre' : ' · ya sale ese día (otro viaje)'}</option>`).join('')}</select></div>
+  <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="diferir"> Diferir a la próxima salida de su ruta (${esc(fechaLarga(proximaSalida(zp, planFecha())))})</label></div>
   <label class="mini" id="ex-forzar-box" style="display:block;margin-top:10px;padding:4px 6px;border-radius:8px"><input type="checkbox" id="ex-forzar"> Agregar aunque supere la capacidad del camión (queda marcado y auditado)</label>
-  <div class="mini" style="margin-top:8px">★ = misma ruta de Zoho del pedido${zp ? ` (${esc(zp)})` : ''}. ${p.zoho_salesorder_id ? 'La ruta de la orden en Zoho no cambia.' : ''}</div>
+  <div class="mini" style="margin-top:8px">Solo camiones de su ruta${zp ? ` (${esc(((zona(zp) || {}).nombre || zp).split(' ·')[0])})` : ''} del ${esc(fechaLarga(planFecha()))}. ${p.zoho_salesorder_id ? 'La ruta de la orden en Zoho no cambia.' : ''}</div>
   <div class="form-err" id="ex-err" hidden></div>
   <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn sec" id="ex-cancel">Cancelar</button><button class="btn" id="ex-ok">Aplicar</button></div>`);
   const ub = $('ex-ubic'); if (ub) ub.oninput = () => { const g = excParseUbic(ub.value); $('ex-ubic-ok').innerHTML = !ub.value.trim() ? '' : !g ? '<span class="ind-no">No reconozco la ubicación</span>' : g.fuera ? '<span class="ind-no">Queda fuera de Panamá</span>' : `<span class="ind-ok">✓ ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}</span>`; const r = document.querySelector('input[name="ex-ub"][value="pegar"]'); if (r) r.checked = true; };
@@ -85,8 +86,9 @@ async function aplicarResolucion(pedId, cliCoord) {
   const motivo = `excepción resuelta por ${ACTOR}: ${txtCausa}`;
   if (acc === 'diferir') {
     if (!exige('pedidos.validar')) return;
-    await DB.update('pedidos', { id: p.id }, { estado: 'diferido', ruta_id: null, causa: `Diferido a mañana (${motivo})` });
-    await DB.audit('pedidos', 'excepcion_resuelta', `${p.numero_so}: diferido · causa: ${txtCausa} · motivo original: ${p.causa || '—'}`, ACTOR, false, p.id);
+    const fd = proximaSalida(zonaPed(p), planFecha());
+    await DB.update('pedidos', { id: p.id }, { estado: 'diferido', ruta_id: null, fecha_programada: fd, causa: `Diferido al ${fechaLarga(fd)} (${motivo})` });
+    await DB.audit('pedidos', 'excepcion_resuelta', `${p.numero_so}: diferido al ${fd} · causa: ${txtCausa} · motivo original: ${p.causa || '—'}`, ACTOR, false, p.id);
     closeModal(); toast(`${p.numero_so} diferido`); await loadAll(); render(); return;
   }
   // ubicación (solo si falta)
@@ -101,6 +103,8 @@ async function aplicarResolucion(pedId, cliCoord) {
   if (acc === 'ruta') { dest = S.rutas.find(r => r.id === $('ex-ruta').value); if (!dest || !editable(dest)) return formError('ex-err', 'Esa ruta ya salió o ya no existe. Elige otra.', 'ex-ruta'); }
   else {
     const v = veh($('ex-veh').value), z = $('ex-zona').value; if (!v || !z) return formError('ex-err', 'Elige la ruta de Zoho y el camión del viaje nuevo.', $('ex-veh').value ? 'ex-zona' : 'ex-veh');
+    if (zonaPed(p) && z !== zonaPed(p)) return formError('ex-err', 'El viaje nuevo tiene que ser de la ruta del pedido.', 'ex-zona');
+    if (planFecha() < hoy()) return formError('ex-err', 'No se crean viajes en un día pasado: cambia el día arriba.', 'ex-veh');
     const ok = cabe({ valor: 0 }, v, p); const f = Object.keys(ok).find(k => !ok[k]);
     if (f && !forzar) return formError('ex-err', `No cabe en ${v.placa}: la orden (B/. ${fmt(monto(p))}) supera ${QN[f]} de B/. ${fmt(maximoDe(v))}. Elige otro camión o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box');
     nueva = { v, z };
@@ -130,9 +134,9 @@ async function aplicarResolucion(pedId, cliCoord) {
 
 /* Viaje nuevo de un solo pedido: misma forma que las rutas del motor. Si ya hay rutas publicadas hoy, nace publicado (con manifiesto y paquete). */
 async function crearViajeManual(p, v, z, motivo) {
-  const hoyR = S.rutas.filter(r => r.fecha === hoy()); const n = hoyR.reduce((m, r) => Math.max(m, +(String(r.codigo).match(/(\d+)$/) || [0, 0])[1]), 0) + 1;
+  const F = planFecha(); const hoyR = S.rutas.filter(r => r.fecha === F); const n = hoyR.reduce((m, r) => Math.max(m, +(String(r.codigo).match(/(\d+)$/) || [0, 0])[1]), 0) + 1;
   const publicar = hoyR.some(r => r.estado !== 'simulada'); const zz = zona(z); const preest = /^R\d+$/.test(z);
-  const r = { id: DB.uuid(), codigo: `R-${String(n).padStart(2, '0')}`, fecha: hoy(), vehiculo_id: v.id, conductor: v.conductor, ayudante: v.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: publicar ? 'publicada' : 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zz.color ? zz.color : v.color, color_nombre: preest ? (zz.nombre || '').split(' ·')[0] + ' · viaje adicional' : (v.color_nombre || ''), minimo: minimoDe(v) };
+  const r = { id: DB.uuid(), codigo: `R-${String(n).padStart(2, '0')}`, fecha: F, vehiculo_id: v.id, conductor: v.conductor, ayudante: v.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: publicar ? 'publicada' : 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zz.color ? zz.color : v.color, color_nombre: preest ? (zz.nombre || '').split(' ·')[0] + ' · viaje adicional' : (v.color_nombre || ''), minimo: minimoDe(v) };
   Object.assign(r, totalesDe([p])); r._ped = [p]; r.bajo_minimo = cts(r.valor) < cts(r.minimo);
   const ok = cabe({ valor: 0 }, v, p); const f = Object.keys(ok).filter(k => !ok[k]).map(k => QN[k]); if (f.length) r.limite = `excede ${f.join(', ')}`;
   await secuenciar(r); const paradas = r._stops; const { _ped, _stops, ...row } = r;
@@ -243,15 +247,21 @@ function renderPedFiltro(total, vis) {
   if (usadas.has('__sin')) ops.push({ k: '__sin', n: 'Sin ruta', c: '#94A3B8' });
   const cuenta = k => S.pedidos.filter(p => pedRutaDe(p) === k).length; const sel = PEDF.sel;
   const resumen = !sel ? 'Todas' : !sel.size ? 'Ninguna' : sel.size === 1 ? ops.filter(o => sel.has(o.k)).map(o => o.n)[0] || [...sel][0] : `${sel.size} rutas`;
-  el.innerHTML = `<b class="mini">Rutas</b><details class="dd" style="position:relative"><summary class="btn sec sm" style="list-style:none;cursor:pointer">${esc(resumen)} ▾</summary>
+  const F = planFecha(); const todos = !!S.pedTodosDias;
+  el.innerHTML = `<b class="mini">Día</b><button class="btn sec xs" id="ped-dprev" type="button" title="Día anterior" ${todos ? 'disabled' : ''}>◀</button><input type="date" id="ped-fecha" value="${F}" ${todos ? 'disabled' : ''} title="El mismo día que Planificación"><button class="btn sec xs" id="ped-dnext" type="button" title="Día siguiente" ${todos ? 'disabled' : ''}>▶</button><button class="btn sec xs" id="ped-dhoy" type="button" ${todos ? 'disabled' : ''}>Hoy</button>
+    <label class="mini" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="ped-todos" ${todos ? 'checked' : ''}> Todos los días</label>
+    <b class="mini" style="margin-left:8px">Rutas</b><details class="dd" style="position:relative"><summary class="btn sec sm" style="list-style:none;cursor:pointer">${esc(resumen)} ▾</summary>
     <div class="card" style="position:absolute;z-index:30;top:36px;left:0;min-width:280px;max-height:380px;overflow:auto;padding:10px;box-shadow:0 8px 24px #0002">
      <div class="row" style="gap:6px;margin-bottom:8px"><button class="btn sec xs" data-pf="todas">Todas</button><button class="btn sec xs" data-pf="ninguna">Ninguna</button></div>
      ${ops.map(o => `<label class="mini" style="display:flex;align-items:center;gap:6px;padding:3px 0"><input type="checkbox" data-pfr="${esc(o.k)}" ${!sel || sel.has(o.k) ? 'checked' : ''}><span class="swatch" style="background:${esc(o.c || '#64748B')}"></span>${esc(o.n)} <span class="note" style="margin-left:auto">${cuenta(o.k)}</span></label>`).join('')}
     </div></details>
     ${ops.filter(o => !sel || sel.has(o.k)).length && sel ? ops.filter(o => sel.has(o.k)).map(o => `<span class="pill nodot" style="background:${esc(o.c || '#64748B')};color:${claroHex(o.c || '#64748B') ? '#0F172A' : '#fff'}">${esc(o.k === '__sin' ? 'Sin ruta' : o.k)} <a href="#" data-pfx="${esc(o.k)}" style="color:inherit;text-decoration:none;margin-left:4px">×</a></span>`).join('') : ''}
-    <span class="note" style="margin-left:auto">${vis === total ? `${total} pedidos` : `Mostrando ${vis} de ${total} pedidos`}</span>`;
+    <span class="note" style="margin-left:auto">${vis === total ? `${total} pedidos` : `Mostrando ${vis} de ${total} pedidos`}${todos ? '' : ` del ${esc(fechaLarga(F))}`}</span>`;
   const d = el.querySelector('details'); if (abierto) d.open = true;
   const aplicar = () => { pedFGuardar(); render(); };
+  const dia = f => { if (!f) return; S.planFecha = f; render(); };   // 4-dic-2026: mismo día que Planificación
+  $('ped-fecha').onchange = e => dia(e.target.value); $('ped-dprev').onclick = () => dia(sumarDias(F, -1)); $('ped-dnext').onclick = () => dia(sumarDias(F, 1)); $('ped-dhoy').onclick = () => dia(hoy());
+  $('ped-todos').onchange = e => { S.pedTodosDias = e.target.checked; render(); };
   el.querySelectorAll('[data-pf]').forEach(b => b.onclick = e => { e.preventDefault(); PEDF.sel = b.dataset.pf === 'todas' ? null : new Set(); aplicar(); });
   el.querySelectorAll('[data-pfr]').forEach(x => x.onchange = () => { const s = PEDF.sel ? new Set(PEDF.sel) : new Set(ops.map(o => o.k)); x.checked ? s.add(x.dataset.pfr) : s.delete(x.dataset.pfr); PEDF.sel = ops.every(o => s.has(o.k)) ? null : s; aplicar(); });
   el.querySelectorAll('[data-pfx]').forEach(a => a.onclick = e => { e.preventDefault(); const s = new Set(PEDF.sel || []); s.delete(a.dataset.pfx); PEDF.sel = s.size ? s : null; aplicar(); });
