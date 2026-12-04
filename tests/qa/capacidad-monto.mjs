@@ -15,8 +15,8 @@ const linea = (src, re) => { const l = src.split('\n').find(x => re.test(x)); if
 const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS'];
 const piezas = consts.map(n => linea(app, new RegExp(`^const ${n} = `)));
 piezas.push(linea(app, /^function cabe\(/), linea(app, /^function totalesDe\(/), linea(app, /^function sugerenciaAnexo\(/));
-piezas.push(app.slice(app.indexOf('function repartirMinimos('), app.indexOf('async function planificar()')));
-piezas.push(app.slice(app.indexOf('async function planificar()'), app.indexOf('function sugerenciaAnexo(')));
+piezas.push(app.slice(app.indexOf('function repartirMinimos('), app.indexOf('async function planificar(')));
+piezas.push(app.slice(app.indexOf('async function planificar('), app.indexOf('function sugerenciaAnexo(')));
 piezas.push(linea(flota, /^function capDe\(/), linea(flota, /^function fraccion\(/));
 
 function motor({ vehiculos, pedidos, reglas = {}, compras = [], proveedores = [] }) {

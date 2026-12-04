@@ -273,9 +273,32 @@ function recogidasDe(z, F) {
       notas: `Orden de compra ${c.numero}${c.fecha_entrega ? ' · entrega ' + c.fecha_entrega : ''}`, prioridad: 0 }); }
   return { listas, sinUbic };
 }
-async function planificar() {
+async function planificar(confirmado) {
   if (!exige('planificar')) return;
   const F = planFecha(); if (F < hoy()) { toast('No se planifica un día pasado: elige hoy o una fecha futura.'); return; }
+  // 4-dic-2026: si ya hay una propuesta de ese día, avisar qué se pierde antes de rehacerla
+  if (confirmado !== true) {
+    const sim = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F), ids = new Set(sim.map(r => r.id)), peds = S.pedidos.filter(p => ids.has(p.ruta_id));
+    const pub = S.rutas.filter(r => r.estado !== 'simulada' && r.fecha === F);
+    if (peds.length) {
+      const manual = peds.filter(p => /Anexado|consentimiento|reorganización|urgencia/i.test(p.causa || ''));
+      const sobre = sim.filter(r => cts(monto(r)) > cts(maximoDe(veh(r.vehiculo_id) || {})));
+      const acept = sim.filter(r => r.minimo_aceptado_por);
+      modal(`<h2>Ya hay una propuesta del ${esc(fechaLarga(F))}</h2>
+        <p class="mini" style="margin-top:0">${sim.length} ${sim.length === 1 ? 'viaje' : 'viajes'} con ${peds.length} pedidos (B/. ${fmt(peds.reduce((s, p) => s + +p.valor, 0))}). Si vuelves a planificar:</p>
+        <ul class="mini" style="margin:6px 0 0 18px;line-height:1.6">
+          <li>Se borran esos ${sim.length} viajes y sus secuencias, y <b>todos sus pedidos vuelven a ser candidatos</b>: el motor los reparte otra vez desde cero (puede cambiar qué camión lleva cada factura).</li>
+          ${manual.length ? `<li><b>Se pierden ${manual.length} cambios hechos a mano</b> (camión cambiado o pedido anexado${manual.some(p => /consentimiento/i.test(p.causa || '')) ? ', incluidos los anexos con consentimiento' : ''}).</li>` : ''}
+          ${sobre.length ? `<li>${sobre.length} ${sobre.length === 1 ? 'viaje cargado' : 'viajes cargados'} por encima del máximo con consentimiento vuelven a su máximo: lo que sobra queda fuera.</li>` : ''}
+          ${acept.length ? `<li>Se pierden ${acept.length} «que salga igualmente» de viajes bajo el mínimo.</li>` : ''}
+          <li>Las facturas diferidas con fecha posterior no entran; las diferidas sin fecha sí pueden volver a entrar.</li>
+          ${pub.length ? `<li>Los ${pub.length} viajes ya publicados de ese día no se tocan.</li>` : ''}
+        </ul>
+        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="pl-rehacer">Rehacer la propuesta</button></div>`);
+      $('pl-rehacer').onclick = () => { closeModal(); planificar(true); };
+      return;
+    }
+  }
   const ocupPub = new Set(S.rutas.filter(r => ocupaVehiculo(r, F)).map(r => r.vehiculo_id));   // solo vehículos activos y marcados en «Flota para esta planificación»
   if (!S.vehiculos.some(v => usarEnPlan(v) && !ocupPub.has(v.id))) { toast('No hay vehículos activos seleccionados y libres. Márcalos en «Flota para esta planificación».'); return; }
   // Rehacer la propuesta: primero se deshace la anterior (rutas simuladas) y TODOS sus pedidos vuelven a ser candidatos.
@@ -906,7 +929,7 @@ if ($('user-sel')) $('user-sel').onchange = e => { ACTOR = e.target.value; try {
 { const cambiar = f => { if (!f) return; S.planFecha = f; render(); };
   $('plan-fecha').onchange = e => cambiar(e.target.value); $('plan-dprev').onclick = () => cambiar(sumarDias(planFecha(), -1));
   $('plan-dnext').onclick = () => cambiar(sumarDias(planFecha(), 1)); $('plan-dhoy').onclick = () => cambiar(hoy()); }
-$('b-validar').onclick = validar; $('b-plan').onclick = planificar; $('b-aprobar').onclick = () => aprobar(); $('b-liberar').onclick = () => liberar(); $('m-ruta').onchange = renderManif; $('b-cerrar').onclick = cerrar;
+$('b-validar').onclick = validar; $('b-plan').onclick = () => planificar(); $('b-aprobar').onclick = () => aprobar(); $('b-liberar').onclick = () => liberar(); $('m-ruta').onchange = renderManif; $('b-cerrar').onclick = cerrar;
 $('b-print').onclick = imprimirManifiesto; $('b-ir-verif').onclick = () => { const b = document.querySelector('.nav button[data-v="verif"]'); if (b) b.click(); };
 [['f-chofer', 'chofer'], ['f-ruta', 'ruta'], ['f-estado-ruta', 'estadoRuta'], ['f-estado', 'estado'], ['f-inc', 'inc']].forEach(([id, k]) => $(id).onchange = () => { SEG[k] = $(id).value; renderSeguimiento(); });
 $('f-clear').onclick = () => { Object.keys(SEG).forEach(k => SEG[k] = ''); ['f-chofer', 'f-ruta', 'f-estado-ruta', 'f-estado', 'f-inc'].forEach(id => $(id).value = ''); renderSeguimiento(); };
