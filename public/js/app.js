@@ -378,7 +378,7 @@ async function planificar() {
   $('plan-msg').innerHTML = ''; toast(`Propuesta: ${nuevas.length} rutas`); await loadAll(); render();
   if (nuevas.length) simAbrir(true);                                 // simulación animada del llenado de cada camión
 }
-function sugerenciaAnexo(r, rutas) { const v = veh(r.vehiculo_id); const peds = (r._ped || S.pedidos.filter(p => p.ruta_id === r.id)); const t = totalesDe(peds); const op = (rutas || S.rutas).filter(o => o.id !== r.id && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(o.estado)).map(o => ({ o, w: veh(o.vehiculo_id) })).filter(({ o, w }) => w && cts(monto(o)) + cts(t.valor) <= cts(maximoDe(w))); if (!op.length) return null; op.sort((a, b) => (a.o.zona_codigo === r.zona_codigo ? 0 : 1) - (b.o.zona_codigo === r.zona_codigo ? 0 : 1)); return `${op[0].o.codigo} (${op[0].w.placa}, tiene espacio)`; void v; }
+function sugerenciaAnexo(r, rutas) { const v = veh(r.vehiculo_id); const peds = (r._ped || S.pedidos.filter(p => p.ruta_id === r.id)); const t = totalesDe(peds); const op = (rutas || S.rutas).filter(o => o.id !== r.id && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(o.estado) && o.fecha === r.fecha && (o.zona_codigo || '') === (r.zona_codigo || '')).map(o => ({ o, w: veh(o.vehiculo_id) })).filter(({ o, w }) => w && cts(monto(o)) + cts(t.valor) <= cts(maximoDe(w))); if (!op.length) return null; op.sort((a, b) => (a.o.zona_codigo === r.zona_codigo ? 0 : 1) - (b.o.zona_codigo === r.zona_codigo ? 0 : 1)); return `${op[0].o.codigo} (${op[0].w.placa}, tiene espacio)`; void v; }
 async function secuenciar(r) {
   const B = S.bodega; let cur = { lat: +B.lat, lng: +B.lng }, t = tmin(r.hora_salida || '07:00'), rest = r._ped.slice().concat((r._serv || []).map(sv => ({ _serv: sv, prioridad: sv.prioridad || (/URGENTE/.test(sv.notas || '') ? 1 : 0) }))), stops = [], lunch = false;
   const dstS = p => p._serv ? { id: p._serv.cliente_id, lat: +p._serv.lat, lng: +p._serv.lng, tiempo_servicio_min: +p._serv.duracion_min || 30 } : dst(p);   // paradas de servicio (sin factura) se secuencian con las entregas
@@ -439,7 +439,9 @@ async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = f
   toast(`${p.numero_factura} → ${dest.codigo}`); await loadAll(); render();
 }
 async function anexarRuta(origId, destId) {
-  const orig = S.rutas.find(r => r.id === origId), dest = S.rutas.find(r => r.id === destId); if (!orig || !dest) return; const peds = S.pedidos.filter(p => p.ruta_id === orig.id); const w = veh(dest.vehiculo_id); const t = totalesDe(peds);
+  const orig = S.rutas.find(r => r.id === origId), dest = S.rutas.find(r => r.id === destId); if (!orig || !dest) return;
+  if (!mismosCamiones(orig).some(o => o.id === dest.id)) { toast(`${orig.codigo} solo se puede agregar a otro camión de su ruta del mismo día.`); return; }   /* 4-dic-2026 */
+  const peds = S.pedidos.filter(p => p.ruta_id === orig.id); const w = veh(dest.vehiculo_id); const t = totalesDe(peds);
   if (cts(monto(dest)) + cts(t.valor) > cts(maximoDe(w))) { toast(`${orig.codigo} no cabe completa en ${dest.codigo}: B/. ${fmt(monto(dest) + t.valor)} supera el máximo de B/. ${fmt(maximoDe(w))} (${w.placa})`); return; }
   for (const p of peds) await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, causa: `Anexado desde ${orig.codigo} (ruta bajo mínimo)` });
   await loadAll(); const o2 = S.rutas.find(r => r.id === origId), d2 = S.rutas.find(r => r.id === destId); await rehacerRuta(o2, 'anexo de ruta bajo mínimo'); await rehacerRuta(d2, 'anexo de ruta bajo mínimo');
@@ -532,8 +534,8 @@ function avisoBajoMinimo(r, v, rn, min, otras) {
   const hayDestino = otras.some(o => cts(monto(o)) + cts(rn) <= cts(maximoDe(veh(o.vehiculo_id) || {})));
   if (r.minimo_aceptado_por) return `<div class="note" style="margin-top:8px">Sale bajo el mínimo: lo aceptó <b>${esc(r.minimo_aceptado_por)}</b>. <button class="btn xs sec" data-desacepta="${r.id}">Deshacer</button></div>`;
   return `<div class="note warn" style="margin-top:8px"><b>No llega al mínimo de B/. ${fmt(min)}</b> (lleva B/. ${fmt(rn)}, faltan B/. ${fmt(min - rn)}) y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o deja que salga igualmente.
-    <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap">${otras.length ? `<select class="xs" data-anexr="${r.id}"><option value="">Agregar a otro camión…</option>${destinos}</select>` : ''}<button class="btn xs sec" data-saleigual="${r.id}">Que salga igualmente</button></div>
-    ${otras.length && !hayDestino ? '<div class="mini">Ningún otro camión tiene espacio para toda esta carga.</div>' : ''}</div>`;
+    <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap">${otras.length ? `<select class="xs" data-anexr="${r.id}"><option value="">Agregar a otro camión de su ruta…</option>${destinos}</select>` : ''}<button class="btn xs sec" data-saleigual="${r.id}">Que salga igualmente</button></div>
+    ${otras.length && !hayDestino ? '<div class="mini">Ningún otro camión de su ruta tiene espacio para toda esta carga.</div>' : !otras.length ? '<div class="mini">Su ruta no tiene otro camión ese día.</div>' : ''}</div>`;
 }
 async function aceptarBajoMinimo(ids, deshacer = false) {
   if (!exige('planificar')) return;
@@ -673,7 +675,7 @@ function render() {
   $('plan-flota').textContent = `Flota activa ${S.vehiculos.filter(v => v.activo !== false).length} · libres ${libresN}`; if (window.renderFlotaPlan) renderFlotaPlan();
   $('plan-veh').innerHTML = RD.length ? gruposRuta(RD).map(g => cabeceraRuta(g) + g.rutas.map(r => { const v = veh(r.vehiculo_id) || {}; const ped = S.pedidos.filter(p => p.ruta_id === r.id); const min = +r.minimo || minimoDe(v), max = maximoDe(v);
     const rn = monto(r), pcMax = max ? Math.min(100, rn / max * 100) : 100, exc = cts(rn) > cts(max);
-    const vm = Math.min(100, rn / min * 100); const otras = S.rutas.filter(o => o.id !== r.id && editable(o));
+    const vm = Math.min(100, rn / min * 100); const otras = mismosCamiones(r);   // 4-dic-2026: bajo el mínimo, solo a otro camión de su ruta
     return `<div class="card veh" style="--vc:${r.color || v.color}"><div class="hd"><div><h3><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)}</h3><div class="mini">${v.placa} ${tipoVeh(v.tipo)} · ${esc(r.conductor)}${r.ayudante ? ' + ' + esc(r.ayudante) : ''}</div></div><div>${rpill(r.estado)}${r.version > 1 ? ` <span class="pill p-info nodot">v${r.version} · ${r.cambios || 0} cambios</span>` : ''}</div></div>
     <div class="stack" style="gap:7px"><div><div class="cap"><span>Carga con ITBMS vs máximo del vehículo</span><span class="code ${exc ? 'neg' : ''}">B/. ${fmt(rn)} / ${fmt(max)}${exc ? ` · excede B/. ${fmt(rn - max)}` : ` · libre B/. ${fmt(max - rn)}`}</span></div><div class="bar ${pcMax >= 100 ? 'c' : pcMax >= 85 ? 'w' : ''}"><i style="width:${pcMax}%"></i></div></div><div><div class="cap"><span>Venta vs mínimo de la ruta</span><span class="code">B/. ${fmt(rn)} / ${fmt(min)}</span></div><div class="bar ${cts(rn) >= cts(min) ? '' : 'w'}"><i style="width:${vm}%"></i></div></div><div class="mini">Referencia (no limita): ${r.cajas} cajas · ${f1(r.peso_kg)} kg · ${(+r.volumen_m3 || 0).toFixed(2)} m³</div></div>
     <div class="row" style="margin-top:12px;justify-content:space-between"><span class="mini">${ped.length} facturas · ${f1(r.km_plan)} km · regreso ${r.hora_fin_prevista || '—'}</span>${cts(rn) < cts(min) ? (r.minimo_aceptado_por ? `<span class="pill p-info" title="Aceptado por ${esc(r.minimo_aceptado_por)}">Sale bajo mínimo · aceptado</span>` : `<span class="pill p-warn">Bajo mínimo · faltan B/. ${fmt(min - rn)}</span>`) : '<span class="pill p-ok">Cumple mínimo</span>'}${r.limite ? `<span class="pill p-mut">Llena por ${esc(r.limite)}</span>` : ''}</div>
