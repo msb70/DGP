@@ -258,6 +258,11 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
   const par = sql(`select p.id||'|'||r.id from pedidos p join rutas r on r.estado in ('simulada','publicada') and r.zona_codigo is not null where p.ruta_id is null and p.zona_codigo is not null and p.zona_codigo<>r.zona_codigo and p.estado in ('elegible','diferido') limit 1`);
   if (par) { const [pid, dest] = par.split('|'); await admin.evaluate(async ([pid, dest]) => { await loadAll(); await moverPedido(pid, dest, 'prueba otra ruta', true); }, [pid, dest]);
     assert(sql(`select coalesce(ruta_id::text,'') from pedidos where id='${pid}'`) === '', 'se anexó un pedido a un camión de otra ruta'); }
+  // Bajo el mínimo: agregar el viaje completo solo a otro camión de su ruta
+  const rr = sql(`select o.id||'|'||d.id from rutas o join rutas d on d.fecha=o.fecha and d.id<>o.id and coalesce(d.zona_codigo,'')<>coalesce(o.zona_codigo,'') where o.estado in ('simulada','publicada') and d.estado in ('simulada','publicada') limit 1`);
+  if (rr) { const [o, d] = rr.split('|'); const antes = sql(`select count(*) from pedidos where ruta_id='${o}'`);
+    await admin.evaluate(async ([o, d]) => { await loadAll(); await anexarRuta(o, d); }, [o, d]);
+    assert(sql(`select count(*) from pedidos where ruta_id='${o}'`) === antes, 'se anexó un viaje bajo el mínimo a un camión de otra ruta'); }
   // Resolver excepción: solo camiones y viajes nuevos de su ruta
   const ex = sql(`select id from pedidos where estado='en_excepcion' and zona_codigo is not null limit 1`);
   if (ex) { await admin.evaluate(async id => { await loadAll(); resolverExcepcion(id); }, ex);
