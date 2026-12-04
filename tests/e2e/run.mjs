@@ -197,7 +197,10 @@ await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adic
   const dest = sql(`select id from rutas where vehiculo_id='${vid}' and estado='publicada' and fecha='${fecha}' limit 1`);
   const pid = sql(`select p.id from pedidos p join rutas r on r.id=p.ruta_id where r.vehiculo_id<>'${vid}' and r.estado='publicada' and r.fecha='${fecha}' limit 1`);
   const fac = sql(`select coalesce(numero_factura, numero_so) from pedidos where id='${pid}'`);
-  await admin.evaluate(async ([pid, dest]) => { await loadAll(); await moverPedido(pid, dest, 'factura de última hora (prueba)', true); }, [pid, dest]);
+  // 4-dic-2026: entre camiones solo se mueve dentro de la misma ruta; la «factura de última hora» es una que no va en ningún camión
+  await admin.evaluate(async ([pid, dest]) => { await loadAll(); const p = S.pedidos.find(x => x.id === pid); const rid = p.ruta_id;
+    await DB.update('pedidos', { id: pid }, { ruta_id: null, estado: 'elegible' }); await loadAll(); const r = S.rutas.find(x => x.id === rid); if (r) await rehacerRuta(r, 'prueba: factura sin camión');
+    await loadAll(); await moverPedido(pid, dest, 'factura de última hora (prueba)', true); }, [pid, dest]);
   await hasta(() => sql(`select count(*) from alertas where titulo like '%${fac}%armado ya empezado%'`) !== '0', 15000, 'no avisó a bodega que hace falta manifiesto adicional');
   assert(+sql(`select cardinality(pedidos) from armados where vehiculo_id='${vid}' and numero=1`) === nPed, 'la factura nueva se coló en el manifiesto ya en armado');
   await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=manif]');
@@ -210,6 +213,33 @@ await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adic
   await admin.click('#md-quitar-fac'); await admin.fill('#mq-q', 'NO-EXISTE-999'); await admin.click('#mq-ok');
   await admin.waitForFunction(() => /Ninguna factura de este día coincide/.test(document.getElementById('mq-err')?.textContent || '')); await admin.evaluate(() => closeModal());
   await admin.screenshot({ path: path.join(OUT, 'manifiesto-adicional.png'), fullPage: true });
+}, admin);
+// 4-dic-2026: «Cambiar…» en la secuencia solo ofrece camiones de la misma ruta y el mismo día; «Diferir» guarda una fecha real
+await prueba('Secuencia por ruta: cambio solo a camiones de la misma ruta y diferir con fecha real', async () => {
+  const fecha = sql(`select fecha::text from rutas where estado='publicada' order by fecha desc limit 1`);
+  await admin.evaluate(async f => { await loadAll(); S.planFecha = f; render(); }, fecha);
+  await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=plan]');
+  await admin.waitForSelector('[data-mover]', { timeout: 15000 });
+  const malos = await admin.evaluate(() => [...document.querySelectorAll('[data-mover]')].flatMap(sel => { const p = S.pedidos.find(x => x.id === sel.dataset.mover); const r = S.rutas.find(x => x.id === p.ruta_id);
+    return [...sel.options].filter(o => o.value && o.value !== '__diferir').map(o => S.rutas.find(x => x.id === o.value)).filter(d => !d || d.fecha !== r.fecha || (d.zona_codigo || '') !== (r.zona_codigo || '')).map(d => (d || {}).codigo); }));
+  assert(!malos.length, 'el cambio ofrece camiones de otra ruta u otro día: ' + malos.join(', '));
+  // moverPedido rechaza pasar una factura a un camión de otra ruta
+  const par = sql(`select p.id||'|'||d.id from pedidos p join rutas r on r.id=p.ruta_id join rutas d on d.fecha=r.fecha and d.id<>r.id and coalesce(d.zona_codigo,'')<>coalesce(r.zona_codigo,'') where r.estado='publicada' and d.estado='publicada' limit 1`);
+  if (par) { const [pid, dest] = par.split('|'); const antes = sql(`select ruta_id from pedidos where id='${pid}'`);
+    await admin.evaluate(async ([pid, dest]) => { await loadAll(); await moverPedido(pid, dest, 'prueba otra ruta', true); }, [pid, dest]);
+    assert(sql(`select ruta_id from pedidos where id='${pid}'`) === antes, 'se movió una factura a un camión de otra ruta'); }
+  // Diferir: fecha propuesta = próxima salida de su ruta; no acepta el mismo día; guarda fecha_programada
+  const pid = sql(`select p.id from pedidos p join rutas r on r.id=p.ruta_id where r.estado='publicada' and r.fecha='${fecha}' and (select count(*) from pedidos q where q.ruta_id=r.id) > 1 limit 1`);
+  assert(pid, 'no hay factura para diferir');
+  const destino = sql(`select ('${fecha}'::date + 3)::text`);
+  await admin.evaluate(async pid => { await loadAll(); await diferir(pid); }, pid);
+  await admin.waitForSelector('#df-fecha', { timeout: 10000 });
+  assert(/sale|no sale/.test(await admin.textContent('#df-hint')), 'sin pista de la próxima salida de la ruta');
+  await admin.fill('#df-fecha', fecha); await admin.click('#df-ok');
+  await admin.waitForFunction(() => /posterior/.test(document.getElementById('df-err')?.textContent || ''));
+  await admin.fill('#df-fecha', destino); await admin.fill('#df-nota', 'cliente pide otro día (prueba)'); await admin.click('#df-ok');
+  await hasta(() => sql(`select estado||'|'||coalesce(fecha_programada::text,'')||'|'||(ruta_id is null)::text from pedidos where id='${pid}'`) === `diferido|${destino}|true`, 15000, 'diferir no guardó la fecha');
+  await hasta(() => sql(`select count(*) from auditoria where entidad='pedidos' and accion='diferido' and detalle like '%diferida al ${destino}%'`) !== '0', 15000, 'diferir sin auditoría con la fecha');
 }, admin);
 await prueba('Planificador no puede saltarse la UI: la base rechaza editar reglas, usuarios y auditoría', async () => {
   const tok = await tokenDe(plan);
