@@ -236,18 +236,17 @@ function editarCausa(codigo) {
 const PEDF = { sel: (() => { try { const v = JSON.parse(localStorage.getItem('dgp_ped_rutas') || 'null'); return Array.isArray(v) ? new Set(v) : null; } catch (e) { return null; } })() };
 const pedFGuardar = () => { try { localStorage.setItem('dgp_ped_rutas', JSON.stringify(PEDF.sel ? [...PEDF.sel] : null)); } catch (e) { } };
 const pedRutaDe = p => zonaPed(p) || '__sin';
-function pedFiltrar(rows) {
-  const total = rows.length; const out = PEDF.sel ? rows.filter(p => PEDF.sel.has(pedRutaDe(p))) : rows;
-  renderPedFiltro(total, out.length); return out;
-}
-function renderPedFiltro(total, vis) {
-  const el = $('ped-filtro'); if (!el) return; const abierto = !!(el.querySelector('details') || {}).open;
-  const usadas = new Set(S.pedidos.map(pedRutaDe));
-  const ops = S.zonas.filter(z => z.activa !== false || usadas.has(z.codigo)).sort((a, b) => (a.orden ?? 99) - (b.orden ?? 99) || a.codigo.localeCompare(b.codigo)).map(z => ({ k: z.codigo, n: `${z.codigo} · ${(z.nombre || '').split(' ·')[0]}`, c: z.color }));
-  if (usadas.has('__sin')) ops.push({ k: '__sin', n: 'Sin ruta', c: '#94A3B8' });
-  const cuenta = k => S.pedidos.filter(p => pedRutaDe(p) === k).length; const sel = PEDF.sel;
-  const resumen = !sel ? 'Todas' : !sel.size ? 'Ninguna' : sel.size === 1 ? ops.filter(o => sel.has(o.k)).map(o => o.n)[0] || [...sel][0] : `${sel.size} rutas`;
+const pedRutaSel = rows => PEDF.sel ? rows.filter(p => PEDF.sel.has(pedRutaDe(p))) : rows;
+/* delDia: pedidos del día elegido (o todos); vis: cuántos quedan tras el filtro de rutas. 4-dic-2026: solo se listan las rutas que salen ese día. */
+function renderPedFiltro(delDia, vis) {
+  const el = $('ped-filtro'); if (!el) return; const abierto = !!(el.querySelector('details') || {}).open; const total = delDia.length;
   const F = planFecha(); const todos = !!S.pedTodosDias;
+  const saleF = z => todos || z.tipo === 'retiro' || R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(F));
+  const usadas = new Set(delDia.map(pedRutaDe));
+  const ops = S.zonas.filter(z => usadas.has(z.codigo) || (z.activa !== false && saleF(z))).sort((a, b) => (a.orden ?? 99) - (b.orden ?? 99) || a.codigo.localeCompare(b.codigo)).map(z => ({ k: z.codigo, n: `${z.codigo} · ${(z.nombre || '').split(' ·')[0]}`, c: z.color }));
+  if (usadas.has('__sin')) ops.push({ k: '__sin', n: 'Sin ruta', c: '#94A3B8' });
+  const cuenta = k => delDia.filter(p => pedRutaDe(p) === k).length; const sel = PEDF.sel && new Set([...PEDF.sel].filter(k => ops.some(o => o.k === k)));
+  const resumen = !sel ? 'Todas' : !sel.size ? 'Ninguna' : sel.size === 1 ? ops.filter(o => sel.has(o.k)).map(o => o.n)[0] || [...sel][0] : `${sel.size} rutas`;
   el.innerHTML = `<b class="mini">Día</b><button class="btn sec xs" id="ped-dprev" type="button" title="Día anterior" ${todos ? 'disabled' : ''}>◀</button><input type="date" id="ped-fecha" value="${F}" ${todos ? 'disabled' : ''} title="El mismo día que Planificación"><button class="btn sec xs" id="ped-dnext" type="button" title="Día siguiente" ${todos ? 'disabled' : ''}>▶</button><button class="btn sec xs" id="ped-dhoy" type="button" ${todos ? 'disabled' : ''}>Hoy</button>
     <label class="mini" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="ped-todos" ${todos ? 'checked' : ''}> Todos los días</label>
     <b class="mini" style="margin-left:8px">Rutas</b><details class="dd" style="position:relative"><summary class="btn sec sm" style="list-style:none;cursor:pointer">${esc(resumen)} ▾</summary>

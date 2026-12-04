@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/app.css?v=3.10">
+<link rel="stylesheet" href="css/app.css?v=3.11">
 <link rel="stylesheet" href="css/auth.css?v=3.0">
 </head>
 <body>
@@ -63,7 +63,7 @@
 
     <!-- PEDIDOS -->
     <section class="view" id="v-pedidos">
-      <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Pedidos aprobados importados desde Zoho Inventory / Books</h2><div class="sub">Órdenes de venta aprobadas con su factura. La plataforma no toca cantidades ni precios: decide si el pedido es elegible para despacho hoy según las reglas vigentes (mínimo, crédito, dirección, ventana).</div></div><div class="row"><button class="btn" id="b-validar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg>Validar elegibilidad</button></div></div><div class="grid g4" id="ped-kpis"></div></div>
+      <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Pedidos aprobados importados desde Zoho Inventory / Books</h2><div class="sub">Órdenes de venta aprobadas con su factura. La plataforma no toca cantidades ni precios: decide si el pedido es elegible para despacho hoy según las reglas vigentes (mínimo, crédito, dirección, ventana).</div></div><div class="row"><button class="btn" id="b-validar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg>Validar elegibilidad</button></div></div><div class="grid g5" id="ped-kpis"></div></div>
       <div class="tabs" id="ped-tabs"><button data-t="todos" class="on">Todos</button><button data-t="elegible">Elegibles</button><button data-t="en_excepcion">Bandeja de excepciones</button><button data-t="agrupados">Complementarios agrupados</button><button data-t="diferido">Diferidos</button></div>
       <div class="card"><div class="row" id="ped-filtro" style="margin-bottom:10px;gap:10px;align-items:center"></div><div class="tw"><table><thead><tr><th>SO / Factura</th><th>Cliente · dirección de entrega</th><th>Ruta</th><th>Ejecutivo</th><th>Ventana</th><th class="num">Valor B/.</th><th class="num">Peso kg</th><th class="num">Vol m³</th><th class="num">Cajas</th><th>Estado</th><th>Causa / acción</th></tr></thead><tbody id="tb-ped"></tbody></table></div></div>
     </section>
@@ -268,12 +268,12 @@
 <script src="js/geo.js?v=3.0"></script>
 <script src="js/ai.js?v=3.1"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.28"></script>
+<script src="js/app.js?v=3.29"></script>
 <script src="js/flota.js?v=3.8"></script>
 <script src="js/rutas.js?v=1.0"></script>
 <script src="js/salida.js?v=3.12"></script>
 <script src="js/manifdia.js?v=1.6"></script>
-<script src="js/excepciones.js?v=1.5"></script>
+<script src="js/excepciones.js?v=1.6"></script>
 <script src="js/viajes.js?v=1.0"></script>
 <script src="js/conductores.js?v=1.1"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
