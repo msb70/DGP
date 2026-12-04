@@ -166,9 +166,14 @@ await prueba('Planificador valida, genera propuesta y publica rutas', async () =
   await plan.click('.nav button[data-v=pedidos]'); await plan.click('#b-validar');
   await hasta(() => +sql(`select count(*) from pedidos where estado <> 'pendiente_validar'`) > 0, 20000, 'no validó');
   await plan.click('.nav button[data-v=plan]'); await plan.click('#b-plan');
+  if (await plan.waitForSelector('#pl-rehacer', { timeout: 3000 }).catch(() => null)) await plan.click('#pl-rehacer');   // la semilla puede traer una propuesta
   // La semilla ya trae rutas demo: hay que esperar a la PROPUESTA (rutas simuladas) y a que el motor termine (botón habilitado)
   await hasta(() => +sql(`select count(*) from rutas where estado = 'simulada'`) > 0, 60000, 'no generó la propuesta');
   await plan.waitForSelector('#b-aprobar:not([disabled])', { timeout: 60000 });
+  // 4-dic-2026: con una propuesta ya hecha, «Planificar» avisa qué se pierde antes de rehacerla
+  await plan.click('#b-plan'); await plan.waitForSelector('#pl-rehacer', { timeout: 10000 });
+  assert(/vuelven a ser candidatos/.test(await plan.textContent('#modal-body')), 'el aviso no explica qué pasa al replanificar');
+  await plan.evaluate(() => closeModal());
   // 3-dic-2026: viajes que no llegan al mínimo → advertencia al publicar; se eligen «que salgan igualmente» y queda quién lo aceptó
   const bajo = +sql(`select count(*) from rutas where estado = 'simulada' and valor < minimo`);
   await plan.click('#b-aprobar');
