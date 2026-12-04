@@ -253,6 +253,14 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
   const malos = await admin.evaluate(() => [...document.querySelectorAll('[data-anexar]')].flatMap(sel => { const p = S.pedidos.find(x => x.id === sel.dataset.anexar);
     return [...sel.options].filter(o => o.value).map(o => S.rutas.find(r => r.id === o.value)).filter(r => !r || r.fecha !== planFecha() || (zonaPed(p) && r.zona_codigo !== zonaPed(p))).map(r => (r || {}).codigo); }));
   assert(!malos.length, 'anexar ofrece camiones de otra ruta u otro día: ' + malos.join(', '));
+  // Totales del filtro y rutas del día
+  const tot = await admin.evaluate(() => { const v = [...document.querySelectorAll('#ped-kpis .tile .v')].map(x => +x.textContent); const f = planFecha();
+    const rutasOp = [...document.querySelectorAll('[data-pfr]')].map(x => x.dataset.pfr).filter(k => k !== '__sin');
+    const noSale = rutasOp.filter(k => { const z = zona(k) || {}; return z.tipo !== 'retiro' && z.dias && z.dias.length && !z.dias.includes(diaIso(f)) && !S.pedidos.some(p => pedRutaDe(p) === k && pedDelDia(p, f)); });
+    const del = S.pedidos.filter(p => pedDelDia(p, f)); const sel = pedRutaSel(del);
+    return { v, n: sel.length, el: sel.filter(p => ['elegible', 'planificado'].includes(p.estado)).length, ex: sel.filter(p => p.estado === 'en_excepcion').length, di: sel.filter(p => p.estado === 'diferido').length, noSale }; });
+  assert(tot.v.length === 5 && tot.v[0] === tot.n && tot.v[1] === tot.el && tot.v[2] === tot.ex && tot.v[4] === tot.di, 'totales de Pedidos no cuadran con el filtro: ' + JSON.stringify(tot));
+  assert(!tot.noSale.length, 'el filtro de rutas ofrece rutas que no salen ese día: ' + tot.noSale.join(', '));
   await admin.check('#ped-todos'); await admin.waitForSelector('#ped-fecha:disabled'); await admin.uncheck('#ped-todos');
   // moverPedido rechaza anexar un pedido sin camión a un camión de otra ruta
   const par = sql(`select p.id||'|'||r.id from pedidos p join rutas r on r.estado in ('simulada','publicada') and r.zona_codigo is not null where p.ruta_id is null and p.zona_codigo is not null and p.zona_codigo<>r.zona_codigo and p.estado in ('elegible','diferido') limit 1`);
