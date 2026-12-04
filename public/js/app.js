@@ -380,27 +380,47 @@ async function planificar() {
 }
 function sugerenciaAnexo(r, rutas) { const v = veh(r.vehiculo_id); const peds = (r._ped || S.pedidos.filter(p => p.ruta_id === r.id)); const t = totalesDe(peds); const op = (rutas || S.rutas).filter(o => o.id !== r.id && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(o.estado) && o.fecha === r.fecha && (o.zona_codigo || '') === (r.zona_codigo || '')).map(o => ({ o, w: veh(o.vehiculo_id) })).filter(({ o, w }) => w && cts(monto(o)) + cts(t.valor) <= cts(maximoDe(w))); if (!op.length) return null; op.sort((a, b) => (a.o.zona_codigo === r.zona_codigo ? 0 : 1) - (b.o.zona_codigo === r.zona_codigo ? 0 : 1)); return `${op[0].o.codigo} (${op[0].w.placa}, tiene espacio)`; void v; }
 async function secuenciar(r) {
-  const B = S.bodega; let cur = { lat: +B.lat, lng: +B.lng }, t = tmin(r.hora_salida || '07:00'), rest = r._ped.slice().concat((r._serv || []).map(sv => ({ _serv: sv, prioridad: sv.prioridad || (/URGENTE/.test(sv.notas || '') ? 1 : 0) }))), stops = [], lunch = false;
+  const B = S.bodega; let cur = { lat: +B.lat, lng: +B.lng }, t = tmin(r.hora_salida || '07:00'), rest = r._ped.slice().concat((r._serv || []).map(sv => ({ _serv: sv, prioridad: sv.prioridad || (/URGENTE/.test(sv.notas || '') ? 1 : 0) }))), stops = [];
   const dstS = p => p._serv ? { id: p._serv.cliente_id, lat: +p._serv.lat, lng: +p._serv.lng, tiempo_servicio_min: +p._serv.duracion_min || 30 } : dst(p);   // paradas de servicio (sin factura) se secuencian con las entregas
   const vel = +R('velocidad_media_kmh').valor || 24, tol = +R('ventana_tolerancia').minutos || 15, alm = R('almuerzo');
   const pick = () => { rest.sort((a, b) => { const ca = dstS(a), cb = dstS(b); const lim = (c, p) => c.ventana_inicio && tmin(c.ventana_inicio) > t + 60 ? 1e5 : c.ventana_fin ? tmin(c.ventana_fin) : +p.prioridad === 1 ? 600 : 9999; // urgente sin ventana = antes de las 10:00, sin romper ventanas estrictas
     const wa = lim(ca, a), wb = lim(cb, b); if (Math.abs(wa - wb) > 90) return wa - wb; return GEO.km(cur, ca) - GEO.km(cur, cb); }); return rest.shift(); };
+  const legMin = [];   // minutos estimados de cada tramo, por si OSRM no responde
   while (rest.length) {
-    const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); t += d / vel * 60; let espera = 0;
+    const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); legMin.push(d / vel * 60); t += d / vel * 60; let espera = 0;
     if (c.ventana_inicio && t < tmin(c.ventana_inicio)) { espera = tmin(c.ventana_inicio) - t; t = tmin(c.ventana_inicio); }
     const fuera = c.ventana_fin && t > tmin(c.ventana_fin) + tol;
     if (p._serv) { stops.push({ tipo: 'servicio', compra_id: p._serv.compra_id || null, subtipo: p._serv.subtipo || 'servicio', referencia: p._serv.referencia || null, lugar: p._serv.lugar || null, detalle: p._serv.detalle || null, pedido_id: null, cliente_id: p._serv.cliente_id || null, lat: +c.lat, lng: +c.lng, eta: hhmm(t), duracion_min: c.tiempo_servicio_min, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: p._serv.notas }); t += c.tiempo_servicio_min; cur = c; continue; }
     stops.push({ tipo: 'entrega', pedido_id: p.id, cliente_id: c.id, lat: +c.lat, lng: +c.lng, eta: hhmm(t), ventana_inicio: c.ventana_inicio, ventana_fin: c.ventana_fin, duracion_min: c.tiempo_servicio_min || 15, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: (+p.prioridad === 1 ? 'URGENTE. ' : '') + (espera > 1 ? `Espera ${Math.round(espera)} min por ventana. ` : '') + (fuera ? 'FUERA DE VENTANA' : '') });
     t += c.tiempo_servicio_min || 15; cur = c;
-    if (!lunch && alm && t >= tmin(alm.desde || '12:00')) { stops.push({ tipo: 'almuerzo', lat: +c.lat, lng: +c.lng, eta: hhmm(t), duracion_min: +alm.duracion_min || 45, km_tramo: 0, estado: 'pendiente', notas: 'Almuerzo del equipo según disponibilidad de la ruta' }); t += +alm.duracion_min || 45; lunch = true; }
   }
-  const back = GEO.kmVia(cur, B); t += back / vel * 60;
+  const back = GEO.kmVia(cur, B); legMin.push(back / vel * 60);
   let kmt = stops.reduce((s, x) => s + x.km_tramo, 0) + back;
   const pts = [{ lat: +B.lat, lng: +B.lng }, ...stops.map(s => ({ lat: s.lat, lng: s.lng })), { lat: +B.lat, lng: +B.lng }];
   const rt = stops.length ? await GEO.route(pts) : null;
-  if (rt) { r.geometria = rt.coords.filter((_, i) => i % 2 === 0); kmt = rt.km; let tt = tmin(r.hora_salida || '07:00'); stops.forEach((s, i) => { tt += rt.legs[i].min * 1.15; if (s.ventana_inicio && tt < tmin(s.ventana_inicio)) tt = tmin(s.ventana_inicio); s.eta = hhmm(tt); s.km_tramo = +rt.legs[i].km.toFixed(2); tt += s.duracion_min; }); t = tt + rt.legs[rt.legs.length - 1].min * 1.15; }
+  if (rt) { r.geometria = rt.coords.filter((_, i) => i % 2 === 0); kmt = rt.km; stops.forEach((s, i) => { s.km_tramo = +rt.legs[i].km.toFixed(2); }); }
   else r.geometria = null;
-  r._stops = stops.map((s, i) => Object.assign({ secuencia: i + 1 }, s)); r.km_plan = +kmt.toFixed(1); r.hora_fin_prevista = hhmm(t);
+  const leg = i => rt ? rt.legs[i].min * 1.15 : legMin[i];
+  /* 4-dic-2026: el almuerzo se coloca sobre el horario FINAL (con los tiempos reales de OSRM) y empieza entre «desde» (12:00)
+     y «hasta» menos su duración (12:45 con 13:30 y 45 min). Antes se colocaba con la estimación y, al recalcular con OSRM,
+     quedaba a las 9:33. Si un tramo cruza las 12:00, se almuerza en el camino. Si la ruta termina antes de las 12:00, no hay. */
+  const aDur = +(alm && alm.duracion_min) || 45, aIni = tmin((alm && alm.desde) || '12:00'), aFin = Math.max(aIni, tmin((alm && alm.hasta) || '13:30') - aDur);
+  let lunch = !alm || alm.activo === false, tt = tmin(r.hora_salida || '07:00'), pos = { lat: +B.lat, lng: +B.lng }; const out = [];
+  const almorzar = (ini, lugar, nota) => { out.push({ tipo: 'almuerzo', lat: lugar.lat, lng: lugar.lng, eta: hhmm(ini), duracion_min: aDur, km_tramo: 0, estado: 'pendiente', notas: nota }); lunch = true; };
+  const tramo = (i, dest, nombre) => {   // recorre el tramo i hacia «dest»; almuerza antes o en el camino si toca
+    const L = leg(i);
+    if (!lunch && tt >= aIni) { almorzar(tt, pos, tt > aFin ? 'Almuerzo del equipo (la parada anterior terminó tarde)' : 'Almuerzo del equipo'); tt += aDur; }
+    else if (!lunch && tt + L > aIni) { const f = L > 0 ? (aIni - tt) / L : 0; almorzar(aIni, { lat: +(pos.lat + (dest.lat - pos.lat) * f).toFixed(6), lng: +(pos.lng + (dest.lng - pos.lng) * f).toFixed(6) }, `Almuerzo del equipo en el camino${nombre ? ' hacia ' + nombre : ''}`); tt += aDur; }
+    tt += L;
+  };
+  stops.forEach((s, i) => {
+    tramo(i, s, s.cliente_id ? ((cli(s.cliente_id) || {}).nombre || '') : (s.lugar || ''));
+    if (s.ventana_inicio && tt < tmin(s.ventana_inicio)) tt = tmin(s.ventana_inicio);
+    s.eta = hhmm(tt); tt += s.duracion_min; out.push(s); pos = { lat: s.lat, lng: s.lng };
+  });
+  if (stops.length) tramo(stops.length, { lat: +B.lat, lng: +B.lng }, 'la bodega');
+  t = tt;
+  r._stops = out.map((s, i) => Object.assign({ secuencia: i + 1 }, s)); r.km_plan = +kmt.toFixed(1); r.hora_fin_prevista = hhmm(t);
 }
 /* B8: una ruta planificada cambia hasta 7 veces al día (urgencias, anexo de clientes). Mover/anexar re-secuencia, versiona y avisa. */
 const editable = r => r && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado);
@@ -437,6 +457,27 @@ async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = f
   await DB.audit('pedidos', 'reasignacion', `${p.numero_so} ${orig ? orig.codigo + ' → ' : 'anexado a '}${dest.codigo} · motivo: ${motivo}`, ACTOR, false, p.id);
   if (dest.estado !== 'simulada' && typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(dest.id, p.numero_factura || p.numero_so);   // 3-dic: manifiesto adicional
   toast(`${p.numero_factura} → ${dest.codigo}`); await loadAll(); render();
+}
+/* 4-dic-2026: anexar un pedido sin camión a un camión de su ruta. Si no cabe (camión lleno o la orden sola supera cualquier
+   máximo), se pide consentimiento explícito con motivo; queda a nombre de quien lo autoriza en la auditoría. */
+async function anexarConsentido(pedId, destId, motivo) {
+  if (!exige('planificar')) return;
+  const p = S.pedidos.find(x => x.id === pedId), dest = S.rutas.find(r => r.id === destId); if (!p || !dest) return;
+  const w = veh(dest.vehiculo_id) || {}; if (cabe(dest, w, p).valor) return moverPedido(pedId, destId, motivo);
+  const fac = p.numero_factura || p.numero_so, total = monto(dest) + monto(p), max = maximoDe(w), exceso = total - max;
+  modal(`<h2>Agregar por encima del máximo</h2>
+    <div class="alert warn" style="margin:8px 0"><span class="dot"></span><div><b>${esc(fac)} · B/. ${fmt(monto(p))} no cabe en ${esc(dest.codigo)} (${esc(w.placa || '')})</b><div class="mini">El camión quedaría con B/. ${fmt(total)} de un máximo de B/. ${fmt(max)}: se pasa por B/. ${fmt(exceso)}.${monto(p) > max ? ' La orden sola ya supera el máximo del camión.' : ''} Confirma que la carga física cabe.</div></div></div>
+    <label class="f">Motivo *<input id="cs-nota" maxlength="200" placeholder="Ej.: es material liviano, cabe en el camión"></label>
+    <label class="mini" style="display:block;margin-top:8px"><input type="checkbox" id="cs-ok"> Autorizo cargar ${esc(w.placa || 'el camión')} por encima de su monto máximo (queda a mi nombre en la auditoría)</label>
+    <div class="form-err" id="cs-err" hidden></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal(); render()">Cancelar</button><button class="btn" id="cs-go">Agregar</button></div>`);
+  $('cs-go').onclick = async () => {
+    const nota = $('cs-nota').value.trim(); if (nota.length < 3) return formError('cs-err', 'Escribe el motivo.', 'cs-nota');
+    if (!$('cs-ok').checked) return formError('cs-err', 'Marca la autorización para cargar por encima del máximo.', 'cs-ok');
+    $('cs-go').disabled = true; closeModal();
+    await DB.audit('rutas', 'capacidad_consentida', `${fac} (${p.numero_so}) a ${dest.codigo} ${w.placa || ''}: B/. ${fmt(total)} de un máximo de B/. ${fmt(max)} (exceso B/. ${fmt(exceso)}) · autorizó ${ACTOR} · motivo: ${nota}`, ACTOR, false, dest.id);
+    await moverPedido(pedId, destId, `${motivo} · por encima del máximo con consentimiento de ${ACTOR}: ${nota}`, true);
+  };
 }
 async function anexarRuta(origId, destId) {
   const orig = S.rutas.find(r => r.id === origId), dest = S.rutas.find(r => r.id === destId); if (!orig || !dest) return;
@@ -687,7 +728,7 @@ function render() {
   $('plan-detail').innerHTML = RD.length ? gruposRuta(RD).map(g => cabeceraRuta(g) + g.rutas.map(r => { const v = veh(r.vehiculo_id) || {}; const st = S.paradas.filter(p => p.ruta_id === r.id).sort((a, b) => a.secuencia - b.secuencia); const otras = mismosCamiones(r); return `<h3 style="margin:12px 0 8px;color:${r.color || v.color}"><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)} · ${v.placa} ${tipoVeh(v.tipo)}</h3><div class="tw"><table><thead><tr><th class="num">#</th><th>Parada</th><th>Tipo</th><th>Ventana</th><th class="num">ETA</th><th class="num">Km tramo</th><th class="num">Servicio</th><th>Estado</th><th>${editable(r) ? 'Cambio (B8)' : ''}</th></tr></thead><tbody>${st.map(s => { const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? S.pedidos.find(x => x.id === s.pedido_id) : null; return `<tr><td class="num">${s.secuencia}</td><td>${c ? `<b>${esc(c.nombre)}</b> <span class="mini">${p ? p.numero_factura + ' · ' + p.cajas + ' cajas' : ''}</span>${p && +p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}` : esc(s.notas)}</td><td>${s.tipo === 'servicio' && typeof svEtiqueta === 'function' ? `<span class="pill p-info nodot">${esc(svEtiqueta(s))}</span>` : spill(s.tipo)}</td><td class="code">${s.ventana_inicio ? s.ventana_inicio + '–' + s.ventana_fin : '—'}</td><td class="num">${s.eta}${(s.notas || '').includes('FUERA') ? ' <span class="pill p-crit nodot">fuera</span>' : (s.notas || '').includes('Espera') ? ' <span class="pill p-info nodot">espera</span>' : ''}</td><td class="num">${f1(s.km_tramo)}</td><td class="num">${s.duracion_min}′</td><td>${stpill(s.estado)}</td><td>${p && editable(r) ? `<select class="xs" data-mover="${p.id}" title="Solo a otro camión de la misma ruta y el mismo día"><option value="">${otras.length ? 'Cambiar…' : 'Diferir…'}</option>${otras.length ? `<optgroup label="Otro camión de ${esc(((zona(r.zona_codigo) || {}).nombre || 'esta ruta').split(' ·')[0])}">${otras.map(o => `<option value="${o.id}">${o.codigo} · ${(veh(o.vehiculo_id) || {}).placa || ''} · B/. ${fmt(monto(o))} de ${fmt(maximoDe(veh(o.vehiculo_id) || {}))}</option>`).join('')}</optgroup>` : ''}<option value="__diferir">Diferir a otra fecha…</option></select>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`; }).join('')).join('') : `<div class="empty">Genera la propuesta para ver la secuencia de paradas.</div>`;
   document.querySelectorAll('[data-resolver]').forEach(b => b.onclick = () => resolverExcepcion(b.dataset.resolver)); document.querySelectorAll('[data-dif]').forEach(b => b.onclick = () => diferir(b.dataset.dif)); document.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => promesaPago(b.dataset.pp));
   document.querySelectorAll('[data-ubic]').forEach(a => a.onclick = e => { e.preventDefault(); corregirUbicacion(a.dataset.ubic); });
-  document.querySelectorAll('[data-anexar]').forEach(x => x.onchange = () => x.value && moverPedido(x.dataset.anexar, x.value, 'anexo de pedido a ruta planificada'));
+  document.querySelectorAll('[data-anexar]').forEach(x => x.onchange = () => x.value && anexarConsentido(x.dataset.anexar, x.value, 'anexo de pedido a ruta planificada'));
   document.querySelectorAll('[data-mover]').forEach(x => x.onchange = () => { if (!x.value) return; if (x.value === '__diferir') diferir(x.dataset.mover); else moverPedido(x.dataset.mover, x.value, 'urgencia / reorganización'); });
   document.querySelectorAll('[data-anexr]').forEach(x => x.onchange = () => x.value && anexarRuta(x.dataset.anexr, x.value));
   document.querySelectorAll('[data-saleigual]').forEach(b => b.onclick = () => aceptarBajoMinimo([b.dataset.saleigual]));
