@@ -271,6 +271,21 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
   if (rr) { const [o, d] = rr.split('|'); const antes = sql(`select count(*) from pedidos where ruta_id='${o}'`);
     await admin.evaluate(async ([o, d]) => { await loadAll(); await anexarRuta(o, d); }, [o, d]);
     assert(sql(`select count(*) from pedidos where ruta_id='${o}'`) === antes, 'se anexó un viaje bajo el mínimo a un camión de otra ruta'); }
+  // Almuerzo entre 12:00 y «hasta» (13:30), sobre el horario final
+  assert(sql(`select count(*) from paradas where tipo='almuerzo' and (eta < '12:00' or eta > '13:30')`) === '0', 'almuerzo fuera de 12:00–13:30: ' + sql(`select string_agg(eta, ',') from paradas where tipo='almuerzo'`));
+  // Totales de la propuesta del día
+  await admin.click('.nav button[data-v=plan]'); await admin.waitForSelector('#plan-resumen .tile', { timeout: 15000 });
+  const nPlan = +sql(`select count(*) from pedidos p join rutas r on r.id=p.ruta_id where r.fecha='${fecha}'`);
+  assert(+(await admin.textContent('#plan-resumen .tile .v')) === nPlan, 'el total de planificados no cuadra con la base');
+  // Anexar a un camión lleno: pide consentimiento con motivo y queda auditado
+  const cand = await admin.evaluate(() => { const p = S.pedidos.find(p => !p.ruta_id && ['elegible', 'diferido'].includes(p.estado) && destinosDe(p).some(r => !cabe(r, veh(r.vehiculo_id) || {}, p).valor)); if (!p) return null; return [p.id, destinosDe(p).find(r => !cabe(r, veh(r.vehiculo_id) || {}, p).valor).id]; });
+  if (cand) { const [pid, dest] = cand;
+    await admin.evaluate(([pid, dest]) => anexarConsentido(pid, dest, 'prueba'), [pid, dest]);
+    await admin.waitForSelector('#cs-go'); await admin.fill('#cs-nota', 'carga liviana (prueba)'); await admin.click('#cs-go');
+    await admin.waitForFunction(() => /autorización/.test(document.getElementById('cs-err')?.textContent || ''));
+    await admin.check('#cs-ok'); await admin.click('#cs-go');
+    await hasta(() => sql(`select coalesce(ruta_id::text,'') from pedidos where id='${pid}'`) === dest, 20000, 'no se anexó con consentimiento');
+    assert(sql(`select count(*) from auditoria where accion='capacidad_consentida'`) !== '0', 'sin auditoría del consentimiento'); }
   // Resolver excepción: solo camiones y viajes nuevos de su ruta
   const ex = sql(`select id from pedidos where estado='en_excepcion' and zona_codigo is not null limit 1`);
   if (ex) { await admin.evaluate(async id => { await loadAll(); resolverExcepcion(id); }, ex);
