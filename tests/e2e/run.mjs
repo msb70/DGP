@@ -174,6 +174,18 @@ await prueba('Planificador valida, genera propuesta y publica rutas', async () =
   await plan.click('#b-plan'); await plan.waitForSelector('#pl-rehacer', { timeout: 10000 });
   assert(/vuelven a ser candidatos/.test(await plan.textContent('#modal-body')), 'el aviso no explica qué pasa al replanificar');
   await plan.evaluate(() => closeModal());
+  // 5-dic-2026: una propuesta de un día anterior que nunca se publicó retenía sus pedidos y se veía con la del día.
+  // Ahora «Planificar» la menciona en el aviso y la libera; sus pedidos vuelven a ser candidatos.
+  const rv = sql(`select id from rutas where estado='simulada' order by codigo limit 1`), pv = +sql(`select count(*) from pedidos where ruta_id='${rv}'`);
+  sql(`update rutas set fecha = fecha - 3 where id='${rv}'`); await plan.evaluate(async () => { await loadAll(); render(); });
+  assert(!(await plan.evaluate(id => rutasPlanDia().some(r => r.id === id), rv)), 'la propuesta de otro día aparece en la planificación del día');
+  await plan.click('#b-plan'); await plan.waitForSelector('#pl-rehacer', { timeout: 10000 });
+  assert(/propuesta sin publicar del/.test(await plan.textContent('#modal-body')), 'el aviso no menciona la propuesta anterior sin publicar');
+  await plan.evaluate(async () => { closeModal(); await planificar(true); });   // igual que «Planificar» del aviso, esperando a que termine
+  assert(sql(`select count(*) from rutas where id='${rv}'`) === '0', 'no liberó la propuesta anterior sin publicar');
+  assert(+sql(`select count(*) from rutas where estado = 'simulada'`) > 0, 'no regeneró la propuesta');
+  assert(pv > 0, 'la ruta de prueba no tenía pedidos');
+  await plan.waitForSelector('#b-aprobar:not([disabled])', { timeout: 60000 });
   // 3-dic-2026: viajes que no llegan al mínimo → advertencia al publicar; se eligen «que salgan igualmente» y queda quién lo aceptó
   const bajo = +sql(`select count(*) from rutas where estado = 'simulada' and valor < minimo`);
   await plan.click('#b-aprobar');

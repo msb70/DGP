@@ -276,25 +276,32 @@ function recogidasDe(z, F) {
 async function planificar(confirmado) {
   if (!exige('planificar')) return;
   const F = planFecha(); if (F < hoy()) { toast('No se planifica un día pasado: elige hoy o una fecha futura.'); return; }
-  // 4-dic-2026: si ya hay una propuesta de ese día, avisar qué se pierde antes de rehacerla
+  // 4-dic-2026: si ya hay una propuesta de ese día, avisar qué se pierde antes de rehacerla.
+  // 5-dic-2026: también una propuesta de un día ANTERIOR que nunca se publicó: retiene sus pedidos (no son candidatos) y
+  // se veía junto a la del día. Se avisa y, al planificar, se libera: sus pedidos vuelven a ser candidatos.
+  const vencida = r => r.estado === 'simulada' && r.fecha && r.fecha < hoy() && r.fecha !== F;
   if (confirmado !== true) {
     const sim = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F), ids = new Set(sim.map(r => r.id)), peds = S.pedidos.filter(p => ids.has(p.ruta_id));
+    const venc = S.rutas.filter(vencida), idsV = new Set(venc.map(r => r.id)), pedsV = S.pedidos.filter(p => idsV.has(p.ruta_id));
     const pub = S.rutas.filter(r => r.estado !== 'simulada' && r.fecha === F);
-    if (peds.length) {
+    if (peds.length || pedsV.length) {
       const manual = peds.filter(p => /Anexado|consentimiento|reorganización|urgencia/i.test(p.causa || ''));
       const sobre = sim.filter(r => cts(monto(r)) > cts(maximoDe(veh(r.vehiculo_id) || {})));
       const acept = sim.filter(r => r.minimo_aceptado_por);
-      modal(`<h2>Ya hay una propuesta del ${esc(fechaLarga(F))}</h2>
-        <p class="mini" style="margin-top:0">${sim.length} ${sim.length === 1 ? 'viaje' : 'viajes'} con ${peds.length} pedidos (B/. ${fmt(peds.reduce((s, p) => s + +p.valor, 0))}). Si vuelves a planificar:</p>
+      const diasV = [...new Set(venc.map(r => r.fecha))].sort().map(fechaLarga).join(', ');
+      const sumaB = L => fmt(L.reduce((s, p) => s + +p.valor, 0));
+      modal(`<h2>${peds.length ? `Ya hay una propuesta del ${esc(fechaLarga(F))}` : 'Hay una propuesta anterior sin publicar'}</h2>
+        ${peds.length ? `<p class="mini" style="margin-top:0">${sim.length} ${sim.length === 1 ? 'viaje' : 'viajes'} con ${peds.length} pedidos (B/. ${sumaB(peds)}). Si vuelves a planificar:</p>` : `<p class="mini" style="margin-top:0">Si planificas el ${esc(fechaLarga(F))}:</p>`}
         <ul class="mini" style="margin:6px 0 0 18px;line-height:1.6">
-          <li>Se borran esos ${sim.length} viajes y sus secuencias, y <b>todos sus pedidos vuelven a ser candidatos</b>: el motor los reparte otra vez desde cero (puede cambiar qué camión lleva cada factura).</li>
+          ${peds.length ? `<li>Se borran esos ${sim.length} viajes y sus secuencias, y <b>todos sus pedidos vuelven a ser candidatos</b>: el motor los reparte otra vez desde cero (puede cambiar qué camión lleva cada factura).</li>` : ''}
+          ${pedsV.length ? `<li><b>Se descarta la propuesta sin publicar del ${esc(diasV)}</b> (${venc.length} ${venc.length === 1 ? 'viaje' : 'viajes'}, ${pedsV.length} pedidos, B/. ${sumaB(pedsV)}). Nunca salió y retenía esos pedidos: vuelven a ser candidatos. Los de rutas que no salen el ${esc(fechaLarga(F))} quedan diferidos para su día.</li>` : ''}
           ${manual.length ? `<li><b>Se pierden ${manual.length} cambios hechos a mano</b> (camión cambiado o pedido anexado${manual.some(p => /consentimiento/i.test(p.causa || '')) ? ', incluidos los anexos con consentimiento' : ''}).</li>` : ''}
           ${sobre.length ? `<li>${sobre.length} ${sobre.length === 1 ? 'viaje cargado' : 'viajes cargados'} por encima del máximo con consentimiento vuelven a su máximo: lo que sobra queda fuera.</li>` : ''}
           ${acept.length ? `<li>Se pierden ${acept.length} «que salga igualmente» de viajes bajo el mínimo.</li>` : ''}
           <li>Las facturas diferidas con fecha posterior no entran; las diferidas sin fecha sí pueden volver a entrar.</li>
           ${pub.length ? `<li>Los ${pub.length} viajes ya publicados de ese día no se tocan.</li>` : ''}
         </ul>
-        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="pl-rehacer">Rehacer la propuesta</button></div>`);
+        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="pl-rehacer">${peds.length ? 'Rehacer la propuesta' : 'Planificar'}</button></div>`);
       $('pl-rehacer').onclick = () => { closeModal(); planificar(true); };
       return;
     }
@@ -303,7 +310,7 @@ async function planificar(confirmado) {
   if (!S.vehiculos.some(v => usarEnPlan(v) && !ocupPub.has(v.id))) { toast('No hay vehículos activos seleccionados y libres. Márcalos en «Flota para esta planificación».'); return; }
   // Rehacer la propuesta: primero se deshace la anterior (rutas simuladas) y TODOS sus pedidos vuelven a ser candidatos.
   // Antes, un pedido que seguía ligado a la propuesta vieja quedaba fuera de la nueva (p. ej. tras sincronizar con Zoho).
-  const viejas = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F); const idsViejas = new Set(viejas.map(r => r.id));
+  const viejas = S.rutas.filter(r => r.estado === 'simulada' && (r.fecha === F || vencida(r))); const idsViejas = new Set(viejas.map(r => r.id));
   for (const r of viejas) { await DB.update('pedidos', { ruta_id: r.id }, { ruta_id: null, estado: 'elegible' }); await DB.remove('paradas', { ruta_id: r.id }); await DB.remove('rutas', { id: r.id }); }
   S.pedidos.forEach(p => { if (p.ruta_id && idsViejas.has(p.ruta_id)) { p.ruta_id = null; if (['planificado', 'pendiente_autorizacion'].includes(p.estado)) p.estado = 'elegible'; } });
   S.rutas = S.rutas.filter(r => !idsViejas.has(r.id)); S.paradas = S.paradas.filter(x => !idsViejas.has(x.ruta_id));
