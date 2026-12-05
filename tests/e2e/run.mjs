@@ -275,8 +275,9 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
     const rutasOp = [...document.querySelectorAll('[data-pfr]')].map(x => x.dataset.pfr).filter(k => k !== '__sin');
     const noSale = rutasOp.filter(k => { const z = zona(k) || {}; return z.tipo !== 'retiro' && z.dias && z.dias.length && !z.dias.includes(diaIso(f)) && !S.pedidos.some(p => pedRutaDe(p) === k && pedDelDia(p, f)); });
     const del = S.pedidos.filter(p => pedDelDia(p, f)); const sel = pedRutaSel(del);
-    return { v, n: sel.length, el: sel.filter(p => ['elegible', 'planificado'].includes(p.estado)).length, ex: sel.filter(p => p.estado === 'en_excepcion').length, di: sel.filter(p => p.estado === 'diferido').length, noSale }; });
-  assert(tot.v.length === 5 && tot.v[0] === tot.n && tot.v[1] === tot.el && tot.v[2] === tot.ex && tot.v[4] === tot.di, 'totales de Pedidos no cuadran con el filtro: ' + JSON.stringify(tot));
+    const m = [...document.querySelectorAll('#ped-kpis .tile .s b')].map(x => x.textContent); const B = L => 'B/. ' + fmt(L.reduce((s, p) => s + +p.valor, 0));
+    return { v, m, mOk: m[1] === B(sel.filter(p => p.estado === 'planificado')) && m[2] === B(sel.filter(p => p.estado === 'elegible')), n: sel.length, pl: sel.filter(p => p.estado === 'planificado').length, el: sel.filter(p => p.estado === 'elegible').length, ex: sel.filter(p => p.estado === 'en_excepcion').length, di: sel.filter(p => p.estado === 'diferido').length, noSale }; });
+  assert(tot.v.length === 6 && tot.v[0] === tot.n && tot.v[1] === tot.pl && tot.v[2] === tot.el && tot.v[3] === tot.ex && tot.v[4] === tot.di && tot.mOk, 'totales de Pedidos no cuadran con el filtro: ' + JSON.stringify(tot));
   assert(!tot.noSale.length, 'el filtro de rutas ofrece rutas que no salen ese día: ' + tot.noSale.join(', '));
   await admin.check('#ped-todos'); await admin.waitForSelector('#ped-fecha:disabled'); await admin.uncheck('#ped-todos');
   // moverPedido rechaza anexar un pedido sin camión a un camión de otra ruta
