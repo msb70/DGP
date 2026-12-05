@@ -105,14 +105,19 @@ if ($('b-servicio')) $('b-servicio').onclick = () => agregarServicio();
    primer viaje. Aquí se ven las pendientes y las ya planificadas, y se fija la ubicación del proveedor si Zoho no la tiene. */
 function renderComprasPlan() {
   const box = $('plan-compras'); if (!box) return;
-  const C = (S.compras || []).filter(c => ['pendiente', 'planificada'].includes(c.estado)).sort((a, b) => (a.fecha_entrega || '').localeCompare(b.fecha_entrega || '') || a.numero.localeCompare(b.numero));
+  // 5-dic-2026: solo las órdenes de las rutas que salen el día elegido (y las que ya van en un viaje de ese día)
+  const F = typeof planFecha === 'function' ? planFecha() : hoy(), dia = diaIso(F), porDia = R('rutas_por_dia').activo !== false;
+  const ruta = id => S.rutas.find(r => r.id === id) || {};
+  const saleF = zc => { const z = zona(zc) || {}; return !!zc && z.tipo !== 'retiro' && (!porDia || !z.dias || !z.dias.length || z.dias.includes(dia)); };
+  const delDia = c => c.estado === 'planificada' ? ruta(c.ruta_id).fecha === F : saleF(c.zona_codigo);
+  const todas = (S.compras || []).filter(c => ['pendiente', 'planificada'].includes(c.estado));
+  const C = todas.filter(delDia).sort((a, b) => (a.fecha_entrega || '').localeCompare(b.fecha_entrega || '') || a.numero.localeCompare(b.numero));
+  const otras = todas.filter(c => !delDia(c)); const rutasOtras = [...new Set(otras.map(c => ((zona(c.zona_codigo) || {}).nombre || c.zona_codigo || 'sin ruta').split(' ·')[0]))].join(', ');
   if (!C.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
   box.style.display = '';
   const pv = id => (S.proveedores || []).find(x => x.id === id) || {};
-  const ruta = id => S.rutas.find(r => r.id === id) || {};
-  const F = typeof planFecha === 'function' ? planFecha() : hoy();
   const edita = puede('planificar');
-  box.innerHTML = `<div class="hd"><div><h2>Órdenes de compra por recoger</h2><div class="sub">Vienen de Zoho: proveedores con ruta en el campo «Rutas». Al generar la propuesta del día de su ruta entran solas como parada de recogida (desde su fecha de entrega). Sin ruta en el proveedor no entran.</div></div><span class="pill p-info nodot">${C.filter(c => c.estado === 'pendiente').length} pendientes · ${C.filter(c => c.estado === 'planificada').length} en viaje</span></div>
+  box.innerHTML = `<div class="hd"><div><h2>Órdenes de compra por recoger · ${esc(fechaLarga(F))}</h2><div class="sub">Solo las de las rutas que salen este día. Vienen de Zoho: proveedores con ruta en el campo «Rutas». Al generar la propuesta del día de su ruta entran solas como parada de recogida (desde su fecha de entrega). Sin ruta en el proveedor no entran.${otras.length ? ` <b>${otras.length} ${otras.length === 1 ? 'orden' : 'órdenes'} de otras rutas (${esc(rutasOtras)})</b> esperan el día de su ruta.` : ''}</div></div><span class="pill p-info nodot">${C.filter(c => c.estado === 'pendiente').length} pendientes · ${C.filter(c => c.estado === 'planificada').length} en viaje</span></div>
     <div class="tw"><table><thead><tr><th>Orden</th><th>Proveedor</th><th>Ruta</th><th>Entrega</th><th>Qué se recoge</th><th>Estado</th><th></th></tr></thead><tbody>${C.map(c => { const p = pv(c.proveedor_id); const r = ruta(c.ruta_id); const sinUb = p.lat == null;
       const est = c.estado === 'planificada' ? `<span class="pill p-ok nodot">En ${esc(r.codigo || 'viaje')}</span>` : c.fecha_entrega && c.fecha_entrega > F ? `<span class="pill p-mut nodot">Desde el ${esc(c.fecha_entrega)}</span>` : `<span class="pill p-warn nodot">Pendiente</span>`;
       return `<tr><td class="code"><b>${esc(c.numero)}</b></td><td>${esc(c.proveedor || p.nombre || '')}${sinUb ? '<br><span class="pill p-crit nodot">sin ubicación</span>' : `<br><span class="mini">${esc(String(p.direccion || '').slice(0, 60))}</span>`}</td><td>${esc((zona(c.zona_codigo).nombre || c.zona_codigo || '').split(' ·')[0])}</td><td>${esc(c.fecha_entrega || '—')}</td><td class="mini">${(c.lineas || []).slice(0, 3).map(l => `${esc(String(l.cantidad))} ${esc(l.articulo || l.sku)}`).join('<br>')}${(c.lineas || []).length > 3 ? `<br>+${c.lineas.length - 3} más` : ''}</td><td>${est}</td><td>${edita && c.proveedor_id ? `<button class="btn xs sec" data-provubic="${c.proveedor_id}">${sinUb ? 'Fijar ubicación' : 'Ubicación'}</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;

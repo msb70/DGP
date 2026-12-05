@@ -367,6 +367,13 @@ await prueba('Zoho: órdenes de compra por ruta del proveedor, coordenadas a Zoh
   const lin = JSON.parse(sql(`select lineas::text from compras where numero='OC-QA-1'`)); assert(lin.length === 1 && lin[0].sku === 'FIA-32' && lin[0].cantidad === 20, 'líneas pendientes: ' + JSON.stringify(lin));
   assert(sql(`select (lat is not null)::text||'|'||coalesce(direccion,'') from proveedores where zoho_contact_id='V1'`) === 'true|Calle 12, Río Abajo, Panamá', 'ubicación del proveedor desde su ficha de Zoho');
   const r1b = await fn('zoho', tok, { accion: 'sync_compras' }); assert(r1b.ok, 'segunda sincronización'); assert(sql(`select count(*) from compras`) === '1', 'la segunda sincronización duplicó la orden');
+  // 5-dic-2026: en Planificación solo se listan las órdenes de las rutas que salen el día elegido
+  const vis = await admin.evaluate(async () => { await loadAll(); const z = zona('R1') || {}; const ant = S.planFecha; const out = {};
+    for (let i = 0; i < 7; i++) { const f = sumarDias(hoy(), i); const sale = !z.dias || !z.dias.length || R('rutas_por_dia').activo === false || z.dias.includes(diaIso(f));
+      S.planFecha = f; renderComprasPlan(); const ve = ($('plan-compras').textContent || '').includes('OC-QA-1'); out[sale ? 'sale' : 'nosale'] = out[sale ? 'sale' : 'nosale'] || []; out[sale ? 'sale' : 'nosale'].push(ve); }
+    S.planFecha = ant; render(); return out; });
+  assert((vis.sale || []).every(Boolean), 'la orden de R1 no aparece el día que sale R1');
+  assert((vis.nosale || []).every(x => !x), 'la orden de R1 aparece en Planificación un día que R1 no sale');
   // La parada manda: crearla en un viaje → planificada; el conductor la cierra → recogida
   const rid = sql(`select id from rutas where estado <> 'simulada' and conductor <> '${conductorNombre}' order by codigo limit 1`); assert(rid, 'sin ruta para la recogida');
   const sp = sql(`insert into paradas (ruta_id, secuencia, tipo, subtipo, compra_id, referencia, lugar, lat, lng, estado) select '${rid}', 99, 'servicio', 'recogida', id, numero, proveedor, 9.02, -79.49, 'pendiente' from compras where numero='OC-QA-1' returning id`);
