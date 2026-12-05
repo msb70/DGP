@@ -50,7 +50,7 @@ function renderFlotaPlan() {
   $('fl-todos').onclick = () => { act.forEach(v => FLOTA.excl.delete(v.id)); guardarExcl(); renderFlotaPlan(); notaFlota(); };
   $('fl-ninguno').onclick = () => { act.forEach(v => FLOTA.excl.add(v.id)); guardarExcl(); renderFlotaPlan(); notaFlota(); };
   notaFlota();
-  const bs = $('b-sim'); if (bs) bs.disabled = !S.rutas.some(r => rutaViva(r) && S.pedidos.some(p => p.ruta_id === r.id));
+  const bs = $('b-sim'); if (bs) bs.disabled = !S.rutas.some(r => rutaViva(r) && rutaDelPlan(r) && S.pedidos.some(p => p.ruta_id === r.id));
   renderFueraPlan(); renderResumenPlan(); if (typeof renderComprasPlan === 'function') renderComprasPlan();
   if (FLOTA.sim.abierta && FLOTA.sim.fase !== 'corriendo') simPintar(false);
 }
@@ -133,7 +133,8 @@ function renderResumenPlan() {
 function renderFueraPlan() {
   const box = $('plan-fuera'); if (!box) return;
   const hayProp = S.rutas.some(r => r.estado === 'simulada' && rutaDelPlan(r));
-  const fuera = S.pedidos.filter(p => !p.ruta_id && ['diferido', 'en_excepcion', 'elegible'].includes(p.estado)).map(p => ({ p, k: motivoFuera(p) })).filter(x => x.k);
+  // 5-dic-2026: solo pedidos del día elegido (rutas que salen ese día); antes salían todas las rutas
+  const F = planFecha(); const fuera = S.pedidos.filter(p => !p.ruta_id && ['diferido', 'en_excepcion', 'elegible'].includes(p.estado) && pedDelDia(p, F)).map(p => ({ p, k: motivoFuera(p) })).filter(x => x.k);
   if (!hayProp && !fuera.some(x => ['no_cabe', 'sin_vehiculo'].includes(x.k))) { box.style.display = 'none'; box.innerHTML = ''; return; }
   box.style.display = '';
   const grupos = Object.keys(FUERA).map(k => ({ k, items: fuera.filter(x => x.k === k).map(x => x.p) })).filter(g => g.items.length);
@@ -144,7 +145,7 @@ function renderFueraPlan() {
     const accion = !['no_cabe', 'sin_vehiculo', 'otro', 'sin_plan'].includes(k) || !puede('planificar') ? '' : dz.length ? `<select class="xs" data-fanexar="${p.id}"><option value="">Anexar a un camión de su ruta…</option>${dz.map(r => { const v = veh(r.vehiculo_id) || {}; const lleno = !cabe(r, v, p).valor; return `<option value="${r.id}">${esc(r.codigo)} · ${esc(v.placa || '')} · ${lleno ? 'sin espacio · con consentimiento' : `libre B/. ${fmt(maximoDe(v) - monto(r))}`}</option>`; }).join('')}</select>` : `<button class="btn xs sec" data-fviaje="${p.id}" title="Su ruta no tiene camión este día: crear un viaje (con consentimiento si supera el máximo)">Asignar camión…</button>`;
     return `<tr><td class="code"><b>${esc(p.numero_factura || p.numero_so)}</b><br><span class="mini">${esc(p.numero_so)}</span></td><td>${esc(c.nombre || '')}</td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}">${esc((z.nombre || '').split(' ·')[0])}</span></td><td class="num">${n0(p.cajas)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${fmt(monto(p))}</td><td class="note">${esc(p.causa || FUERA[k][2])}</td><td>${accion}</td></tr>`; };
   const tabla = g => `<div class="tw"><table><thead><tr><th>Factura</th><th>Cliente</th><th>Ruta</th><th class="num">Cajas</th><th class="num">Kg</th><th class="num">B/.</th><th>Por qué</th><th></th></tr></thead><tbody>${g.items.sort((a, b) => +b.valor - +a.valor).map(p => fila(p, g.k)).join('')}</tbody></table></div>`;
-  box.innerHTML = `<div class="hd"><div><h2>Lo que no entra en la propuesta de hoy</h2><div class="sub">Cada pedido que se queda en bodega, con el motivo concreto. Los de capacidad se resuelven activando o marcando más vehículos (arriba), anexándolos a una ruta con espacio o corrigiendo el pedido en Zoho.</div></div>
+  box.innerHTML = `<div class="hd"><div><h2>Lo que no entra en la propuesta del ${esc(fechaLarga(F))}</h2><div class="sub">Cada pedido que se queda en bodega, con el motivo concreto. Los de capacidad se resuelven activando o marcando más vehículos (arriba), anexándolos a una ruta con espacio o corrigiendo el pedido en Zoho.</div></div>
     ${cap.length ? `<span class="pill p-crit nodot">${(n => n === 1 ? '1 pedido no cabe' : n + ' pedidos no caben')(cap.reduce((s, g) => s + g.items.length, 0))} · ${n0(tc.cajas)} cajas · ${n0(tc.peso_kg)} kg · B/. ${fmt(tc.valor)}</span>` : '<span class="pill p-ok nodot">Todo lo que sale hoy cabe en los camiones</span>'}</div>
     ${grupos.map(g => { const t = totalesDe(g.items); const abierto = ['no_cabe', 'sin_vehiculo'].includes(g.k); return `<details class="fuera" ${abierto ? 'open' : ''}><summary><span class="pill ${FUERA[g.k][1]} nodot">${FUERA[g.k][0]}</span> <b>${g.items.length}</b> ${g.items.length === 1 ? 'pedido' : 'pedidos'} · ${n0(t.cajas)} cajas · ${n0(t.peso_kg)} kg · B/. ${fmt(t.valor)} <span class="mini">— ${FUERA[g.k][2]}</span></summary>${tabla(g)}</details>`; }).join('') || '<div class="empty">Todos los pedidos elegibles están en la propuesta.</div>'}`;
   box.querySelectorAll('[data-fanexar]').forEach(x => x.onchange = () => x.value && anexarConsentido(x.dataset.fanexar, x.value, 'anexo de pedido que no entraba en la propuesta'));
@@ -170,7 +171,7 @@ function viajeSim(r) {
   return { r, v, cap, pasos, final: prev, lim, entrega };
 }
 function gruposSim() {
-  const rs = S.rutas.filter(r => rutaViva(r) && S.pedidos.some(p => p.ruta_id === r.id));
+  const rs = S.rutas.filter(r => rutaViva(r) && rutaDelPlan(r) && S.pedidos.some(p => p.ruta_id === r.id));   // 5-dic-2026: solo el día elegido
   return gruposRuta(rs);
 }
 
