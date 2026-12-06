@@ -134,9 +134,9 @@ async function aplicarResolucion(pedId, cliCoord) {
 
 /* Viaje nuevo de un solo pedido: misma forma que las rutas del motor. Si ya hay rutas publicadas hoy, nace publicado (con manifiesto y paquete). */
 async function crearViajeManual(p, v, z, motivo) {
-  const F = planFecha(); const hoyR = S.rutas.filter(r => r.fecha === F); const n = hoyR.reduce((m, r) => Math.max(m, +(String(r.codigo).match(/(\d+)$/) || [0, 0])[1]), 0) + 1;
+  const F = planFecha(); const hoyR = S.rutas.filter(r => r.fecha === F);
   const publicar = hoyR.some(r => r.estado !== 'simulada'); const zz = zona(z); const preest = /^R\d+$/.test(z);
-  const r = { id: DB.uuid(), codigo: `R-${String(n).padStart(2, '0')}`, fecha: F, vehiculo_id: v.id, conductor: v.conductor, ayudante: v.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: publicar ? 'publicada' : 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zz.color ? zz.color : v.color, color_nombre: preest ? (zz.nombre || '').split(' ·')[0] + ' · viaje adicional' : (v.color_nombre || ''), minimo: minimoDe(v) };
+  const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas), fecha: F, vehiculo_id: v.id, conductor: v.conductor, ayudante: v.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: publicar ? 'publicada' : 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zz.color ? zz.color : v.color, color_nombre: preest ? (zz.nombre || '').split(' ·')[0] + ' · viaje adicional' : (v.color_nombre || ''), minimo: minimoDe(v) };
   Object.assign(r, totalesDe([p])); r._ped = [p]; r.bajo_minimo = cts(r.valor) < cts(r.minimo);
   const ok = cabe({ valor: 0 }, v, p); const f = Object.keys(ok).filter(k => !ok[k]).map(k => QN[k]); if (f.length) r.limite = `excede ${f.join(', ')}`;
   await secuenciar(r); const paradas = r._stops; const { _ped, _stops, ...row } = r;
