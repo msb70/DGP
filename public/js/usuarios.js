@@ -47,7 +47,11 @@ window.USR = (function () {
     }
   }
   const opcionesRol = sel => U.roles.filter(r => r.codigo !== 'sin_rol' && (r.codigo !== 'admin' || puede('roles.gestionar') || sel === 'admin')).map(r => `<option value="${r.codigo}" ${r.codigo === sel ? 'selected' : ''}>${esc(r.nombre)}</option>`).join('');
-  const opcionesPersona = (sel, propio) => { const usadas = new Set(U.perfiles.filter(p => p.persona_id && p.id !== propio).map(p => p.persona_id)); return `<option value="">— Ninguna —</option>` + S.personas.filter(p => !usadas.has(p.id) || p.id === sel).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.nombre)} · ${esc(ROL_N[p.rol] || p.rol)}</option>`).join(''); };
+  // 6-dic-2026: las personas ya vinculadas a otro usuario se ven deshabilitadas con su correo (antes se ocultaban y parecía
+  // que faltaban, p. ej. Jhonny al editar otro usuario); las inactivas (pruebas) no salen salvo la que ya está elegida.
+  const opcionesPersona = (sel, propio) => { const de = new Map(U.perfiles.filter(p => p.persona_id && p.id !== propio).map(p => [p.persona_id, p.email]));
+    const lista = S.personas.filter(p => p.activo !== false || p.id === sel).sort((a, b) => (de.has(a.id) - de.has(b.id)) || String(a.nombre).localeCompare(String(b.nombre)));
+    return `<option value="">— Ninguna —</option>` + lista.map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''} ${de.has(p.id) && p.id !== sel ? 'disabled' : ''}>${esc(p.nombre)} · ${esc(ROL_N[p.rol] || p.rol)}${de.has(p.id) && p.id !== sel ? ` · ya vinculada a ${esc(de.get(p.id))}` : ''}</option>`).join(''); };
   const opcionesBodega = sel => `<option value="">Todas</option>` + (S.bodegas || []).map(b => `<option value="${b.codigo}" ${b.codigo === sel ? 'selected' : ''}>${esc(b.nombre)}</option>`).join('');
 
   function modalUsuario(p) {
