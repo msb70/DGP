@@ -516,6 +516,18 @@ await prueba('Salida de ruta: avisos de WhatsApp a clientes con plantilla y env�
   // El despachador procesa por tandas: se espera a que no quede ninguno pendiente (antes se comprobaba al primer envío)
   await hasta(() => sql(`select count(*) from notificaciones where canal='whatsapp_cliente' and estado='pendiente'`) === '0', 30000, 'quedaron avisos pendientes');
 }, cond);
+await prueba('«Va en camino» al primer cliente al salir de bodega (aviso de salida apagado) y teléfonos con prefijo repetido', async () => {
+  // 6-dic-2026: con «salida» apagado (como lo pidió DGP), al registrar la salida se avisa al PRIMER cliente con la hora estimada
+  const antes = +sql(`select count(*) from notificaciones where motivo like 'en camino%'`);
+  await cond.evaluate(async () => { S.reglas.avisos_cliente = { salida: false, en_camino: true, demora: true }; localStorage.removeItem('dgp_avisados'); await avisarSiguiente({ secuencia: -Infinity, cliente_id: null }); });
+  await hasta(() => +sql(`select count(*) from notificaciones where motivo like 'en camino%'`) > antes, 20000, 'no se creó el aviso «va en camino» del primer cliente');
+  assert(sql(`select plantilla from notificaciones where motivo like 'en camino%' order by created_at desc limit 1`) === 'en_camino', 'el aviso no usa la plantilla en_camino');
+  const primera = await cond.evaluate(() => { const e = S.paradas.filter(x => x.tipo === 'entrega' && x.estado === 'pendiente').sort((a, b) => a.secuencia - b.secuencia)[0]; return e && e.cliente_id; });
+  assert(sql(`select cliente_id from notificaciones where motivo like 'en camino%' order by created_at desc limit 1`) === primera, 'el aviso no fue al cliente de la primera entrega');
+  // Normalización de teléfonos que trae Zoho
+  for (const [t, e] of [['+507-+50764701214', '50764701214'], ['+507-50767845323', '50767845323'], ['+507-2259840', '5072259840'], ['6123-4567', '50761234567'], ['322-2022 ext 26906', '5073222022'], ['+507689461211', ''], ['0', ''], ['', '']])
+    assert(sql(`select coalesce(dgp_private.tel_e164('${t}', '507'), '')`) === e, `tel_e164('${t}') ≠ ${e}`);
+}, cond);
 await prueba('Webhook de Meta: firma obligatoria y estados entregado/leído', async () => {
   const wamid = sql(`select wa_message_id from notificaciones where wa_message_id is not null limit 1`);
   const body = JSON.stringify({ entry: [{ changes: [{ value: { statuses: [{ id: wamid, status: 'read', timestamp: String(Math.floor(Date.now() / 1000)) }], messages: [{ id: 'wamid.in1', from: '50766112233', type: 'text', text: { body: 'Gracias, aquí estamos' } }], contacts: [{ wa_id: '50766112233', profile: { name: 'Cliente' } }] } }] }] });
