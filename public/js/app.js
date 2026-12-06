@@ -47,6 +47,14 @@ function codigoViaje(z, F, base = [], extra = []) {
   const p = prefijoViaje(z) + '-', usados = [...base, ...extra].filter(r => r.fecha === F && String(r.codigo || '').startsWith(p)).map(r => +String(r.codigo).slice(p.length) || 0);
   return p + String(Math.max(0, ...usados) + 1).padStart(2, '0');
 }
+// 6-dic-2026: muchas filas en pocas llamadas: agrupa las que reciben el mismo cambio y manda lotes de ids
+// (antes una llamada por pedido: 900+ al planificar, ~1 minuto).
+async function actualizarEnLote(tabla, filas) {
+  const grupos = new Map(), ahora = new Date().toISOString();
+  for (const { id, ...patch } of filas) { if ('updated_at' in patch) patch.updated_at = ahora; const k = JSON.stringify(patch); if (!grupos.has(k)) grupos.set(k, { patch, ids: [] }); grupos.get(k).ids.push(id); }
+  const tareas = []; for (const { patch, ids } of grupos.values()) for (let i = 0; i < ids.length; i += 150) tareas.push([patch, ids.slice(i, i + 150)]);
+  for (let i = 0; i < tareas.length; i += 6) await Promise.all(tareas.slice(i, i + 6).map(([patch, ids]) => DB.update(tabla, { id: ids }, patch)));
+}
 const claroHex = c => { const n = parseInt(String(c || '#64748B').replace('#', ''), 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 150; };
 const DIAS = ['', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
 const diasTxt = d => !d || !d.length ? 'cualquier día' : d.length === 7 ? 'todos los días' : d.map(x => DIAS[x]).join(', ');
@@ -109,7 +117,7 @@ const toast = t => { const e = $('toast'); e.textContent = t; e.classList.add('o
 const diasAtras = n => fechaPA(new Date(Date.now() - n * 864e5));
 async function porIds(table, col, ids, order) { if (!ids.length) return []; const out = []; for (let i = 0; i < ids.length; i += 120) out.push(...await DB.all(table, { [col]: ids.slice(i, i + 120) }, order)); if (order) out.sort((a, b) => (a[order] > b[order] ? 1 : a[order] < b[order] ? -1 : 0)); return out; }
 const ABIERTOS = '(pendiente_validar,elegible,en_excepcion,planificado,pendiente_autorizacion,diferido)';
-async function cargarOperacion() {
+async function cargarOperacion(sinLineas) {   // sinLineas: el sondeo en vivo no las usa (5.000+ filas cada 10 s)
   if (!PROD || DB.getMode() !== 'supabase') {
     const [pedidos, lineas, rutas, paradas, manifiestos, mlineas, costos, peajes, paquetes, abast] = await Promise.all([DB.all('pedidos', null, 'numero_so'), DB.all('pedido_lineas'), DB.all('rutas', null, 'codigo'), DB.all('paradas', null, 'secuencia'), DB.all('manifiestos'), DB.all('manifiesto_lineas'), DB.all('costos_ruta'), DB.all('peajes'), DB.all('paquetes', null, 'numero'), DB.all('abastecimientos')]);
     return { pedidos, lineas, rutas, paradas, manifiestos, mlineas, costos, peajes, paquetes, abast };
@@ -117,7 +125,7 @@ async function cargarOperacion() {
   const d = diasAtras(+(R('ventana_operacion').dias || 3));
   const [rutas, pedidos] = await Promise.all([DB.all('rutas', null, 'codigo', { or: `fecha.gte.${d},estado.not.in.(cerrada,conciliada)` }), DB.all('pedidos', null, 'numero_so', { or: `fecha.gte.${d},estado.in.${ABIERTOS}` })]);
   const rid = rutas.map(r => r.id), pid = pedidos.map(p => p.id);
-  const [paradas, manifiestos, costos, peajes, paquetes, abast, lineas] = await Promise.all([porIds('paradas', 'ruta_id', rid, 'secuencia'), porIds('manifiestos', 'ruta_id', rid), porIds('costos_ruta', 'ruta_id', rid), porIds('peajes', 'ruta_id', rid), porIds('paquetes', 'ruta_id', rid, 'numero'), porIds('abastecimientos', 'ruta_id', rid), porIds('pedido_lineas', 'pedido_id', pid)]);
+  const [paradas, manifiestos, costos, peajes, paquetes, abast, lineas] = await Promise.all([porIds('paradas', 'ruta_id', rid, 'secuencia'), porIds('manifiestos', 'ruta_id', rid), porIds('costos_ruta', 'ruta_id', rid), porIds('peajes', 'ruta_id', rid), porIds('paquetes', 'ruta_id', rid, 'numero'), porIds('abastecimientos', 'ruta_id', rid), sinLineas ? Promise.resolve([]) : porIds('pedido_lineas', 'pedido_id', pid)]);
   const mlineas = await porIds('manifiesto_lineas', 'manifiesto_id', manifiestos.map(m => m.id));
   return { pedidos, lineas, rutas, paradas, manifiestos, mlineas, costos, peajes, paquetes, abast };
 }
@@ -134,8 +142,14 @@ async function loadAll() {
   S.bodegas = bod; S.bodega = bod.find(b => b.codigo === 'VA') || bod[0]; S.paquetes = paquetes; S.actas = actas.reverse(); S.incentivos = incentivos; S.notificaciones = notificaciones.reverse(); S.abast = abast; S.zonas = zonas; S.clientes = clientes; S.articulos = articulos; S.vehiculos = vehiculos; S.personas = personas;
   S.pedidos = pedidos; S.lineas = lineas; S.rutas = rutas; S.paradas = paradas; S.manifiestos = manifiestos; S.mlineas = mlineas; S.eventos = eventos.reverse(); S.alertas = alertas.reverse(); S.auditoria = auditoria.reverse(); S.incidencias = await (PROD && DB.getMode() === 'supabase' ? porIds('incidencias', 'ruta_id', rutas.map(r => r.id)) : DB.all('incidencias')); S.costos = costos; S.peajes = peajes; S.posiciones = posiciones;
 }
+// 6-dic-2026: el sondeo no se encima consigo mismo ni corre con una ventana abierta (p. ej. registrando envíos en Zoho)
+let vivoEnCurso = false;
 async function refreshLive() { // sondeo ligero para seguimiento
-  const [op, eventos, alertas, posiciones, notificaciones] = await Promise.all([cargarOperacion(), hist('eventos', 'created_at', 1500, { created_at: diasAtras(3) }), hist('alertas', 'created_at', 400), hist('posiciones', 'ts', 4000, { ts: diasAtras(1) }), hist('notificaciones', 'created_at', 600)]);
+  if (vivoEnCurso || $('modal').classList.contains('on')) return; vivoEnCurso = true;
+  try { await refreshLiveYa(); } finally { vivoEnCurso = false; }
+}
+async function refreshLiveYa() {
+  const [op, eventos, alertas, posiciones, notificaciones] = await Promise.all([cargarOperacion(true), hist('eventos', 'created_at', 1500, { created_at: diasAtras(3) }), hist('alertas', 'created_at', 400), hist('posiciones', 'ts', 4000, { ts: diasAtras(1) }), hist('notificaciones', 'created_at', 600)]);
   const incidencias = await (PROD && DB.getMode() === 'supabase' ? porIds('incidencias', 'ruta_id', op.rutas.map(r => r.id)) : DB.all('incidencias'));
   S.paquetes = op.paquetes; S.notificaciones = notificaciones.reverse(); S.paradas = op.paradas; S.rutas = op.rutas; S.eventos = eventos.reverse(); S.alertas = alertas.reverse(); S.posiciones = posiciones; S.pedidos = op.pedidos; S.incidencias = incidencias;
   $('ctx-sync').textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -149,7 +163,7 @@ async function validar() {
   S.pedidos.forEach(p => { if (['planificado', 'entregado', 'parcial', 'no_entregado', 'cancelado'].includes(p.estado)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
   const nuevasAlertas = [];
   Object.values(byCli).forEach(ps => { const r = evaluarCliente(cli(ps[0].cliente_id), ps, min); upd.push(...r.upd); nuevasAlertas.push(...r.alertas); });
-  await Promise.all(upd.map(u => DB.update('pedidos', { id: u.id }, u)));
+  await actualizarEnLote('pedidos', upd);
   await DB.remove('alertas', { tipo: ['credito', 'direccion', 'minimo'] });
   for (const a of nuevasAlertas) await DB.alerta(a[0], a[1], a[2], a[3], 'pedido', a[4]);
   const ex = S.pedidos.filter(p => p.estado === 'en_excepcion').length;
@@ -330,10 +344,10 @@ async function planificar(confirmado) {
     if (fe && fe > F) { const c = `Entrega programada para el ${fechaLarga(fe)}: se planifica ese día`; if (p.estado !== 'diferido' || p.causa !== c) { p.estado = 'diferido'; p.causa = c; fueraDia.push(p); } return false; }
     const z = zona(zonaPed(p));
     if (z.tipo === 'retiro') { if (p.causa !== 'Retiro en bodega: no se planifica en camión') { p.causa = 'Retiro en bodega: no se planifica en camión'; fueraDia.push(p); } return false; }
-    if (porDia && z.dias && z.dias.length && !z.dias.includes(dia)) { p.estado = 'diferido'; p.causa = `${z.nombre.split(' ·')[0]} sale ${diasTxt(z.dias)}: se planifica ese día`; fueraDia.push(p); return false; }
+    if (porDia && z.dias && z.dias.length && !z.dias.includes(dia)) { const c = `${z.nombre.split(' ·')[0]} sale ${diasTxt(z.dias)}: se planifica ese día`; if (p.estado !== 'diferido' || p.causa !== c) { p.estado = 'diferido'; p.causa = c; fueraDia.push(p); } return false; }
     return true;
   });
-  if (fueraDia.length) await Promise.all(fueraDia.map(p => DB.update('pedidos', { id: p.id }, { estado: p.estado, causa: p.causa })));
+  if (fueraDia.length) await actualizarEnLote('pedidos', fueraDia.map(p => ({ id: p.id, estado: p.estado, causa: p.causa })));   // solo los que cambian, en lotes
   if (!elegibles.length) { toast(`Ninguna ruta preestablecida sale el ${fechaLarga(F)} con pedidos elegibles (${fueraDia.length} pedidos esperan su día o son retiro en bodega).`); await loadAll(); render(); return; }
 
   $('plan-msg').innerHTML = '<div class="note">Calculando rutas y trazando calles con OSRM…</div>';
@@ -409,7 +423,7 @@ async function planificar(confirmado) {
     if (sinViaje.length) await DB.alerta('compras', 'media', `${sinViaje.length} orden(es) de compra sin viaje el ${fechaLarga(F)}`, `Su ruta sale hoy pero no tiene viaje (sin pedidos de clientes o sin vehículo libre): ${sinViaje.map(c => `${c.numero} ${c.proveedor || ''} (${(zona(c.zona_codigo).nombre || c.zona_codigo).split(' ·')[0]})`).join('; ')}. Quedan pendientes para el siguiente viaje de su ruta, o agrégalas a mano como recogida.`, 'ruta', ACTOR); }
   for (const r of nuevas) await secuenciar(r);
   for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, _serv, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
-  await Promise.all(pedUpd.map(p => DB.update('pedidos', { id: p.id }, { estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null })));
+  await actualizarEnLote('pedidos', pedUpd.map(p => ({ id: p.id, estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null })));
   for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor)} bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor)} y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o márcalo para que salga igualmente. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
   await DB.audit('rutas', 'propuesta', `Propuesta del motor: ${nuevas.length} rutas con ${S.vehiculos.filter(usarEnPlan).length} vehículos seleccionados, ${nuevas.reduce((s, r) => s + r._ped.length, 0)} entregas · límite por monto máximo de cada vehículo · ${nuevas.filter(r => r.bajo_minimo).length} bajo el mínimo de venta`, 'motor de rutas', true);
   $('plan-msg').innerHTML = ''; toast(`Propuesta: ${nuevas.length} rutas`); await loadAll(); render();
