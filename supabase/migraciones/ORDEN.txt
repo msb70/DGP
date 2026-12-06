@@ -27,3 +27,4 @@
 2026-12-03d_firma_obligatoria.sql
 2026-12-03e_manifiesto_adicional.sql
 2026-12-03f_compras_coordenadas.sql
+2026-12-06a_tel_e164_prefijo_duplicado.sql

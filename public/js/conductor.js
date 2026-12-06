@@ -104,6 +104,9 @@ async function salida() {
   const hs = new Date(S.ruta.salida_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' });
   await avisarClientes('salida de ruta (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} salió de nuestra bodega a las ${hs} en la ruta ${S.ruta.codigo}. Llegada estimada: ${s.eta}${c.ventana_inicio ? ' (su horario ' + c.ventana_inicio + '–' + c.ventana_fin + ')' : ''}.`, l => `${S.ruta.codigo} salió a las ${hs} con ${S.conductor.nombre}. Tus clientes (ETA): ${l.join('; ')}.`, S.paradas.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, hs, s.eta], !avisoCliente('salida'));
   if (comb !== 'Lleno' && (S.reglas.combustible_lleno || {}).activo !== false) await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'combustible', severidad: 'media', titulo: `${S.ruta.codigo}: salió con combustible ${comb}`, detalle: `Regla de DGP: el camión sale lleno y regresa lleno. ${S.conductor.nombre} marcó ${comb} al salir.`, entidad: 'ruta', destinatario: 'Torre de control', created_at: new Date().toISOString() }] });
+  // 6-dic-2026: al salir de bodega, «va en camino» al primer cliente con la hora estimada (antes solo se avisaba al cerrar una
+  // parada, y el primer cliente de la ruta nunca recibía aviso). Si el aviso general de salida está encendido, ese ya le llega.
+  if (!avisoCliente('salida')) avisarSiguiente({ secuencia: -Infinity, cliente_id: null });
   S.screen = 'ruta'; toast('Salida registrada'); render(); startPing();
 }
 async function checkin(s) {
