@@ -144,6 +144,11 @@ await prueba('Conductor sin persona vinculada es rechazado; con persona se crea'
   await admin.selectOption('#u-persona', pid); await admin.click('#u-ok');
   await admin.waitForSelector('dd.code'); claveCond = (await admin.textContent('dd.code')).trim(); await admin.click('#modal-body button:has-text("Listo")');
   assert(sql(`select persona_id from perfiles where email='luis@dgp.test'`) === pid, 'persona no vinculada');
+  // 6-dic-2026: al crear otro usuario, esa persona se ve deshabilitada con el correo al que está vinculada (no desaparece)
+  await admin.click('#usr-new'); await admin.waitForSelector('#u-persona');
+  const opt = await admin.evaluate(id => { const o = [...document.querySelectorAll('#u-persona option')].find(x => x.value === id); return o ? { dis: o.disabled, t: o.textContent } : null; }, pid);
+  assert(opt && opt.dis && /luis@dgp\.test/.test(opt.t), `la persona vinculada no se ve deshabilitada con su usuario: ${JSON.stringify(opt)}`);
+  await admin.evaluate(() => closeModal());
 }, admin);
 await prueba('Matriz de permisos: conceder y retirar queda auditado por el servidor', async () => {
   await admin.click('#usr-tabs button[data-t=roles]'); const cb = admin.locator('[data-rp="verificador|ver.avisos"]'); await cb.waitFor();
