@@ -40,6 +40,13 @@ const zona = code => S.zonas.find(z => z.codigo === code) || { nombre: code || '
 const zonaPed = p => p.zona_codigo || (cli(p.cliente_id) || {}).zona_codigo || null;
 // Punto de entrega del pedido: la dirección de envío de esa orden (un cliente puede tener varias); si no hay, la del cliente
 const dst = p => { const c = cli(p.cliente_id) || {}; return p.direccion_id || p.entrega_lat != null ? Object.assign({}, c, { lat: p.entrega_lat, lng: p.entrega_lng, direccion: p.direccion_entrega || c.direccion, geo_estado: p.entrega_geo_estado }) : c; };
+// 6-dic-2026: el código del viaje lleva el número de su ruta delante (7R-01 = viaje 1 de la Ruta 7) para no confundir
+// viajes de rutas distintas. Se numera por ruta y día: el siguiente libre entre los viajes de ese día (+ los de la tanda en curso).
+const prefijoViaje = z => { const m = /^R(\d+)$/i.exec(String(z || '')); return m ? `${m[1]}R` : (z ? `${String(z).toUpperCase()}-R` : 'R'); };
+function codigoViaje(z, F, base = [], extra = []) {
+  const p = prefijoViaje(z) + '-', usados = [...base, ...extra].filter(r => r.fecha === F && String(r.codigo || '').startsWith(p)).map(r => +String(r.codigo).slice(p.length) || 0);
+  return p + String(Math.max(0, ...usados) + 1).padStart(2, '0');
+}
 const claroHex = c => { const n = parseInt(String(c || '#64748B').replace('#', ''), 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 150; };
 const DIAS = ['', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
 const diasTxt = d => !d || !d.length ? 'cualquier día' : d.length === 7 ? 'todos los días' : d.map(x => DIAS[x]).join(', ');
@@ -339,7 +346,7 @@ async function planificar(confirmado) {
     return `la orden suma B/. ${fmt(monto(p))} y el máximo por vehículo es B/. ${fmt(maximoDe(vm))} (${vm.placa}). Dividir la orden en dos entregas`; };
   const porZona = {}; elegibles.forEach(p => { const z = zonaPed(p); (porZona[z] = porZona[z] || []).push(p); });
   const zonas = Object.keys(porZona).sort((a, b) => totalesDe(porZona[b]).valor - totalesDe(porZona[a]).valor);
-  const nuevas = [], pedUpd = []; let n = S.rutas.filter(r => r.estado !== 'simulada' && r.fecha === F).length + 1;
+  const nuevas = [], pedUpd = [];
   for (const [iz, z] of zonas.entries()) {
     const quedanRutas = zonas.length - iz - 1;                       // cada ruta que falta por planificar se reserva un vehículo
     // Viajes de la ruta: si toda la ruta cabe en un vehículo libre, el más pequeño que la lleva entera. Si no, barrido
@@ -389,7 +396,7 @@ async function planificar(confirmado) {
     if (recog.sinUbic.length) await DB.alerta('compras', 'media', `${nomR}: ${recog.sinUbic.length} orden(es) de compra sin ubicación del proveedor`, `${recog.sinUbic.map(c => c.numero + ' · ' + (c.proveedor || '')).join('; ')}. Fija la ubicación del proveedor en «Órdenes de compra por recoger» para que entren en la ruta.`, 'ruta', ACTOR);
     viajes.forEach((t, k) => {
       const cand = t.v;
-      const r = { id: DB.uuid(), codigo: `R-${String(n++).padStart(2, '0')}`, fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
+      const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas.filter(r => r.estado !== 'simulada'), nuevas), fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
       r._ped = t.peds; if (k === 0 && recog.listas.length) r._serv = recog.listas;   // recogidas de órdenes de compra: primer viaje de la ruta
       for (const p of t.peds) { Object.assign(r, { valor: r.valor + +p.valor, valor_neto: cts(r.valor_neto + neto(p)) / 100, peso_kg: r.peso_kg + +p.peso_kg, volumen_m3: r.volumen_m3 + +p.volumen_m3, cajas: r.cajas + +p.cajas }); p.estado = 'planificado'; p.ruta_id = r.id; p.causa = null; pedUpd.push(p); }
       r.bajo_minimo = cts(r.valor) < cts(r.minimo); nuevas.push(r);

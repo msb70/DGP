@@ -184,6 +184,10 @@ await prueba('Planificador valida, genera propuesta y publica rutas', async () =
   await plan.evaluate(async () => { closeModal(); await planificar(true); });   // igual que «Planificar» del aviso, esperando a que termine
   assert(sql(`select count(*) from rutas where id='${rv}'`) === '0', 'no liberó la propuesta anterior sin publicar');
   assert(+sql(`select count(*) from rutas where estado = 'simulada'`) > 0, 'no regeneró la propuesta');
+  // 6-dic-2026: el código del viaje lleva el número de su ruta delante (R7 → 7R-01) y no se repite en el día
+  const malos = sql(`select count(*) from rutas where zona_codigo ~ '^R[0-9]+$' and codigo !~ ('^' || substr(zona_codigo, 2) || 'R-[0-9]{2}$')`);
+  assert(malos === '0', `${malos} viajes sin el número de su ruta en el código`);
+  assert(sql(`select count(*) from (select fecha, codigo from rutas group by 1, 2 having count(*) > 1) x`) === '0', 'códigos de viaje repetidos en el día');
   assert(pv > 0, 'la ruta de prueba no tenía pedidos');
   await plan.waitForSelector('#b-aprobar:not([disabled])', { timeout: 60000 });
   // 3-dic-2026: viajes que no llegan al mínimo → advertencia al publicar; se eligen «que salgan igualmente» y queda quién lo aceptó
