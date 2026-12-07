@@ -291,6 +291,12 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
   // 7-dic: reparto completo (En camión + Elegibles + Por validar + Excepciones + Diferidos = total)
   assert(tot.v.length === 6 && tot.v[0] === tot.n && tot.v[1] === tot.pl && tot.v[2] === tot.el && tot.v[3] === tot.va && tot.v[4] === tot.ex && tot.v[5] === tot.di && tot.v.slice(1).reduce((a, b) => a + b, 0) === tot.v[0] && tot.mOk, 'totales de Paquetes no cuadran con el filtro: ' + JSON.stringify(tot));
   assert(!tot.noSale.length, 'el filtro de rutas ofrece rutas que no salen ese día: ' + tot.noSale.join(', '));
+  { // 7-dic: «Validar elegibilidad» no reabre lo cerrado en Zoho y no cuenta como del día
+    const pid = sql(`select id from pedidos where ruta_id is null and estado in ('elegible','pendiente_validar','diferido') limit 1`);
+    if (pid) { sql(`update pedidos set estado='entregado_zoho', causa='prueba e2e', fecha=current_date where id='${pid}'`);
+      const r = await admin.evaluate(async (pid) => { await loadAll(); await validar(); await loadAll(); const p = S.pedidos.find(x => x.id === pid); return { e: p && p.estado, dia: p ? pedDelDia(p, planFecha()) : null }; }, pid);
+      assert(sql(`select estado from pedidos where id='${pid}'`) === 'entregado_zoho' && r.dia === false, 'Validar reabrió o contó un pedido cerrado en Zoho: ' + JSON.stringify(r));
+      sql(`update pedidos set estado='elegible', causa=null where id='${pid}'`); await admin.evaluate(async () => { await loadAll(); render(); }); } }
   // 7-dic: filtros de Pedidos por cliente, estado y camión (tabla y totales) y de Planificación por cliente
   const fl = await admin.evaluate(async () => { const del = S.pedidos.filter(p => pedDelDia(p, planFecha())); const p0 = del.find(p => cli(p.cliente_id)); if (!p0) return { sin: true };
     const nom = cli(p0.cliente_id).nombre; const q = nom.slice(0, Math.min(6, nom.length)).toUpperCase();

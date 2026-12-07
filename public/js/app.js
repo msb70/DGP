@@ -86,7 +86,7 @@ const CERRADAS = ['cerrada', 'conciliada', 'cancelada'];
 /* 4-dic-2026: pedidos del día F (mismo día que Planificación): los que van en un viaje de F y los que aún no tienen camión,
    cuya ruta sale F y cuya fecha de entrega programada no es posterior a F. */
 const pedDelDia = (p, F) => { if (p.ruta_id) { const r = S.rutas.find(x => x.id === p.ruta_id); return !!r && r.fecha === F; }
-  if (['entregado', 'parcial', 'no_entregado', 'cancelado', 'planificado'].includes(p.estado)) return false;
+  if (!['pendiente_validar', 'elegible', 'en_excepcion', 'diferido', 'pendiente_autorizacion'].includes(p.estado)) return false;   // 7-dic: «Cerrado en Zoho» no es del día
   const fe = fechaEntregaPed(p); if (fe && fe > F) return false;
   const z = zona(zonaPed(p)) || {}; return z.tipo === 'retiro' || R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(F)); };
 const fechaEntregaPed = p => { const rg = R('respetar_fecha_entrega'); if (rg.activo === false) return null; return p.fecha_programada || (rg.usar_fecha_zoho ? p.fecha : null) || null; };
@@ -165,15 +165,17 @@ async function refreshLiveYa() {
 async function validar() {
   if (!exige('pedidos.validar')) return;
   const min = +R('monto_minimo').valor || 40; const byCli = {}; const upd = [];
-  S.pedidos.forEach(p => { if (['planificado', 'entregado', 'parcial', 'no_entregado', 'cancelado'].includes(p.estado)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
+  // 7-dic: solo se validan los pedidos abiertos sin camión. Antes «Cerrado en Zoho» (entregado_zoho) volvía a «elegible» y el motor
+  // lo metía de nuevo en un camión.
+  S.pedidos.forEach(p => { if (p.ruta_id || !['pendiente_validar', 'elegible', 'en_excepcion', 'diferido'].includes(p.estado)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
   const nuevasAlertas = [];
   Object.values(byCli).forEach(ps => { const r = evaluarCliente(cli(ps[0].cliente_id), ps, min); upd.push(...r.upd); nuevasAlertas.push(...r.alertas); });
   await actualizarEnLote('pedidos', upd);
   await DB.remove('alertas', { tipo: ['credito', 'direccion', 'minimo'] });
   for (const a of nuevasAlertas) await DB.alerta(a[0], a[1], a[2], a[3], 'pedido', a[4]);
   const ex = S.pedidos.filter(p => p.estado === 'en_excepcion').length;
-  await DB.audit('pedidos', 'validacion', `Validación automática: ${S.pedidos.length - ex} elegibles, ${ex} a bandeja de excepciones (mínimo ${min}, crédito, dirección)`, 'motor de reglas', true);
-  toast(`${S.pedidos.length - ex} pedidos elegibles · ${ex} excepciones`); await loadAll(); render();
+  await DB.audit('pedidos', 'validacion', `Validación automática: ${Object.values(byCli).flat().length - ex} elegibles, ${ex} a bandeja de excepciones (mínimo ${min}, crédito, dirección)`, 'motor de reglas', true);
+  toast(`${Object.values(byCli).flat().length - ex} paquetes elegibles · ${ex} excepciones`); await loadAll(); render();
 }
 
 /* Evaluación canónica de elegibilidad de los pedidos de UN cliente (la usan validar() y promesaPago()).
