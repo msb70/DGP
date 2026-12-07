@@ -581,7 +581,10 @@ async function registrarEnvioReclamado(db: any, actor: string, q: any, p: any) {
     let pkgId = q.zoho_package_id; let sid = "";
     // Reconciliación: antes de crear nada se mira qué existe ya en Zoho para esta orden. Se reutiliza el paquete (mismo id o
     // mismo package_number) y su envío si lo tiene: un intento anterior pudo crearlos y perder la respuesta o el guardado local.
-    const previos = (await zoho(db, "inventory", "/packages", {}, { salesorder_id: String(p.zoho_salesorder_id) })).packages || [];
+    // 7-dic: Zoho ignora salesorder_id en el listado de paquetes y devolvía TODOS los de la organización: cada orden quedaba
+    // vinculada al mismo paquete/envío ajeno. Se usan los paquetes de la propia orden (detalle) o el listado filtrado por orden.
+    const lista = (await zoho(db, "inventory", "/packages", {}, { salesorder_id: String(p.zoho_salesorder_id) })).packages || [];
+    const previos = Array.isArray(so.packages) && so.packages.length ? so.packages : lista.filter((x: any) => String(x.salesorder_id || "") === String(p.zoho_salesorder_id));
     const ya = buscarPaquete(previos, pkgId, q.numero);
     if (ya) {
       sid = String(ya.shipment_id || "");
