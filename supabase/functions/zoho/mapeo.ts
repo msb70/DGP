@@ -137,6 +137,15 @@ export function mapPedido(so: any, clienteId: string, arts: Record<string, any>,
 
 // Estados de pedido DGP que todavía se pueden actualizar desde Zoho (después de planificar, manda la operación)
 export const ACTUALIZABLE = new Set(["pendiente_validar", "elegible", "en_excepcion", "diferido"]);
+/* 7-dic-2026 (Miguel): DGP trabaja con paquetes (CD-PQT-…) y envíos (SHP-…) en Zoho. Una orden sigue pendiente de entregar
+   mientras su envío NO esté entregado: con envío creado («shipped») sigue en pedidos. Sale solo si Zoho la da por entregada o
+   completada («fulfilled» / «delivered»), cerrada o anulada. Devuelve el motivo o null. */
+export function ordenEntregada(s: any): string | null {
+  const st = String(s?.status || s?.order_status || "").toLowerCase();
+  if (st === "void") return "anulada en Zoho";
+  if (["fulfilled", "delivered", "closed"].includes(st)) return `${st === "closed" ? "cerrada" : "entregada"} en Zoho`;
+  return null;
+}
 
 // Paquete verificado → comentario en la orden de venta de Zoho Books (Books no tiene paquetes ni envíos por API).
 // Deja constancia legible del despacho y de cada diferencia entre lo pedido y lo verificado.

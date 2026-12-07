@@ -348,6 +348,7 @@ await prueba('Zoho: sincroniza clientes, artículos y órdenes de venta', async 
   // 16-nov-2026: ruta preestablecida y dirección de envío de la orden (geocodificada al importar)
   assert(sql(`select zona_codigo||'|'||ruta_zoho||'|'||direccion_entrega||'|'||(entrega_lat is not null)||'|'||entrega_geo_estado from pedidos where zoho_salesorder_id='5001'`) === 'R8|Ruta 8 Viernes Penonomé Antón Rio Hato|Vía Interamericana, Penonomé, Coclé|true|automatica', 'ruta o dirección de la orden: ' + sql(`select zona_codigo||'|'||coalesce(ruta_zoho,'')||'|'||coalesce(direccion_entrega,'')||'|'||coalesce(entrega_geo_estado,'') from pedidos where zoho_salesorder_id='5001'`));
   assert(sql(`select count(*)||'|'||min(clave)||'|'||min(atencion) from cliente_direcciones d join clientes c on c.id=d.cliente_id where c.zoho_contact_id='9001'`) === '1|z:A77|Supermercado Zoho Uno Sucursal Penonomé', 'dirección del cliente no guardada');
+  await hasta(() => sql(`select coalesce(estado,'') from sync_log where entidad='pedidos' order by id desc limit 1`) !== '', 30000, 'la sincronización de pedidos no terminó');
   assert(sql(`select estado from sync_log where entidad='pedidos' order by id desc limit 1`) === 'parcial', 'el pedido con cliente desconocido debe dejar el lote como parcial');
   // repetir la sincronización no duplica
   await admin.click('[data-sync=sync_pedidos]'); await espera(3000); assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5001'`) === '1', 'duplicó el pedido');
@@ -364,7 +365,14 @@ await prueba('Zoho: sincroniza clientes, artículos y órdenes de venta', async 
     assert(est === '9001:automatica:google_places:true,9002:no_encontrada:google:false,9003:aproximada:google_geocoding:true', 'resultado de Google mal clasificado: ' + est);
     const g2 = await (await fn('geo', tok, { accion: 'geocodificar', lote: 40 })).json(); assert(g2.leidos === 0, 'repetir no debe volver a consultar: ' + JSON.stringify(g2)); }
   assert(sql(`select count(*) from pedidos where zoho_salesorder_id='4000'`) === '0', 'trajo una orden de hace más de 30 días');
-  assert(mock.zoho.filtros.length && mock.zoho.filtros.every(f => f === 'Status.Confirmed'), 'Inventory debe pedir Status.Confirmed: ' + mock.zoho.filtros.join(','));
+  assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5003'`) === '0', 'trajo una orden ya entregada en Zoho');
+  assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5004'`) === '1', 'no trajo una orden enviada (SHP) pero sin entregar');
+  { // 7-dic: un pedido abierto cuya orden se ENTREGÓ en Zoho se cierra en la siguiente sincronización
+    const antes = sql(`select estado from pedidos where zoho_salesorder_id='5001'`); mock.zoho.enviadas.add('5001');
+    const r = await (await fn('zoho', await tokenDe(admin), { accion: 'sync_pedidos' })).json();
+    assert(sql(`select estado from pedidos where zoho_salesorder_id='5001'`) === 'entregado_zoho', 'no cerró el pedido entregado en Zoho: ' + JSON.stringify(r.detalle || r));
+    mock.zoho.enviadas.delete('5001'); sql(`update pedidos set estado='${antes}', causa=null where zoho_salesorder_id='5001'`); }
+  assert(mock.zoho.filtros.length && mock.zoho.filtros.includes('Status.Confirmed') && mock.zoho.filtros.every(f => ['Status.Confirmed', 'Status.Shipped', 'Status.PartiallyShipped'].includes(f)), 'Inventory debe pedir Status.Confirmed: ' + mock.zoho.filtros.join(','));
 }, admin);
 // 3-dic-2026: órdenes de compra por la ruta del proveedor, coordenadas exactas de vuelta a Zoho y coordenada sospechosa
 await prueba('Zoho: órdenes de compra por ruta del proveedor, coordenadas a Zoho verificadas y avisos de coordenada sospechosa', async () => {

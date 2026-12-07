@@ -22,7 +22,7 @@
 //           organización se obtienen con "conectar" (scopes ZohoBooks.fullaccess.all,ZohoInventory.fullaccess.all) y viven en la base.
 //           Respaldo opcional por secretos: ZOHO_REFRESH_TOKEN, ZOHO_ORG_ID, ZOHO_DC (com|eu|in|com.au|jp|ca|sa|uk), ZOHO_INVENTORY_ORG_ID.
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
-import { compraAbierta, coordenadaGuardada, direccionConCoordenadas, mapCompra, mapProveedor, ACTUALIZABLE, buscarComentarioDespacho, buscarPaquete, comentarioEnvio, diagnosticoLineas, direccionDeContacto, direccionEntrega, dominios, mapArticulo, mapCliente, mapPedido, paqueteZoho, rutaDeOrden } from "./mapeo.ts";
+import { ordenEntregada, compraAbierta, coordenadaGuardada, direccionConCoordenadas, mapCompra, mapProveedor, ACTUALIZABLE, buscarComentarioDespacho, buscarPaquete, comentarioEnvio, diagnosticoLineas, direccionDeContacto, direccionEntrega, dominios, mapArticulo, mapCliente, mapPedido, paqueteZoho, rutaDeOrden } from "./mapeo.ts";
 import { esCorte, patchGeo, proveedor as geoProveedor, resolver } from "../geo/google.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
@@ -243,6 +243,25 @@ async function completarDirecciones(db: any, actor: string, lote = 40) {
     log.limite = limite || null;
   });
 }
+/* 7-dic-2026: los pedidos abiertos en la plataforma (sin viaje) cuya orden ya está ENTREGADA en Zoho (su envío entregado) se
+   cierran como «entregado_zoho». Se consulta Zoho por ID (salesorder_ids, de 100 en 100): una orden entregada deja de salir en el
+   filtro de abiertas. Una orden con envío creado pero sin entregar sigue en pedidos. */
+async function cerrarEntregadas(db: any, log: any) {
+  const abiertos = await todos(db, "pedidos", "id,zoho_salesorder_id,numero_so,estado,ruta_id", (q) => q.not("zoho_salesorder_id", "is", null).in("estado", [...ACTUALIZABLE]).is("ruta_id", null));
+  let cerrados = 0; const ej: string[] = [];
+  for (let i = 0; i < abiertos.length; i += 100) {
+    const grupo = abiertos.slice(i, i + 100); const ids = grupo.map((p: any) => String(p.zoho_salesorder_id));
+    const j = await zoho(db, PROD(), "/salesorders", {}, { salesorder_ids: ids.join(","), per_page: "200" });
+    const porId = new Map<string, any>((j.salesorders || []).map((s: any) => [String(s.salesorder_id), s]));
+    for (const p of grupo) {
+      const s = porId.get(String(p.zoho_salesorder_id)); if (!s) continue;      // no vino: no se toca (no hay certeza)
+      const motivo = ordenEntregada(s); if (!motivo) continue;
+      const { error } = await db.from("pedidos").update({ estado: "entregado_zoho", causa: `Orden ${motivo}: no se planifica`, updated_at: new Date().toISOString() }).eq("id", p.id).in("estado", [...ACTUALIZABLE]).is("ruta_id", null);
+      if (!error) { cerrados++; if (ej.length < 5) ej.push(p.numero_so); } else log.errores++;
+    }
+  }
+  log.detalle.push(`${cerrados} pedidos abiertos cerrados porque su orden ya está entregada en Zoho${ej.length ? ` (p. ej. ${ej.join(", ")})` : ""} · revisados ${abiertos.length}`);
+}
 async function syncPedidos(db: any, actor: string, desde?: string, pagina = 1) {
   const cfg = await cfgDe(db, SIS());
   return conLog(db, SIS(), "pedidos", "entrada", actor, async (log) => {
@@ -250,9 +269,22 @@ async function syncPedidos(db: any, actor: string, desde?: string, pagina = 1) {
     // config.filtros_pedidos = ["Status.Open","Status.PartiallyInvoiced","Status.Invoiced"] si facturan antes de despachar.
     const filtros: string[] = PROD() === "inventory" ? ["Status.Confirmed"] : (Array.isArray(cfg.filtros_pedidos) && cfg.filtros_pedidos.length ? cfg.filtros_pedidos : ["Status.Open"]);
     const corte = new Date(Date.now() - (Number(cfg.dias_pedidos) || 30) * 86400_000).toISOString().slice(0, 10);   // no traer órdenes viejas olvidadas
-    const vistos = new Set<string>(); const lista: any[] = [];
-    for (const f of filtros) for (const s of recientes(await paginar(db, PROD(), "/salesorders", "salesorders", { filter_by: f }, 20), desde))
+    const vistos = new Set<string>(); const lista: any[] = []; let omitidas = 0; const estados: Record<string, number> = {};
+    // 7-dic: en Inventory también las órdenes con envío creado y aún sin entregar (Status.Shipped / PartiallyShipped). Si Zoho no
+    // acepta alguno de esos filtros se ignora (el de confirmadas es el que manda).
+    const extra = PROD() === "inventory" ? ["Status.Shipped", "Status.PartiallyShipped"] : [];
+    const listas: any[][] = [];
+    for (const f of filtros) listas.push(await paginar(db, PROD(), "/salesorders", "salesorders", { filter_by: f }, 20));
+    for (const f of extra) { try { listas.push(await paginar(db, PROD(), "/salesorders", "salesorders", { filter_by: f }, 20)); } catch (e) { log.detalle.push(`filtro ${f} no disponible en Zoho: ${(e as any)?.message || e}`); } }
+    for (const s of recientes(listas.flat(), desde)) {
+      const st = String(s.status || "?"); estados[st] = (estados[st] || 0) + 1;
+      if (ordenEntregada(s)) { omitidas++; continue; }                   // ya entregada en Zoho: no se planifica
       if (!vistos.has(String(s.salesorder_id)) && String(s.date || "9999") >= corte) { vistos.add(String(s.salesorder_id)); lista.push(s); }
+    }
+    if (pagina === 1) {
+      log.detalle.push(`estados en Zoho: ${Object.entries(estados).map(([k, v]) => `${k} ${v}`).join(", ") || "—"} · ${omitidas} ya entregadas (no se traen)`);
+      await cerrarEntregadas(db, log);
+    }
     // Por tramos (como clientes y artículos): cada llamada procesa ORDENES_POR_LLAMADA órdenes y devuelve `siguiente`;
     // la pantalla repite. Una sola llamada con >100 órdenes nuevas + coordenadas superaba el límite de la Edge Function.
     lista.sort((a, b) => String(a.salesorder_id).localeCompare(String(b.salesorder_id)));

@@ -30,3 +30,4 @@
 2026-12-06a_tel_e164_prefijo_duplicado.sql
 2026-12-07a_whatsapp_modo_prueba.sql
 2026-12-07b_parada_cobro.sql
+2026-12-07c_pedido_entregado_zoho.sql
