@@ -3,6 +3,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hhmm = m => { const t = ((Math.round(m) % 1440) + 1440) % 1440; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; }; // TIME-001: se redondea el total antes de separar (nunca minuto 60); pasada la medianoche vuelve a 00:00
 const tmin = s => { if (!s) return 0; const [a, b] = s.split(':').map(Number); return a * 60 + b; };
+// Minutos del día en hora de Panamá (los avisos al cliente nunca usan la hora del teléfono si está en otra zona)
+const minPanama = () => tmin(new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Panama', hour: '2-digit', minute: '2-digit', hour12: false }));
 const fmt = n => (+n || 0).toLocaleString('es-PA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const toast = t => { const e = $('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 2800); };
 let S = { paquetes: [], vehiculos: [], conductor: null, rutas: [], todas: [], paradasTodas: [], incidencias: [], ruta: null, paradas: [], clientes: [], pedidos: [], lineas: [], articulos: [], reglas: {}, bodega: null, simOffline: false, screen: 'home', form: {} };
@@ -182,14 +184,16 @@ async function avisarSiguiente(hecha) {
     for (const x of resto) { if (x.cliente_id !== sig.cliente_id || x.tipo !== 'entrega') break; if (x.estado === 'pendiente') visita.push(x); }
     const facs = visita.map(x => ped(x.pedido_id).numero_factura || ped(x.pedido_id).numero_so).filter(Boolean);
     let pos = await geo(true); const dest = { lat: +sig.lat, lng: +sig.lng }; let min = null;
-    // 7-dic: al salir de bodega, o con un GPS fuera de la zona de reparto (>80 km de la bodega: teléfono mal ubicado o prueba
-    // desde fuera de Panamá), la estimación parte de la bodega y no del GPS.
+    // 7-dic: al salir de bodega la estimación parte de la bodega. Con un GPS fuera de la zona de reparto (>80 km de la bodega:
+    // teléfono mal ubicado o prueba desde fuera de Panamá) parte de la parada que se acaba de cerrar (el camión está ahí).
     const bod = S.bodega && S.bodega.lat != null ? { lat: +S.bodega.lat, lng: +S.bodega.lng } : null;
-    if (bod && (!pos || pos.lat == null || hecha.secuencia === -Infinity || GEO.km(pos, bod) > 80)) pos = { ...bod, real: false };
+    const aqui = hecha.lat != null && hecha.secuencia !== -Infinity ? { lat: +hecha.lat, lng: +hecha.lng, real: false } : null;
+    if (hecha.secuencia === -Infinity && bod) pos = { ...bod, real: false };
+    else if (!pos || pos.lat == null || (bod && GEO.km(pos, bod) > 80)) pos = aqui || (bod ? { ...bod, real: false } : pos);
     if (pos && pos.lat != null && Q.online()) { const rt = await GEO.route([pos, dest]); if (rt) min = rt.min * 1.15; }
     if (min == null && pos && pos.lat != null) { const vel = +(S.reglas.velocidad_media_kmh || {}).valor || 24; min = GEO.kmVia(pos, dest) / vel * 60; }
-    if (min == null) min = Math.max(0, tmin(sig.eta) - (new Date().getHours() * 60 + new Date().getMinutes()));
-    min = Math.max(5, Math.round(min / 5) * 5); const ahora = new Date(); const hora = hhmm(ahora.getHours() * 60 + ahora.getMinutes() + min);
+    if (min == null) min = Math.max(0, tmin(sig.eta) - minPanama());
+    min = Math.max(5, Math.round(min / 5) * 5); const hora = hhmm(minPanama() + min);
     const f = facs.join(', ') || 'DGP';
     await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${f}`, `DGP: su pedido ${f} va en camino. Llegamos en aproximadamente ${min} minutos (hacia las ${hora}). Por favor tenga lista a la persona que recibe.`, 'en camino (siguiente parada)', { cliente_id: c.id || null, parametros: [f, String(min), hora] });
     visita.forEach(x => ya.add(x.id)); localStorage.setItem(AVIS_KEY, JSON.stringify([...ya].slice(-300)));
