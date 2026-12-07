@@ -103,7 +103,7 @@
     <!-- VERIFICACIÓN DE SALIDA -->
     <section class="view" id="v-verif">
       <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>¡Cada pedido sale verificado!</h2><div class="sub">Preparación, cargue y control documental. El conductor dicta artículos y cantidades de la factura; el verificador compara con el paquete y con la mercancía. Factura, paquete y mercancía deben coincidir. Firman los dos, el verificador registra el envío en Zoho Books y la ruta queda lista para salir.</div></div>
-        <div class="row"><label class="f">Ruta / viaje<select id="vf-ruta" style="min-width:260px"></select></label><label class="f">Conductor<select id="vf-cond" style="min-width:220px"></select></label><button class="btn" id="vf-liberar-todas" disabled>Liberar todas las listas</button></div></div>
+        <div class="row"><label class="f">Fecha<input type="date" id="vf-fecha"></label><label class="f">Ruta / viaje<select id="vf-ruta" style="min-width:260px"></select></label><label class="f">Conductor<select id="vf-cond" style="min-width:220px"></select></label><button class="btn" id="vf-liberar-todas" disabled>Liberar todas las listas</button></div><div class="mini" id="vf-fecha-nota"></div></div>
         <div id="vf-pasos" class="pasos"></div></div>
       <div class="grid g2" style="grid-template-columns:2fr 1fr">
         <div class="card"><div class="hd"><h2>Paquetes de la ruta</h2><div class="row" id="vf-acc"></div></div><div class="tw"><table><thead><tr><th>Paquete</th><th class="num">Entrega</th><th>Cliente · factura</th><th class="num">Cajas</th><th>Estado</th><th></th></tr></thead><tbody id="vf-tb"></tbody></table></div></div>
@@ -272,7 +272,7 @@
 <script src="js/app.js?v=3.47"></script>
 <script src="js/flota.js?v=3.10"></script>
 <script src="js/rutas.js?v=1.0"></script>
-<script src="js/salida.js?v=3.12"></script>
+<script src="js/salida.js?v=3.12.1"></script>
 <script src="js/manifdia.js?v=1.7"></script>
 <script src="js/excepciones.js?v=1.7.1"></script>
 <script src="js/viajes.js?v=1.0"></script>

@@ -112,9 +112,15 @@ function pasosRuta(r) {
   let cur = false; return P.map((p, i) => { const ok = p[2] > 0 && p[1] >= p[2]; const st = ok ? 'ok' : !cur ? (cur = true, 'cur') : ''; return { i: i + 1, t: p[0], v: p[3] || (p[2] > 1 || i !== 2 && i !== 3 ? `${p[1]}/${p[2]}` : ok ? '✔' : '—'), st }; });
 }
 function renderVerif() {
-  const rutas = S.rutas.filter(r => r.estado !== 'simulada').sort((a, b) => a.codigo.localeCompare(b.codigo)); const sel = $('vf-ruta'); const prev = sel.value;
-  const pend = rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado)); $('n-verif').textContent = pend.length; $('n-verif').className = 'n' + (pend.length ? ' hot' : '');
-  sel.innerHTML = rutas.map(r => `<option value="${r.id}">${r.codigo} · ${esc(rutaColorN(r))} · ${(veh(r.vehiculo_id) || {}).placa} · ${esc(r.conductor || '')}${['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado) ? ' ✔✔' : listaParaSalir(r.id) ? ' ✔' : ''}</option>`).join('') || '<option value="">Sin rutas publicadas</option>';
+  // 7-dic (Miguel): además de la ruta, se filtra por fecha (por defecto hoy). El contador del menú sigue contando todas las pendientes.
+  const F = vfFecha();
+  const todas = S.rutas.filter(r => r.estado !== 'simulada'); const sel = $('vf-ruta'); const prev = sel.value;
+  const pendT = todas.filter(r => ['publicada', 'en_cargue'].includes(r.estado)); $('n-verif').textContent = pendT.length; $('n-verif').className = 'n' + (pendT.length ? ' hot' : '');
+  const rutas = todas.filter(r => r.fecha === F).sort((a, b) => a.codigo.localeCompare(b.codigo));
+  const pend = rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado));
+  const otrosDias = [...new Set(pendT.filter(r => r.fecha !== F).map(r => r.fecha))].sort();
+  if ($('vf-fecha-nota')) $('vf-fecha-nota').innerHTML = otrosDias.length ? `Pendientes de verificar en otros días: ${otrosDias.map(d => `<a href="#" data-vfdia="${d}">${d}</a>`).join(', ')}` : '';
+  sel.innerHTML = rutas.map(r => `<option value="${r.id}">${r.codigo} · ${esc(rutaColorN(r))} · ${(veh(r.vehiculo_id) || {}).placa} · ${esc(r.conductor || '')}${['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado) ? ' ✔✔' : listaParaSalir(r.id) ? ' ✔' : ''}</option>`).join('') || `<option value="">Sin rutas publicadas el ${F}</option>`;
   if (rutas.some(r => r.id === prev)) sel.value = prev; else if (pend[0]) sel.value = pend[0].id;
   const r = rutas.find(x => x.id === sel.value);
   if (!r) { if ($('vf-cobros')) $('vf-cobros').innerHTML = ''; if ($('vf-cambios')) $('vf-cambios').innerHTML = ''; $('vf-pasos').innerHTML = '<div class="empty" style="grid-column:1/-1">Publica las rutas para iniciar la verificación de salida.</div>'; $('vf-tb').innerHTML = ''; $('vf-acc').innerHTML = ''; $('vf-log').innerHTML = ''; pintarLiberarTodas(); pintarConductor(null); return; }
@@ -361,10 +367,11 @@ $('pk-print').onclick = () => { if (!rutasPk().length) return toast('Sin rutas')
 $('pk-print-sep').onclick = () => { if (!rutasPk().length) return toast('Sin rutas'); imprimir(htmlSeparacion()); };
 $('pk-paq').onclick = () => imprimirPaquetes(rutasPk().filter(r => r.estado !== 'simulada').map(r => r.id));
 $('pk-csv').onclick = () => { const rutas = rutasPk(); const M = matrizPicking(rutas); if (!rutas.length) return toast('Sin rutas'); const h = ['Ubicación', 'SKU', 'EAN-13', 'Artículo', ...rutas.map(r => `${r.codigo} ${rutaColorN(r)}`), 'Total cajas']; const d = M.filas.map(f => [f.a.ubicacion || '', f.sku, f.a.codigo_barras || '', f.a.nombre || '', ...rutas.map(r => f.por[r.id] || 0), f.total]); d.push(['', '', '', 'TOTAL CAJAS POR RUTA', ...rutas.map(r => M.tot[r.id]), M.gran]); d.push(['', '', '', 'Facturas', ...rutas.map(r => M.fac[r.id]), Object.values(M.fac).reduce((s, x) => s + x, 0)]); descargarCSV(`picking_masivo_${hoy()}.csv`, [h, ...d]); };
-$('vf-ruta').onchange = renderVerif; $('gd-entregar').onclick = entregarGD; $('gd-todo').onclick = entregarTodoGD; $('av-canal').onchange = renderAvisos;
+$('vf-ruta').onchange = renderVerif; if ($('vf-fecha')) { if (!$('vf-fecha').value) $('vf-fecha').value = hoy(); $('vf-fecha').onchange = renderVerif; } if ($('vf-fecha-nota')) $('vf-fecha-nota').onclick = e => { const d = e.target.dataset && e.target.dataset.vfdia; if (d) { e.preventDefault(); $('vf-fecha').value = d; renderVerif(); } }; $('gd-entregar').onclick = entregarGD; $('gd-todo').onclick = entregarTodoGD; $('av-canal').onchange = renderAvisos;
 
 // ===================== LIBERACIÓN: en lote + animación (20-nov-2026) =====================
-const rutasListasTodas = () => S.rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado) && listaParaSalir(r.id)).sort((a, b) => a.codigo.localeCompare(b.codigo));
+const vfFecha = () => (($('vf-fecha') || {}).value) || hoy();
+const rutasListasTodas = () => S.rutas.filter(r => r.fecha === vfFecha() && ['publicada', 'en_cargue'].includes(r.estado) && listaParaSalir(r.id)).sort((a, b) => a.codigo.localeCompare(b.codigo));
 const rutasListas = () => rutasListasTodas().filter(r => String(r.conductor || '').trim());
 const rutasSinConductor = () => rutasListasTodas().filter(r => !String(r.conductor || '').trim());
 function pintarLiberarTodas() {
