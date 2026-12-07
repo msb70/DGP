@@ -65,7 +65,7 @@
     <section class="view" id="v-pedidos">
       <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Paquetes de Zoho pendientes de entregar</h2><div class="sub">Cada paquete (CD-PQT) cuyo envío no está entregado en Zoho. La plataforma no toca cantidades ni precios: decide si el paquete es elegible para despacho hoy según las reglas vigentes (mínimo, crédito, dirección, ventana).</div></div><div class="row"><button class="btn" id="b-validar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg>Validar elegibilidad</button></div></div><div class="grid g6" id="ped-kpis"></div></div>
       <div class="tabs" id="ped-tabs"><button data-t="todos" class="on">Todos</button><button data-t="planificado">En camión</button><button data-t="elegible">Elegibles sin camión</button><button data-t="pendiente_validar">Por validar</button><button data-t="en_excepcion">Bandeja de excepciones</button><button data-t="agrupados">Complementarios (dentro de elegibles)</button><button data-t="diferido">Diferidos</button></div>
-      <div class="card"><div class="row" id="ped-filtro" style="margin-bottom:10px;gap:10px;align-items:center"></div><div class="tw"><table><thead><tr><th>SO / Factura</th><th>Cliente · dirección de entrega</th><th>Ruta</th><th>Ejecutivo</th><th>Ventana</th><th class="num">Valor B/.</th><th class="num">Peso kg</th><th class="num">Vol m³</th><th class="num">Cajas</th><th>Estado</th><th>Causa / acción</th></tr></thead><tbody id="tb-ped"></tbody></table></div></div>
+      <div class="card"><div class="row" id="ped-filtro" style="margin-bottom:10px;gap:10px;align-items:center;flex-wrap:wrap"></div><div class="tw"><table><thead><tr><th>SO / Factura</th><th>Cliente · dirección de entrega</th><th>Ruta</th><th>Ejecutivo</th><th>Ventana</th><th class="num">Valor B/.</th><th class="num">Peso kg</th><th class="num">Vol m³</th><th class="num">Cajas</th><th>Estado</th><th>Causa / acción</th></tr></thead><tbody id="tb-ped"></tbody></table></div></div>
     </section>
 
     <!-- PLAN -->
@@ -76,6 +76,7 @@
       <div class="card" id="plan-sim" style="display:none;margin-bottom:16px"></div>
       <div class="card" id="plan-fuera" style="display:none;margin-bottom:16px"></div>
       <div class="card" id="plan-compras" style="display:none;margin-bottom:16px"></div>
+      <div class="row" id="plan-filtro" style="margin-bottom:10px;gap:8px;align-items:center"><b class="mini">Filtrar por cliente</b><input id="plan-cli" type="search" placeholder="Nombre, OV, paquete o factura" style="width:260px"><span class="note" id="plan-cli-n"></span></div>
       <div class="grid g2" id="plan-veh"></div>
       <div class="card" style="margin-top:16px"><div class="hd"><h2>Secuencia por ruta</h2><span class="note" id="plan-note">Salida 07:00 · ETA incluye traslado por calle y tiempo de servicio por cliente</span></div><div id="plan-detail"><div class="empty">Genera la propuesta para ver la secuencia de paradas.</div></div></div>
     </section>
@@ -268,12 +269,12 @@
 <script src="js/geo.js?v=3.0"></script>
 <script src="js/ai.js?v=3.1"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.43"></script>
+<script src="js/app.js?v=3.44"></script>
 <script src="js/flota.js?v=3.10"></script>
 <script src="js/rutas.js?v=1.0"></script>
 <script src="js/salida.js?v=3.12"></script>
 <script src="js/manifdia.js?v=1.7"></script>
-<script src="js/excepciones.js?v=1.7"></script>
+<script src="js/excepciones.js?v=1.7.1"></script>
 <script src="js/viajes.js?v=1.0"></script>
 <script src="js/conductores.js?v=1.1"></script>
 <script src="js/cobros-core.js?v=1.0"></script>

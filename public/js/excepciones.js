@@ -236,7 +236,14 @@ function editarCausa(codigo) {
 const PEDF = { sel: (() => { try { const v = JSON.parse(localStorage.getItem('dgp_ped_rutas') || 'null'); return Array.isArray(v) ? new Set(v) : null; } catch (e) { return null; } })() };
 const pedFGuardar = () => { try { localStorage.setItem('dgp_ped_rutas', JSON.stringify(PEDF.sel ? [...PEDF.sel] : null)); } catch (e) { } };
 const pedRutaDe = p => zonaPed(p) || '__sin';
-const pedRutaSel = rows => PEDF.sel ? rows.filter(p => PEDF.sel.has(pedRutaDe(p))) : rows;
+/* 7-dic-2026 (Miguel): además de la ruta, filtros por cliente (texto), estado y camión. Se aplican a la tabla y a los totales. */
+PEDF.cli = ''; PEDF.est = ''; PEDF.cam = '';
+const pfNorm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const pedEstK = p => p.ruta_id ? '__camion' : p.estado;
+const pedCamK = p => { const r = p.ruta_id && S.rutas.find(x => x.id === p.ruta_id); return r && r.vehiculo_id ? r.vehiculo_id : '__sin'; };
+const pedRutaSel = rows => rows.filter(p => (!PEDF.sel || PEDF.sel.has(pedRutaDe(p)))
+  && (!PEDF.cli || pfNorm((cli(p.cliente_id) || {}).nombre).includes(pfNorm(PEDF.cli)) || pfNorm(p.numero_so).includes(pfNorm(PEDF.cli)) || pfNorm(p.numero_factura).includes(pfNorm(PEDF.cli)))
+  && (!PEDF.est || pedEstK(p) === PEDF.est) && (!PEDF.cam || pedCamK(p) === PEDF.cam));
 /* delDia: pedidos del día elegido (o todos); vis: cuántos quedan tras el filtro de rutas. 4-dic-2026: solo se listan las rutas que salen ese día. */
 function renderPedFiltro(delDia, vis) {
   const el = $('ped-filtro'); if (!el) return; const abierto = !!(el.querySelector('details') || {}).open; const total = delDia.length;
@@ -255,9 +262,16 @@ function renderPedFiltro(delDia, vis) {
      ${ops.map(o => `<label class="mini" style="display:flex;align-items:center;gap:6px;padding:3px 0"><input type="checkbox" data-pfr="${esc(o.k)}" ${!sel || sel.has(o.k) ? 'checked' : ''}><span class="swatch" style="background:${esc(o.c || '#64748B')}"></span>${esc(o.n)} <span class="note" style="margin-left:auto">${cuenta(o.k)}</span></label>`).join('')}
     </div></details>
     ${ops.filter(o => !sel || sel.has(o.k)).length && sel ? ops.filter(o => sel.has(o.k)).map(o => `<span class="pill nodot" style="background:${esc(o.c || '#64748B')};color:${claroHex(o.c || '#64748B') ? '#0F172A' : '#fff'}">${esc(o.k === '__sin' ? 'Sin ruta' : o.k)} <a href="#" data-pfx="${esc(o.k)}" style="color:inherit;text-decoration:none;margin-left:4px">×</a></span>`).join('') : ''}
-    <span class="note" style="margin-left:auto">${vis === total ? `${total} pedidos` : `Mostrando ${vis} de ${total} pedidos`}${todos ? '' : ` del ${esc(fechaLarga(F))}`}</span>`;
+    <b class="mini" style="margin-left:8px">Cliente</b><input id="pf-cli" type="search" placeholder="Nombre, OV, paquete o factura" value="${esc(PEDF.cli)}" style="width:210px">
+    <b class="mini">Estado</b><select id="pf-est"><option value="">Todos</option>${[['pendiente_validar', 'Por validar'], ['elegible', 'Elegible'], ['en_excepcion', 'Excepción'], ['diferido', 'Diferido'], ['__camion', 'En camión']].filter(([k]) => k === PEDF.est || delDia.some(p => pedEstK(p) === k)).map(([k, n]) => `<option value="${k}" ${PEDF.est === k ? 'selected' : ''}>${n} (${delDia.filter(p => pedEstK(p) === k).length})</option>`).join('')}</select>
+    <b class="mini">Camión</b><select id="pf-cam"><option value="">Todos</option>${[...new Set(delDia.map(pedCamK))].sort((a, b) => a === '__sin' ? -1 : b === '__sin' ? 1 : String((veh(a) || {}).placa).localeCompare(String((veh(b) || {}).placa))).map(k => `<option value="${esc(k)}" ${PEDF.cam === k ? 'selected' : ''}>${k === '__sin' ? 'Sin camión' : esc(((veh(k) || {}).placa || '') + ' ' + ((veh(k) || {}).nombre || ''))} (${delDia.filter(p => pedCamK(p) === k).length})</option>`).join('')}</select>
+    ${PEDF.cli || PEDF.est || PEDF.cam ? '<a href="#" id="pf-limpiar" class="mini">Quitar filtros</a>' : ''}
+    <span class="note" style="margin-left:auto">${vis === total ? `${total} paquetes` : `Mostrando ${vis} de ${total} paquetes`}${todos ? '' : ` del ${esc(fechaLarga(F))}`}</span>`;
   const d = el.querySelector('details'); if (abierto) d.open = true;
   const aplicar = () => { pedFGuardar(); render(); };
+  let tc; $('pf-cli').oninput = e => { clearTimeout(tc); const v = e.target.value; tc = setTimeout(() => { PEDF.cli = v; render(); const i = $('pf-cli'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 300); };
+  $('pf-est').onchange = e => { PEDF.est = e.target.value; render(); }; $('pf-cam').onchange = e => { PEDF.cam = e.target.value; render(); };
+  const lf = $('pf-limpiar'); if (lf) lf.onclick = e => { e.preventDefault(); PEDF.cli = ''; PEDF.est = ''; PEDF.cam = ''; render(); };
   const dia = f => { if (!f) return; S.planFecha = f; render(); };   // 4-dic-2026: mismo día que Planificación
   $('ped-fecha').onchange = e => dia(e.target.value); $('ped-dprev').onclick = () => dia(sumarDias(F, -1)); $('ped-dnext').onclick = () => dia(sumarDias(F, 1)); $('ped-dhoy').onclick = () => dia(hoy());
   $('ped-todos').onchange = e => { S.pedTodosDias = e.target.checked; render(); };

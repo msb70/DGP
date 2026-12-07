@@ -291,6 +291,17 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
   // 7-dic: reparto completo (En camión + Elegibles + Por validar + Excepciones + Diferidos = total)
   assert(tot.v.length === 6 && tot.v[0] === tot.n && tot.v[1] === tot.pl && tot.v[2] === tot.el && tot.v[3] === tot.va && tot.v[4] === tot.ex && tot.v[5] === tot.di && tot.v.slice(1).reduce((a, b) => a + b, 0) === tot.v[0] && tot.mOk, 'totales de Paquetes no cuadran con el filtro: ' + JSON.stringify(tot));
   assert(!tot.noSale.length, 'el filtro de rutas ofrece rutas que no salen ese día: ' + tot.noSale.join(', '));
+  // 7-dic: filtros de Pedidos por cliente, estado y camión (tabla y totales) y de Planificación por cliente
+  const fl = await admin.evaluate(async () => { const del = S.pedidos.filter(p => pedDelDia(p, planFecha())); const p0 = del.find(p => cli(p.cliente_id)); if (!p0) return { sin: true };
+    const nom = cli(p0.cliente_id).nombre; const q = nom.slice(0, Math.min(6, nom.length)).toUpperCase();
+    const esp = del.filter(p => pfNorm((cli(p.cliente_id) || {}).nombre).includes(pfNorm(q)) || pfNorm(p.numero_so).includes(pfNorm(q)) || pfNorm(p.numero_factura).includes(pfNorm(q)));
+    PEDF.cli = q; render(); const a = { esp: esp.length, filas: document.querySelectorAll('#tb-ped tr').length, tile: +document.querySelector('#ped-kpis .tile .v').textContent };
+    PEDF.cli = ''; PEDF.est = 'elegible'; render(); a.el = del.filter(p => !p.ruta_id && p.estado === 'elegible').length; a.tileEl = +document.querySelector('#ped-kpis .tile .v').textContent;
+    PEDF.est = ''; PEDF.cam = '__sin'; render(); a.sin = del.filter(p => !p.ruta_id).length; a.tileSin = +document.querySelector('#ped-kpis .tile .v').textContent; PEDF.cam = '';
+    const rd = rutasPlanDia(); const conCli = rd.find(r => S.paradas.some(st => st.ruta_id === r.id && st.cliente_id)); if (conCli) { const st = S.paradas.find(x => x.ruta_id === conCli.id && x.cliente_id);
+      S.planCli = cli(st.cliente_id).nombre; render(); a.plan = (document.getElementById('plan-cli-n') || {}).textContent || ''; a.planOk = document.querySelectorAll('#plan-veh .card.veh').length >= 1; S.planCli = ''; render(); }
+    return a; });
+  if (!fl.sin) assert(fl.esp && fl.tile === fl.esp && fl.filas === fl.esp && fl.tileEl === fl.el && fl.tileSin === fl.sin && (fl.plan === undefined || (fl.planOk && / de \d+ viajes con /.test(fl.plan))), 'filtros de Pedidos / Planificación: ' + JSON.stringify(fl));
   await admin.check('#ped-todos'); await admin.waitForSelector('#ped-fecha:disabled'); await admin.uncheck('#ped-todos');
   // moverPedido rechaza anexar un pedido sin camión a un camión de otra ruta
   const par = sql(`select p.id||'|'||r.id from pedidos p join rutas r on r.estado in ('simulada','publicada') and r.zona_codigo is not null where p.ruta_id is null and p.zona_codigo is not null and p.zona_codigo<>r.zona_codigo and p.estado in ('elegible','diferido') limit 1`);
