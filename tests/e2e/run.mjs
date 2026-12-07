@@ -210,6 +210,11 @@ await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adic
   assert(fecha, 'el camión DE2623 no tiene ruta publicada');
   await admin.evaluate(async () => { await loadAll(); render(); });   // las rutas las publicó el planificador en su sesión
   await admin.click('.nav button[data-v=manif]'); await admin.waitForSelector(`[data-mdarm="${vid}"]`, { timeout: 15000 });
+  // 7-dic: cada camión muestra conductor y monto en dólares (pantalla, manifiesto por camión y total)
+  const mm = await admin.evaluate(vid => { const c = mdCamiones(MD.fecha).find(x => x.id === vid); const usd = mdUsd(mdValor(c)); return { usd, cond: mdConductores(c), pant: document.getElementById('md-cams').textContent, cam: mdHtmlCamion(c), tot: mdHtmlTotal([c]) }; }, vid);
+  assert(/Monto \$/.test(mm.pant) && mm.pant.includes(mm.usd), 'la pantalla no muestra el monto $ del camión');
+  assert(mm.cam.includes(mm.usd) && mm.cam.includes(mm.cond), 'el manifiesto por camión no trae monto $ y conductor');
+  assert(mm.tot.includes(mm.usd) && mm.tot.includes(mm.cond), 'el manifiesto total no trae monto $ y conductor por camión');
   await admin.selectOption(`[data-mdarm="${vid}"]`, 'Marta Rojas');
   await hasta(() => sql(`select armador||'|'||numero from armados where vehiculo_id='${vid}'`) === 'Marta Rojas|1', 15000, 'armador principal no asignado');
   await admin.waitForSelector(`[data-mdarmar="${vid}"]`); await admin.click(`[data-mdarmar="${vid}"]`);

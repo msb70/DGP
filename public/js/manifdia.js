@@ -48,6 +48,9 @@ function mdColgroup(anchos) {
 }
 /* Fecha de entrega legible en el encabezado impreso: «viernes, 28 de noviembre de 2026 (2026-11-28)». */
 const mdFechaTxt = f => { if (!f) return '—'; try { return new Date(f + 'T12:00:00').toLocaleDateString('es-PA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ` (${f})`; } catch (e) { return f; } };
+// 7-dic (Miguel): monto en dólares que carga el camión (con ITBMS); alc = solo esas facturas (manifiesto adicional)
+const mdValor = (c, alc = null) => S.pedidos.filter(p => c.rutas.some(r => r.id === p.ruta_id) && (!alc || alc.has(p.id))).reduce((t, p) => t + (+p.valor || 0), 0);
+const mdUsd = v => '$' + fmt(v);
 const mdConductores = c => [...new Set(c.rutas.map(r => r.conductor).filter(Boolean))].join(', ');
 const mdAyudantes = c => [...new Set(c.rutas.map(r => r.ayudante).filter(Boolean))].join(', ');
 
@@ -65,10 +68,10 @@ function renderManifDia() {
     <td class="code"><b>${esc(c.v.placa || '—')}</b><br><span class="mini">${esc(c.v.nombre || '')}</span></td>
     <td>${esc(mdConductores(c) || '—')}</td>
     <td>${c.rutas.map(r => `<span class="swatch" style="background:${rutaColor(r)}"></span>${esc(r.codigo)} <span class="mini">${esc(zona(r.zona_codigo).nombre || '')}</span>`).join('<br>')}</td>
-    <td class="num">${k.paquetes}</td><td class="num">${k.facturas}</td><td class="num">${k.filas.length}</td><td class="num"><b>${mdN(k.total)}</b></td>
+    <td class="num">${k.paquetes}</td><td class="num">${k.facturas}</td><td class="num">${k.filas.length}</td><td class="num"><b>${mdN(k.total)}</b></td><td class="num"><b>${mdUsd(mdValor(c))}</b></td>
     <td>${mdArmadorCelda(c)}</td>
     <td><button class="btn sec sm" data-mdprint="${c.id}">Imprimir</button></td></tr>`; }).join('');
-  $('md-cams').innerHTML = `<div class="tw"><table><thead><tr><th><input type="checkbox" id="md-all" ${cams.every(c => !MD.excl.has(c.id)) ? 'checked' : ''} title="Marcar todos"></th><th>Camión</th><th>Conductor</th><th>Rutas / viajes</th><th class="num">Paquetes</th><th class="num">Facturas</th><th class="num">SKUs</th><th class="num">Cantidad</th><th>Armador (bodega)</th><th></th></tr></thead><tbody>${filasCam}</tbody></table></div>`;
+  $('md-cams').innerHTML = `<div class="tw"><table><thead><tr><th><input type="checkbox" id="md-all" ${cams.every(c => !MD.excl.has(c.id)) ? 'checked' : ''} title="Marcar todos"></th><th>Camión</th><th>Conductor</th><th>Rutas / viajes</th><th class="num">Paquetes</th><th class="num">Facturas</th><th class="num">SKUs</th><th class="num">Cantidad</th><th class="num" title="Con ITBMS">Monto $</th><th>Armador (bodega)</th><th></th></tr></thead><tbody>${filasCam}</tbody></table></div>`;
   const marc = mdMarcados(); const T = mdConsolidar(marc.flatMap(c => c.rutas), r => r.vehiculo_id);
   $('md-total').innerHTML = marc.length ? `<h3 style="margin:14px 0 6px">Total del día · ${marc.length} camión(es) · ${T.filas.length} SKUs · ${mdN(T.total)} unidades · ${T.paquetes} paquetes · ${T.facturas} facturas</h3>
     <div class="tw"><table><thead><tr><th>Ubicación</th><th>SKU</th><th>Artículo</th>${marc.map(c => `<th class="num">${esc(c.v.placa || '')}</th>`).join('')}<th class="num">Total</th></tr></thead>
@@ -223,11 +226,11 @@ const mdConUbic = filas => filas.some(x => x.a.ubicacion);
 function mdHtmlTotal(cams) {
   const T = mdConsolidar(cams.flatMap(c => c.rutas), r => r.vehiculo_id); const n = cams.length;
   const wc = Math.min(8, 42 / Math.max(n, 1)); const U = mdConUbic(T.filas); // columna por camión; Ubic. solo si algún artículo la tiene
-  return `<div class="pp md tot"><div class="band" style="background:#0F172A"><div><div class="big">Manifiesto total</div>${esc(MD.fecha)} · ${n} camión(es)</div><div style="text-align:right"><div class="big">${mdN(T.total)}</div>${T.filas.length} SKUs · ${T.paquetes} paquetes · ${T.facturas} facturas</div></div>
-   <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Camiones</b><span style="grid-column:2/-1">${cams.map(c => `${esc(c.v.placa || '')} (${c.rutas.map(r => esc(r.codigo)).join(', ')})`).join(' · ')}</span></div>
-   <table>${mdColgroup([...(U ? [5] : []), 13, null, ...cams.map(() => wc), 7, 6.5])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th>${cams.map(c => `<th class="n pl">${esc(c.v.placa || '')}</th>`).join('')}<th class="n">Total</th><th>Sacado</th></tr></thead>
+  return `<div class="pp md tot"><div class="band" style="background:#0F172A"><div><div class="big">Manifiesto total</div>${esc(MD.fecha)} · ${n} camión(es)</div><div style="text-align:right"><div class="big">${mdN(T.total)}</div>${T.filas.length} SKUs · ${T.paquetes} paquetes · ${T.facturas} facturas · ${mdUsd(cams.reduce((t, c) => t + mdValor(c), 0))}</div></div>
+   <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Camiones</b><span style="grid-column:2/-1">${cams.map(c => `<b>${esc(c.v.placa || '')}</b> · ${esc(mdConductores(c) || 'sin conductor')} · ${mdUsd(mdValor(c))} (${c.rutas.map(r => esc(r.codigo)).join(', ')})`).join('<br>')}</span></div>
+   <table>${mdColgroup([...(U ? [5] : []), 13, null, ...cams.map(() => wc), 7, 6.5])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th>${cams.map(c => `<th class="n pl">${esc(c.v.placa || '')}<br><span style="font-weight:400;font-size:7pt">${esc((mdConductores(c) || '').split(' ')[0])}</span></th>`).join('')}<th class="n">Total</th><th>Sacado</th></tr></thead>
    <tbody>${T.filas.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td>${esc(x.a.nombre || '')}</td>${cams.map(c => `<td class="n">${x.por[c.id] ? mdN(x.por[c.id]) : ''}</td>`).join('')}<td class="n"><b>${mdN(x.total)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('')}</tbody>
-   <tfoot><tr><td colspan="${U ? 3 : 2}">Total</td>${cams.map(c => `<td class="n">${mdN(T.porCol[c.id] || 0)}</td>`).join('')}<td class="n">${mdN(T.total)}</td><td></td></tr></tfoot></table>
+   <tfoot><tr><td colspan="${U ? 3 : 2}">Total</td>${cams.map(c => `<td class="n">${mdN(T.porCol[c.id] || 0)}</td>`).join('')}<td class="n">${mdN(T.total)}</td><td></td></tr><tr><td colspan="${U ? 3 : 2}">Monto $ (con ITBMS)</td>${cams.map(c => `<td class="n">${mdUsd(mdValor(c))}</td>`).join('')}<td class="n">${mdUsd(cams.reduce((t, c) => t + mdValor(c), 0))}</td><td></td></tr></tfoot></table>
    <div class="firmas"><div>Preparó (bodega)</div><div>Jefe de bodega</div><div>Hora</div></div></div>`;
 }
 function mdHtmlCamion(c, a = null) {
@@ -236,8 +239,8 @@ function mdHtmlCamion(c, a = null) {
   const K = mdConsolidar(c.rutas, r => r.id, alc); const varios = c.rutas.length > 1; const U = mdConUbic(K.filas);
   const col = varios ? '#0F172A' : rutaColor(c.rutas[0]); const txt = !varios && claro(col) ? 'color:#000' : '';
   const facsRuta = r => S.pedidos.filter(p => p.ruta_id === r.id && alc.has(p.id)).map(mdEtq).filter(Boolean);
-  return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(c.v.placa || '—')}</div>${adic ? `MANIFIESTO ADICIONAL #${a.numero}` : hayAdic ? 'Manifiesto principal' : 'Manifiesto por camión'} · ${esc(MD.fecha)} · ${esc(c.v.nombre || '')}</div><div style="text-align:right"><div class="big">${mdN(K.total)}</div>${K.filas.length} SKUs · ${K.paquetes} paquetes · ${K.facturas} facturas · ${c.rutas.length} ${varios ? 'viajes' : 'viaje'}</div></div>
-   <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Conductor</b><span>${esc(mdConductores(c) || '—')}</span><b>Ayudante</b><span>${esc(mdAyudantes(c) || '—')}</span><b>Armador</b><span>${esc((arm || {}).armador || '—')}</span>
+  return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(c.v.placa || '—')}</div>${adic ? `MANIFIESTO ADICIONAL #${a.numero}` : hayAdic ? 'Manifiesto principal' : 'Manifiesto por camión'} · ${esc(MD.fecha)} · ${esc(c.v.nombre || '')}</div><div style="text-align:right"><div class="big">${mdN(K.total)}</div>${K.filas.length} SKUs · ${K.paquetes} paquetes · ${K.facturas} facturas · ${c.rutas.length} ${varios ? 'viajes' : 'viaje'}<br><b>${mdUsd(mdValor(c, alc))}</b> · ${esc(mdConductores(c) || 'sin conductor')}</div></div>
+   <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Conductor</b><span>${esc(mdConductores(c) || '—')}</span><b>Ayudante</b><span>${esc(mdAyudantes(c) || '—')}</span><b>Armador</b><span>${esc((arm || {}).armador || '—')}</span><b>Monto $</b><span><b>${mdUsd(mdValor(c, alc))}</b> (con ITBMS)</span>
    <b>Rutas</b><span style="grid-column:2/-1">${c.rutas.map(r => `${esc(r.codigo)} ${esc(r.color_nombre || zona(r.zona_codigo).nombre || '')} (${facsRuta(r).length} paq.)`).join(' · ')}</span></div>
    <table>${mdColgroup([...(U ? [6] : []), 15, null, ...(varios ? c.rutas.map(() => Math.min(8, 30 / c.rutas.length)) : []), 8, 7])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th>${varios ? c.rutas.map(r => `<th class="n">${esc(r.codigo)}</th>`).join('') : ''}<th class="n">Total</th><th>Sacado</th></tr></thead>
    <tbody>${K.filas.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td>${esc(x.a.nombre || '')}</td>${varios ? c.rutas.map(r => `<td class="n">${x.por[r.id] ? mdN(x.por[r.id]) : ''}</td>`).join('') : ''}<td class="n"><b>${mdN(x.total)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('')}</tbody>
