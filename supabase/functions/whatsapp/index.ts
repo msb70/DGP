@@ -4,6 +4,7 @@
 //  POST {accion:"procesar", ids?}    → envía los avisos pendientes (usuario con sesión, o cabecera x-dgp-cron = WA_CRON_SECRET)
 //  POST {accion:"estado"}            → diagnóstico de la conexión (integraciones.gestionar)
 //  POST {accion:"prueba", telefono, plantilla?, parametros?, texto?} → mensaje de prueba (integraciones.gestionar)
+//  Regla whatsapp_prueba {activo:true, telefono}: desvía todos los avisos a ese teléfono (pruebas de ruta).
 //  POST {accion:"plantillas_meta"}   → plantillas aprobadas en WhatsApp Manager
 //  POST {accion:"conectar", token, app_secret, waba_id?} → conexión desde Integraciones: detecta app, cuenta (WABA) y número, registra el
 //                                    webhook y suscribe la cuenta; queda en dgp_private.wa_conexion (integraciones.gestionar)
@@ -71,6 +72,15 @@ async function enviar(c: Cfg, body: unknown) {
   const e = j.error || {}; return { ok: false, code: Number(e.code) || r.status, msg: `${e.code || r.status} ${e.error_data?.details || e.message || "error desconocido"}` };
 }
 
+// Regla whatsapp_prueba {activo, telefono}: mientras está activa, TODOS los avisos (clientes, conductores, torre) se envían
+// a ese teléfono en lugar del destinatario real. Para pruebas de ruta sin escribir a clientes de DGP.
+async function modoPrueba(db: any): Promise<string | null> {
+  const { data } = await db.from("reglas").select("valor").eq("clave", "whatsapp_prueba").maybeSingle();
+  const v = data?.valor || {}; if (!v.activo) return null;
+  const d = String(v.telefono || "").replace(/\D/g, ""); const tel = d.length === 7 || d.length === 8 ? "507" + d : d;
+  return tel.length >= 10 ? tel : null;
+}
+
 const SIN_CONEXION = "WhatsApp sin conectar: pega el token y la clave secreta de la app en Integraciones";
 async function procesar(ids?: string[]) {
   const c = await cfg(); if (!c.token || !c.phone) return { error: SIN_CONEXION };
@@ -79,12 +89,16 @@ async function procesar(ids?: string[]) {
   if (error) return { error: error.message };
   const { data: pls } = await db.from("wa_plantillas").select("*").eq("activa", true);
   const porCodigo = new Map((pls || []).map((p: any) => [p.codigo, p]));
+  const prueba = await modoPrueba(db);
   let enviados = 0, errores = 0;
   for (const n of filas || []) {
     const pl = n.plantilla ? porCodigo.get(n.plantilla) || null : null;
     if (n.plantilla && !pl) { await db.from("notificaciones").update({ estado: "fallido", error: `Plantilla ${n.plantilla} inactiva o inexistente` }).eq("id", n.id); errores++; continue; }
-    const r = await enviar(c, payload(n, pl));
-    if (r.ok) { await db.from("notificaciones").update({ estado: "enviado", wa_message_id: r.id, enviado_at: new Date().toISOString(), error: null }).eq("id", n.id); enviados++; }
+    // Modo prueba: el aviso sale al teléfono de prueba; el original queda anotado en el motivo
+    const desvio = prueba && String(n.telefono || "").replace(/\D/g, "") !== prueba
+      ? { telefono: prueba, motivo: `[PRUEBA: era para ${n.telefono || "sin teléfono"}] ${n.motivo || ""}`.trim() } : {};
+    const r = await enviar(c, payload({ ...n, ...desvio }, pl));
+    if (r.ok) { await db.from("notificaciones").update({ estado: "enviado", wa_message_id: r.id, enviado_at: new Date().toISOString(), error: null, ...desvio }).eq("id", n.id); enviados++; }
     else { await db.from("notificaciones").update({ estado: PERMANENTES.has(r.code!) || (n.intentos || 0) >= 3 ? "fallido" : "error", error: r.msg }).eq("id", n.id); errores++; }
   }
   await db.from("integraciones").update(errores && !enviados ? { estado: "error", ultimo_error: new Date().toISOString(), detalle: "Último lote con errores" } : enviados ? { estado: "conectado", ultimo_ok: new Date().toISOString(), detalle: null } : {}).eq("sistema", "whatsapp");
