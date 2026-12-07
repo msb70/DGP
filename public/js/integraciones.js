@@ -17,7 +17,7 @@ window.INTEG = (function () {
     clearInterval(progTimer); if (p && p.activo) progTimer = setInterval(() => { const el = $(progDonde()); if (el && I.prog && I.prog.activo) el.innerHTML = progHtml(); }, 1000);
   }
   const g = () => puede('integraciones.gestionar');
-  const fechaH = t => t ? new Date(t).toLocaleString('es-PA', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+  const fechaH = t => fmtFechaHora(t);   // 8-dic: dd/mm/aaaa
   const row = s => I.integ.find(i => i.sistema === s) || {};
   const pillEstado = (e, txt) => `<span class="estado-pill ${e === 'conectado' ? 'ok' : e === 'error' ? 'crit' : 'warn'}"><i></i>${esc(txt || { conectado: 'Conectado', error: 'Con error', sin_configurar: 'Sin configurar' }[e] || e || '—')}</span>`;
   // Conexión con Zoho: el administrador de DGP genera el código del Self Client y lo pega aquí; la función lo canjea al instante.

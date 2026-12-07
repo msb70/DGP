@@ -12,7 +12,7 @@ const assert = (c, m) => { if (!c) throw Error(m); };
 
 // ---- piezas reales del código ----
 const linea = (src, re) => { const l = src.split('\n').find(x => re.test(x)); if (!l) throw Error('no encontrado ' + re); return l; };
-const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS'];
+const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'fmtFecha', 'rutasDiaSel', 'rutasDiaGuardar', 'saleDiaPorRegla', 'saleDia', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS'];
 const piezas = consts.map(n => linea(app, new RegExp(`^const ${n} = `)));
 piezas.push(linea(app, /^function cabe\(/), linea(app, /^function totalesDe\(/), linea(app, /^function sugerenciaAnexo\(/));
 piezas.push(app.slice(app.indexOf('const prefijoViaje ='), app.indexOf('const claroHex =')));   // código del viaje (7R-01)

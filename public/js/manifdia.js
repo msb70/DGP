@@ -47,7 +47,7 @@ function mdColgroup(anchos) {
   return '<colgroup>' + anchos.map(x => `<col style="width:${(x == null ? resto : x).toFixed(1)}%">`).join('') + '</colgroup>';
 }
 /* Fecha de entrega legible en el encabezado impreso: «viernes, 28 de noviembre de 2026 (2026-11-28)». */
-const mdFechaTxt = f => { if (!f) return '—'; try { return new Date(f + 'T12:00:00').toLocaleDateString('es-PA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ` (${f})`; } catch (e) { return f; } };
+const mdFechaTxt = f => f ? fechaLarga(f) : '—';   // 8-dic: dd/mm/aaaa
 // 7-dic (Miguel): monto en dólares que carga el camión (con ITBMS); alc = solo esas facturas (manifiesto adicional)
 const mdValor = (c, alc = null) => S.pedidos.filter(p => c.rutas.some(r => r.id === p.ruta_id) && (!alc || alc.has(p.id))).reduce((t, p) => t + (+p.valor || 0), 0);
 const mdUsd = v => '$' + fmt(v);
@@ -59,7 +59,7 @@ function renderManifDia() {
   const sel = $('md-fecha'); if (!sel) return;
   const fechas = mdFechas();
   if (!MD.fecha || !fechas.includes(MD.fecha)) MD.fecha = fechas.includes(hoy()) ? hoy() : (fechas[0] || '');
-  sel.innerHTML = fechas.length ? fechas.map(f => `<option value="${f}">${f}${f === hoy() ? ' (hoy)' : ''}</option>`).join('') : '<option value="">Sin rutas publicadas</option>';
+  sel.innerHTML = fechas.length ? fechas.map(f => `<option value="${f}">${fmtFecha(f)}${f === hoy() ? ' (hoy)' : ''}</option>`).join('') : '<option value="">Sin rutas publicadas</option>';
   sel.value = MD.fecha;
   const cams = mdCamiones(MD.fecha);
   if (!cams.length) { $('md-cams').innerHTML = '<div class="empty">Aprueba y publica las rutas en Planificación para generar el manifiesto del día.</div>'; $('md-total').innerHTML = ''; return; }
@@ -85,7 +85,7 @@ function renderManifDia() {
   document.querySelectorAll('[data-mdarmar]').forEach(x => x.onclick = () => { const c = cams.find(c => c.id === x.dataset.mdarmar); mdArmar(c, MD.arm[c.id]); });
   const adicDe = id => { for (const c of cams) { const a = mdAdics(c).find(x => x.id === id); if (a) return [c, a]; } return []; };
   document.querySelectorAll('[data-mdadic]').forEach(x => x.onclick = () => { const [c, a] = adicDe(x.dataset.mdadic); if (c) mdArmar(c, a); });
-  document.querySelectorAll('[data-mdadicprint]').forEach(x => x.onclick = () => { const [c, a] = adicDe(x.dataset.mdadicprint); if (c) { mdPrint(mdHtmlCamion(c, a)); DB.audit('manifiestos', 'impresion', `Manifiesto adicional #${a.numero} ${MD.fecha} · ${c.v.placa}`, ACTOR, false, c.id); } });
+  document.querySelectorAll('[data-mdadicprint]').forEach(x => x.onclick = () => { const [c, a] = adicDe(x.dataset.mdadicprint); if (c) { mdPrint(mdHtmlCamion(c, a)); DB.audit('manifiestos', 'impresion', `Manifiesto adicional #${a.numero} ${fmtFecha(MD.fecha)} · ${c.v.placa}`, ACTOR, false, c.id); } });
   document.querySelectorAll('[data-mdnuevoadic]').forEach(x => x.onclick = () => mdNuevoAdicional(cams.find(c => c.id === x.dataset.mdnuevoadic)));
   if (MD.armFecha !== MD.fecha) mdCargarArmados();
 }
@@ -138,7 +138,7 @@ async function mdAsignarArmador(c, nombre) {
     if (!nombre && a) { if (a.estado !== 'asignado') return toast('Ya empezó el armado: no se puede quitar el armador'); await DB.update('armados', { id: a.id }, { armador: '(sin asignar)', updated_at: new Date().toISOString() }); }
     else if (a) { await DB.update('armados', { id: a.id }, { armador: nombre, asignado_por: ACTOR, updated_at: new Date().toISOString() }); }
     else if (nombre) await DB.insert('armados', [{ id: DB.uuid(), fecha: MD.fecha, vehiculo_id: c.id, numero: 1, armador: nombre, asignado_por: ACTOR, estado: 'asignado', sacado: {}, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }]);
-    await DB.audit('armados', 'armador_asignado', `${MD.fecha} · ${c.v.placa}: ${nombre || 'sin armador'}`, ACTOR, false, c.id);
+    await DB.audit('armados', 'armador_asignado', `${fmtFecha(MD.fecha)} · ${c.v.placa}: ${nombre || 'sin armador'}`, ACTOR, false, c.id);
   } catch (e) { return toast('No se pudo asignar: ' + (e.message || e)); }
   toast(nombre ? `${c.v.placa}: arma ${nombre}` : 'Armador quitado'); MD.armFecha = null; mdCargarArmados();
 }
@@ -147,7 +147,7 @@ function mdArmar(c, a) {
   const adic = (+a.numero || 1) > 1; const alc = mdAlcance(c, a);
   const K = mdConsolidar(c.rutas, r => r.id, alc); const sac = Object.assign({}, a.sacado || {}); const fin = a.estado === 'terminado';
   const facsTxt = S.pedidos.filter(p => alc.has(p.id)).map(p => esc(p.numero_factura || p.numero_so)).join(', ');
-  modal(`<div class="hd"><div><h2>${adic ? `Manifiesto adicional #${a.numero}` : 'Armado'} · ${esc(c.v.placa || '')} <span class="mini">${esc(c.v.nombre || '')}</span></h2>${adic ? `<div class="mini">Facturas: <b>${facsTxt}</b></div>` : ''}<div class="mini">Armador: <b>${esc(a.armador)}</b> · ${esc(MD.fecha)} · ${K.filas.length} SKUs · ${mdN(K.total)} unidades · ${c.rutas.map(r => esc(r.codigo)).join(', ')}</div></div></div>
+  modal(`<div class="hd"><div><h2>${adic ? `Manifiesto adicional #${a.numero}` : 'Armado'} · ${esc(c.v.placa || '')} <span class="mini">${esc(c.v.nombre || '')}</span></h2>${adic ? `<div class="mini">Facturas: <b>${facsTxt}</b></div>` : ''}<div class="mini">Armador: <b>${esc(a.armador)}</b> · ${esc(fmtFecha(MD.fecha))} · ${K.filas.length} SKUs · ${mdN(K.total)} unidades · ${c.rutas.map(r => esc(r.codigo)).join(', ')}</div></div></div>
     ${fin ? '' : `<div class="row" style="margin-bottom:8px"><input id="ma-scan" placeholder="Escanear código de barras o SKU (Enter): marca sacado el total" style="flex:1;font-family:var(--mono)"><button class="btn sec sm" id="ma-cam" type="button">📷 Cámara</button></div><div id="ma-cambox"></div>`}
     ${fin ? '' : '<div class="row" style="margin-bottom:6px;gap:6px"><button class="btn sec xs" id="ma-todo" type="button">✓ Marcar todo sacado</button><button class="btn sec xs" id="ma-cero" type="button">Desmarcar todo</button><span class="mini">Luego corrige solo lo que no cuadre.</span></div>'}
     <div class="tw" style="max-height:50vh;overflow:auto"><table class="vtab"><thead><tr><th>Ubic.</th><th>Artículo</th><th class="num">Manifiesto</th><th class="num">Sacado</th><th></th></tr></thead><tbody id="ma-tb"></tbody></table></div>
@@ -160,7 +160,7 @@ function mdArmar(c, a) {
     $('ma-tb').querySelectorAll('[data-ma]').forEach(inp => inp.onchange = () => { sac[K.filas[+inp.dataset.ma].sku] = Math.max(0, Math.round(+inp.value) || 0); draw(); });
     $('ma-tb').querySelectorAll('[data-maok]').forEach(b => b.onclick = () => { const x = K.filas[+b.dataset.maok]; sac[x.sku] = x.total; draw(); });
     const hechos = K.filas.filter(x => +(sac[x.sku] || 0) === x.total).length; const tot = K.filas.reduce((s2, x) => s2 + Math.min(+(sac[x.sku] || 0), x.total), 0);
-    $('ma-msg').innerHTML = `${hechos}/${K.filas.length} SKUs completos · ${mdN(tot)}/${mdN(K.total)} unidades sacadas${fin ? ` · <b>terminado ${a.fin_at ? new Date(a.fin_at).toLocaleString('es-PA') : ''}</b>` : ''}`;
+    $('ma-msg').innerHTML = `${hechos}/${K.filas.length} SKUs completos · ${mdN(tot)}/${mdN(K.total)} unidades sacadas${fin ? ` · <b>terminado ${a.fin_at ? fmtFechaHora(a.fin_at) : ''}</b>` : ''}`;
   };
   draw();
   if ($('ma-todo')) $('ma-todo').onclick = () => { K.filas.forEach(x => { sac[x.sku] = x.total; }); draw(); toast(`Marcados ${K.filas.length} SKUs con la cantidad del manifiesto`); };
@@ -176,7 +176,7 @@ function mdArmar(c, a) {
     const now = new Date().toISOString(); const patch = { sacado: sac, nota: nota || null, updated_at: now, estado: terminar ? 'terminado' : 'en_proceso' };
     if (!a.inicio_at) patch.inicio_at = now; if (terminar) patch.fin_at = now;
     if (!Array.isArray(a.pedidos)) patch.pedidos = [...alc];   // al empezar el armado, el manifiesto queda fijo con estas facturas
-    try { await DB.update('armados', { id: a.id }, patch); if (terminar) await DB.audit('armados', 'armado_terminado', `${MD.fecha} · ${c.v.placa}${adic ? ' · adicional #' + a.numero : ''}: armó ${a.armador}${dif.length ? ' · ' + dif.length + ' SKU con diferencia: ' + nota : ' · completo'}`, ACTOR, false, c.id); }
+    try { await DB.update('armados', { id: a.id }, patch); if (terminar) await DB.audit('armados', 'armado_terminado', `${fmtFecha(MD.fecha)} · ${c.v.placa}${adic ? ' · adicional #' + a.numero : ''}: armó ${a.armador}${dif.length ? ' · ' + dif.length + ' SKU con diferencia: ' + nota : ' · completo'}`, ACTOR, false, c.id); }
     catch (e) { return formError('ma-err', 'No se pudo guardar: ' + (e.message || e)); }
     Camara.cerrar(); $('modal-body').classList.remove('wide'); closeModal(); toast(terminar ? 'Armado terminado' : 'Avance guardado'); MD.armFecha = null; mdCargarArmados();
   };
@@ -197,7 +197,7 @@ function mdNuevoAdicional(c) {
     if (!ids.length) return formError('ad-err', 'Marca al menos una factura.'); if (!arm) return formError('ad-err', 'Elige el armador responsable.', 'ad-arm');
     const now = new Date().toISOString(); const row = { id: DB.uuid(), fecha: MD.fecha, vehiculo_id: c.id, numero: n, pedidos: ids, armador: arm, asignado_por: ACTOR, estado: 'asignado', sacado: {}, created_at: now, updated_at: now };
     try { await DB.insert('armados', [row]);
-      await DB.audit('armados', 'manifiesto_adicional', `${MD.fecha} · ${c.v.placa}: adicional #${n} con ${ids.length} factura(s) (${S.pedidos.filter(p => ids.includes(p.id)).map(p => p.numero_factura || p.numero_so).join(', ')}) · arma ${arm}`, ACTOR, false, c.id);
+      await DB.audit('armados', 'manifiesto_adicional', `${fmtFecha(MD.fecha)} · ${c.v.placa}: adicional #${n} con ${ids.length} factura(s) (${S.pedidos.filter(p => ids.includes(p.id)).map(p => p.numero_factura || p.numero_so).join(', ')}) · arma ${arm}`, ACTOR, false, c.id);
     } catch (e) { return formError('ad-err', 'No se pudo crear: ' + (e.message || e)); }
     closeModal(); toast(`Manifiesto adicional #${n} · arma ${arm}`);
     if (imprimir) mdPrint(mdHtmlCamion(c, row));
@@ -226,7 +226,7 @@ const mdConUbic = filas => filas.some(x => x.a.ubicacion);
 function mdHtmlTotal(cams) {
   const T = mdConsolidar(cams.flatMap(c => c.rutas), r => r.vehiculo_id); const n = cams.length;
   const wc = Math.min(8, 42 / Math.max(n, 1)); const U = mdConUbic(T.filas); // columna por camión; Ubic. solo si algún artículo la tiene
-  return `<div class="pp md tot"><div class="band" style="background:#0F172A"><div><div class="big">Manifiesto total</div>${esc(MD.fecha)} · ${n} camión(es)</div><div style="text-align:right"><div class="big">${mdN(T.total)}</div>${T.filas.length} SKUs · ${T.paquetes} paquetes · ${T.facturas} facturas · ${mdUsd(cams.reduce((t, c) => t + mdValor(c), 0))}</div></div>
+  return `<div class="pp md tot"><div class="band" style="background:#0F172A"><div><div class="big">Manifiesto total</div>${esc(fmtFecha(MD.fecha))} · ${n} camión(es)</div><div style="text-align:right"><div class="big">${mdN(T.total)}</div>${T.filas.length} SKUs · ${T.paquetes} paquetes · ${T.facturas} facturas · ${mdUsd(cams.reduce((t, c) => t + mdValor(c), 0))}</div></div>
    <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Camiones</b><span style="grid-column:2/-1">${cams.map(c => `<b>${esc(c.v.placa || '')}</b> · ${esc(mdConductores(c) || 'sin conductor')} · ${mdUsd(mdValor(c))} (${c.rutas.map(r => esc(r.codigo)).join(', ')})`).join('<br>')}</span></div>
    <table>${mdColgroup([...(U ? [5] : []), 13, null, ...cams.map(() => wc), 7, 6.5])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th>${cams.map(c => `<th class="n pl">${esc(c.v.placa || '')}<br><span style="font-weight:400;font-size:7pt">${esc((mdConductores(c) || '').split(' ')[0])}</span></th>`).join('')}<th class="n">Total</th><th>Sacado</th></tr></thead>
    <tbody>${T.filas.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td class="nw">${esc(x.sku)}</td><td>${esc(x.a.nombre || '')}</td>${cams.map(c => `<td class="n">${x.por[c.id] ? mdN(x.por[c.id]) : ''}</td>`).join('')}<td class="n"><b>${mdN(x.total)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('')}</tbody>
@@ -239,7 +239,7 @@ function mdHtmlCamion(c, a = null) {
   const K = mdConsolidar(c.rutas, r => r.id, alc); const varios = c.rutas.length > 1; const U = mdConUbic(K.filas);
   const col = varios ? '#0F172A' : rutaColor(c.rutas[0]); const txt = !varios && claro(col) ? 'color:#000' : '';
   const facsRuta = r => S.pedidos.filter(p => p.ruta_id === r.id && alc.has(p.id)).map(mdEtq).filter(Boolean);
-  return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(c.v.placa || '—')}</div>${adic ? `MANIFIESTO ADICIONAL #${a.numero}` : hayAdic ? 'Manifiesto principal' : 'Manifiesto por camión'} · ${esc(MD.fecha)} · ${esc(c.v.nombre || '')}</div><div style="text-align:right"><div class="big">${mdN(K.total)}</div>${K.filas.length} SKUs · ${K.paquetes} paquetes · ${K.facturas} facturas · ${c.rutas.length} ${varios ? 'viajes' : 'viaje'}<br><b>${mdUsd(mdValor(c, alc))}</b> · ${esc(mdConductores(c) || 'sin conductor')}</div></div>
+  return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(c.v.placa || '—')}</div>${adic ? `MANIFIESTO ADICIONAL #${a.numero}` : hayAdic ? 'Manifiesto principal' : 'Manifiesto por camión'} · ${esc(fmtFecha(MD.fecha))} · ${esc(c.v.nombre || '')}</div><div style="text-align:right"><div class="big">${mdN(K.total)}</div>${K.filas.length} SKUs · ${K.paquetes} paquetes · ${K.facturas} facturas · ${c.rutas.length} ${varios ? 'viajes' : 'viaje'}<br><b>${mdUsd(mdValor(c, alc))}</b> · ${esc(mdConductores(c) || 'sin conductor')}</div></div>
    <div class="meta"><b>Fecha de entrega</b><span style="grid-column:2/-1"><b>${esc(mdFechaTxt(MD.fecha))}</b></span><b>Conductor</b><span>${esc(mdConductores(c) || '—')}</span><b>Ayudante</b><span>${esc(mdAyudantes(c) || '—')}</span><b>Armador</b><span>${esc((arm || {}).armador || '—')}</span><b>Monto $</b><span><b>${mdUsd(mdValor(c, alc))}</b> (con ITBMS)</span>
    <b>Rutas</b><span style="grid-column:2/-1">${c.rutas.map(r => `${esc(r.codigo)} ${esc(r.color_nombre || zona(r.zona_codigo).nombre || '')} (${facsRuta(r).length} paq.)`).join(' · ')}</span></div>
    <table>${mdColgroup([...(U ? [6] : []), 15, null, ...(varios ? c.rutas.map(() => Math.min(8, 30 / c.rutas.length)) : []), 8, 7])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th>${varios ? c.rutas.map(r => `<th class="n">${esc(r.codigo)}</th>`).join('') : ''}<th class="n">Total</th><th>Sacado</th></tr></thead>
@@ -251,7 +251,7 @@ function mdHtmlCamion(c, a = null) {
 function mdImprimir(cams, conTotal) {
   cams = (cams || []).filter(Boolean); if (!cams.length) return toast('Marca al menos un camión');
   mdPrint((conTotal ? mdHtmlTotal(cams) : '') + cams.map(c => mdHtmlCamion(c) + mdAdics(c).map(a => mdHtmlCamion(c, a)).join('')).join(''));
-  DB.audit('manifiestos', 'impresion', `Manifiesto del día ${MD.fecha}: ${conTotal ? 'total + ' : ''}${cams.map(c => c.v.placa).join(', ')}`, ACTOR, false);
+  DB.audit('manifiestos', 'impresion', `Manifiesto del día ${fmtFecha(MD.fecha)}: ${conTotal ? 'total + ' : ''}${cams.map(c => c.v.placa).join(', ')}`, ACTOR, false);
 }
 // ===================== DETALLE POR CLIENTE Y FACTURA (impresión) =====================
 /* Filas de entrega de una ruta, agrupadas por cliente en orden de entrega (igual que la pantalla «Detalle por cliente y factura»). */
@@ -279,13 +279,13 @@ function mdHtmlDetalle(rutas, titulo, sub) {
 }
 function mdImprimirDetalleRuta() {
   const r = S.rutas.find(x => x.id === $('m-ruta').value); if (!r || !S.manifiestos.some(m => m.ruta_id === r.id)) return toast('Elige una ruta publicada');
-  mdPrint(mdHtmlDetalle([r], `Entregas ${r.codigo}`, `Detalle por cliente y factura · ${r.fecha || ''} · ${zona(r.zona_codigo).nombre || ''}`));
+  mdPrint(mdHtmlDetalle([r], `Entregas ${r.codigo}`, `Detalle por cliente y factura · ${fmtFecha(r.fecha || '')} · ${zona(r.zona_codigo).nombre || ''}`));
   DB.audit('manifiestos', 'impresion', `Detalle por cliente y factura: ${r.codigo}`, ACTOR, false, r.id);
 }
 function mdImprimirDetalleCamiones() {
   const cams = mdMarcados(); if (!cams.length) return toast('Marca al menos un camión');
-  mdPrint(cams.map(c => mdHtmlDetalle(c.rutas, c.v.placa || '—', `Detalle por cliente y factura · ${MD.fecha} · ${c.rutas.length} ${c.rutas.length > 1 ? 'viajes' : 'viaje'}`)).join(''));
-  DB.audit('manifiestos', 'impresion', `Detalle por cliente y factura ${MD.fecha}: ${cams.map(c => c.v.placa).join(', ')}`, ACTOR, false);
+  mdPrint(cams.map(c => mdHtmlDetalle(c.rutas, c.v.placa || '—', `Detalle por cliente y factura · ${fmtFecha(MD.fecha)} · ${c.rutas.length} ${c.rutas.length > 1 ? 'viajes' : 'viaje'}`)).join(''));
+  DB.audit('manifiestos', 'impresion', `Detalle por cliente y factura ${fmtFecha(MD.fecha)}: ${cams.map(c => c.v.placa).join(', ')}`, ACTOR, false);
 }
 $('md-print-det').onclick = mdImprimirDetalleCamiones;
 // ===================== MANIFIESTO DE UNA FACTURA SUELTA (20-nov) =====================
@@ -296,7 +296,7 @@ function mdHtmlFactura(p) {
   const ls = S.lineas.filter(l => l.pedido_id === p.id).map(l => ({ sku: mdSku(l.sku), q: +l.cantidad_cajas || 0, a: S.articulos.find(a => mdSku(a.sku) === mdSku(l.sku)) || {} }))
     .sort((x, y) => (x.a.ubicacion || 'ZZZ').localeCompare(y.a.ubicacion || 'ZZZ') || x.sku.localeCompare(y.sku));
   const tot = ls.reduce((s, x) => s + x.q, 0); const U = ls.some(x => x.a.ubicacion); const seq = (S.paradas.find(s => s.pedido_id === p.id) || {}).secuencia;
-  return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(p.numero_factura || p.numero_so || '')}</div>Manifiesto de factura · ${esc(r.codigo || 'sin ruta')} ${esc(r.color_nombre || '')} · ${esc(r.fecha || MD.fecha || '')}</div><div style="text-align:right"><div class="big">${mdN(tot)}</div>${ls.length} SKUs · camión ${esc(v.placa || '—')}</div></div>
+  return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(p.numero_factura || p.numero_so || '')}</div>Manifiesto de factura · ${esc(r.codigo || 'sin ruta')} ${esc(r.color_nombre || '')} · ${esc(fmtFecha(r.fecha || MD.fecha || ''))}</div><div style="text-align:right"><div class="big">${mdN(tot)}</div>${ls.length} SKUs · camión ${esc(v.placa || '—')}</div></div>
    <div class="meta"><b>Cliente</b><span>${esc(c.nombre || '')} ${c.codigo ? '(' + esc(c.codigo) + ')' : ''}</span><b>Orden</b><span>${esc(String(p.numero_so || '').split(' · ')[0])}</span><b>Paquete</b><span>${esc(mdPaq(p) || '—')}</span><b>Entrega</b><span style="grid-column:2/-1">${esc(String(d.direccion || c.direccion || '').slice(0, 200))}${seq ? ` · parada ${seq}` : ''}</span>
    <b>Conductor</b><span>${esc(r.conductor || '—')}${r.ayudante ? ' · ayudante ' + esc(r.ayudante) : ''}</span><b>Valor</b><span>B/. ${fmt(p.valor)}</span></div>
    <table>${mdColgroup([...(U ? [7] : []), 15, null, 9, 8])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>SKU</th><th>Artículo</th><th class="n">Cantidad</th><th>Sacado</th></tr></thead>
@@ -333,7 +333,7 @@ function mdQuitarFactura() {
   if (!P.length) return toast('No hay facturas en rutas de esta fecha');
   const rOf = p => S.rutas.find(x => x.id === p.ruta_id) || {};
   // 3-dic-2026 (demo): con todas las facturas ya salidas, o buscando una que ya salió, el error era un genérico «Elige la factura»
-  if (!P.some(p => editable(rOf(p)))) return toast(`Todas las facturas del ${MD.fecha} ya salieron de bodega: las devuelve el conductor como «no entregada».`);
+  if (!P.some(p => editable(rOf(p)))) return toast(`Todas las facturas del ${fmtFecha(MD.fecha)} ya salieron de bodega: las devuelve el conductor como «no entregada».`);
   const txt = p => { const r = rOf(p); const c = cli(p.cliente_id) || {}; return `${p.numero_factura || p.numero_so} · ${c.nombre || ''} · ${r.codigo || ''} ${(veh(r.vehiculo_id) || {}).placa || ''}${editable(r) ? '' : ' · YA SALIÓ'}`; };
   const manana = sumarDias(MD.fecha || hoy(), 1);
   modal(`<h2>Quitar una factura del manifiesto</h2><p class="mini" style="margin-top:0">La factura sale del camión: se rehacen la ruta, el manifiesto y los paquetes, y se avisa al conductor para que retire la mercancía del área. Queda programada para el día que elijas.</p>
@@ -371,19 +371,19 @@ function mdQuitarFactura() {
     const fac = p.numero_factura || p.numero_so; const v = veh(r.vehiculo_id) || {}; const arm = MD.arm[r.vehiculo_id];
     $('mq-ok').disabled = true;
     try {
-      await DB.update('pedidos', { id: p.id }, { ruta_id: null, estado: 'diferido', fecha_programada: f, causa: `Quitada de ${r.codigo} (${MD.fecha}) por ${ACTOR}: ${causa}${f ? ' · se entrega el ' + f : ' · sin fecha'}`, updated_at: new Date().toISOString() });
+      await DB.update('pedidos', { id: p.id }, { ruta_id: null, estado: 'diferido', fecha_programada: f, causa: `Quitada de ${r.codigo} (${fmtFecha(MD.fecha)}) por ${ACTOR}: ${causa}${f ? ' · se entrega el ' + fmtFecha(f) : ' · sin fecha'}`, updated_at: new Date().toISOString() });
       await loadAll(); const rr = S.rutas.find(x => x.id === r.id); if (rr) await rehacerRuta(rr, `factura ${fac} quitada del manifiesto`);
-      if (r.conductor) await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo}: sale ${fac}`, `${fac} (${(cli(p.cliente_id) || {}).nombre || ''}) ya no va en tu viaje ${r.codigo}${f ? ': se entrega el ' + f : ''}. Retira su mercancía del área ${r.color_nombre || ''} y devuélvela a bodega.`, 'factura quitada del manifiesto', r.id);
+      if (r.conductor) await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo}: sale ${fac}`, `${fac} (${(cli(p.cliente_id) || {}).nombre || ''}) ya no va en tu viaje ${r.codigo}${f ? ': se entrega el ' + fmtFecha(f) : ''}. Retira su mercancía del área ${r.color_nombre || ''} y devuélvela a bodega.`, 'factura quitada del manifiesto', r.id);
       if (arm && arm.estado !== 'asignado') await DB.alerta('cambios', 'media', `${v.placa || r.codigo}: ${fac} salió del manifiesto con el armado en curso`, `Avisar a ${arm.armador}: devolver a su ubicación lo que ya sacó de ${fac}.`, 'ruta', arm.armador);
-      await DB.audit('pedidos', 'quitada_manifiesto', `${fac} (${p.numero_so}) sale de ${r.codigo} ${v.placa || ''} · ${MD.fecha} · causa: ${causa} · ${f ? 'programada para ' + f : 'vuelve a pendientes sin fecha'}`, ACTOR, false, p.id);
+      await DB.audit('pedidos', 'quitada_manifiesto', `${fac} (${p.numero_so}) sale de ${r.codigo} ${v.placa || ''} · ${fmtFecha(MD.fecha)} · causa: ${causa} · ${f ? 'programada para ' + fmtFecha(f) : 'vuelve a pendientes sin fecha'}`, ACTOR, false, p.id);
     } catch (e) { $('mq-ok').disabled = false; return formError('mq-err', 'No se pudo quitar: ' + (e.message || e)); }
-    closeModal(); toast(`${fac} salió de ${r.codigo}${f ? ' · programada para el ' + f : ''}`); MD.armFecha = null; await loadAll(); render();
+    closeModal(); toast(`${fac} salió de ${r.codigo}${f ? ' · programada para el ' + fmtFecha(f) : ''}`); MD.armFecha = null; await loadAll(); render();
   };
 }
 $('md-quitar-fac').onclick = mdQuitarFactura;
 $('b-print-det').onclick = mdImprimirDetalleRuta;
 $('md-fecha').onchange = e => { MD.fecha = e.target.value; MD.excl.clear(); renderManifDia(); };
-$('md-print-total').onclick = () => { const c = mdMarcados(); if (!c.length) return toast('Marca al menos un camión'); mdPrint(mdHtmlTotal(c)); DB.audit('manifiestos', 'impresion', `Manifiesto total ${MD.fecha}: ${c.map(x => x.v.placa).join(', ')}`, ACTOR, false); };
+$('md-print-total').onclick = () => { const c = mdMarcados(); if (!c.length) return toast('Marca al menos un camión'); mdPrint(mdHtmlTotal(c)); DB.audit('manifiestos', 'impresion', `Manifiesto total ${fmtFecha(MD.fecha)}: ${c.map(x => x.v.placa).join(', ')}`, ACTOR, false); };
 $('md-print-cam').onclick = () => mdImprimir(mdMarcados(), false);
 $('md-print-todo').onclick = () => mdImprimir(mdMarcados(), true);
 renderManifDia();

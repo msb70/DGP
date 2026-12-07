@@ -24,7 +24,7 @@ function qrData(text) { try { const d = document.createElement('div'); new QRCod
 function descargarCSV(nombre, filas) { const t = '﻿' + Papa.unparse(filas); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t], { type: 'text/csv;charset=utf-8' })); a.download = nombre; a.click(); }
 
 // ===================== PICKING MASIVO =====================
-function rutasPk() { const todas = $('pk-filtro') && $('pk-filtro').value === 'todas'; return S.rutas.filter(r => todas || r.estado !== 'simulada').filter(r => !['cerrada', 'conciliada'].includes(r.estado)).sort((a, b) => a.codigo.localeCompare(b.codigo)); }
+function rutasPk() { const todas = $('pk-filtro') && $('pk-filtro').value === 'todas'; const F = fechaFiltro('pk-fecha'); return S.rutas.filter(r => enFecha(r, F) && (todas || r.estado !== 'simulada')).filter(r => !['cerrada', 'conciliada'].includes(r.estado)).sort((a, b) => a.codigo.localeCompare(b.codigo)); }
 function matrizPicking(rutas) {
   const m = {}; const tot = {}; const fac = {};
   rutas.forEach(r => { tot[r.id] = 0; const ps = S.pedidos.filter(p => p.ruta_id === r.id); fac[r.id] = ps.length; ps.forEach(p => S.lineas.filter(l => l.pedido_id === p.id).forEach(l => { m[l.sku] = m[l.sku] || {}; m[l.sku][r.id] = (m[l.sku][r.id] || 0) + +l.cantidad_cajas; tot[r.id] += +l.cantidad_cajas; })); });
@@ -49,7 +49,7 @@ function renderPicking() {
   document.querySelectorAll('[data-area]').forEach(b => b.onclick = () => marcarArea(b.dataset.area));
 }
 function htmlPickingMasivo() {
-  const rutas = rutasPk(); const M = matrizPicking(rutas); const f = new Date().toLocaleDateString('es-PA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const rutas = rutasPk(); const M = matrizPicking(rutas); const f = fechaLarga(fechaFiltro('pk-fecha') || hoy());
   return `<div class="pp"><h2 style="margin:0">DGP · Lista de picking masivo por ruta</h2><div>${esc(S.bodega ? S.bodega.nombre : '')} · ${f} · ${M.gran} cajas · ${rutas.length} rutas</div>
   <table><thead><tr><th>Ubic.</th><th>SKU</th><th>Artículo</th>${rutas.map(r => `<th class="rc" style="background:${rutaColor(r)};${claro(rutaColor(r)) ? 'color:#000' : ''}">${r.codigo}<br>${esc(rutaColorN(r))}</th>`).join('')}<th class="n">Total</th><th>✓</th></tr></thead>
   <tbody>${M.filas.map(x => `<tr><td>${esc(x.a.ubicacion || '')}</td><td>${x.sku}</td><td>${esc(x.a.nombre || '')}</td>${rutas.map(r => `<td class="c">${x.por[r.id] || ''}</td>`).join('')}<td class="n"><b>${x.total}</b></td><td><span class="chk"></span></td></tr>`).join('')}</tbody>
@@ -119,8 +119,8 @@ function renderVerif() {
   const rutas = todas.filter(r => r.fecha === F).sort((a, b) => a.codigo.localeCompare(b.codigo));
   const pend = rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado));
   const otrosDias = [...new Set(pendT.filter(r => r.fecha !== F).map(r => r.fecha))].sort();
-  if ($('vf-fecha-nota')) $('vf-fecha-nota').innerHTML = otrosDias.length ? `Pendientes de verificar en otros días: ${otrosDias.map(d => `<a href="#" data-vfdia="${d}">${d}</a>`).join(', ')}` : '';
-  sel.innerHTML = rutas.map(r => `<option value="${r.id}">${r.codigo} · ${esc(rutaColorN(r))} · ${(veh(r.vehiculo_id) || {}).placa} · ${esc(r.conductor || '')}${['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado) ? ' ✔✔' : listaParaSalir(r.id) ? ' ✔' : ''}</option>`).join('') || `<option value="">Sin rutas publicadas el ${F}</option>`;
+  if ($('vf-fecha-nota')) $('vf-fecha-nota').innerHTML = otrosDias.length ? `Pendientes de verificar en otros días: ${otrosDias.map(d => `<a href="#" data-vfdia="${d}">${fmtFecha(d)}</a>`).join(', ')}` : '';
+  sel.innerHTML = rutas.map(r => `<option value="${r.id}">${r.codigo} · ${esc(rutaColorN(r))} · ${(veh(r.vehiculo_id) || {}).placa} · ${esc(r.conductor || '')}${['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado) ? ' ✔✔' : listaParaSalir(r.id) ? ' ✔' : ''}</option>`).join('') || `<option value="">Sin rutas publicadas el ${fmtFecha(F)}</option>`;
   if (rutas.some(r => r.id === prev)) sel.value = prev; else if (pend[0]) sel.value = pend[0].id;
   const r = rutas.find(x => x.id === sel.value);
   if (!r) { if ($('vf-cobros')) $('vf-cobros').innerHTML = ''; if ($('vf-cambios')) $('vf-cambios').innerHTML = ''; $('vf-pasos').innerHTML = '<div class="empty" style="grid-column:1/-1">Publica las rutas para iniciar la verificación de salida.</div>'; $('vf-tb').innerHTML = ''; $('vf-acc').innerHTML = ''; $('vf-log').innerHTML = ''; pintarLiberarTodas(); pintarConductor(null); return; }
@@ -134,11 +134,12 @@ function renderVerif() {
     porVer ? `<button class="btn sm" id="vf-camion" title="Verifica todos los paquetes del camión a la vez, por producto">Verificar camión completo (${porVer})</button>` : '',
     ver ? `<button class="btn sm" id="vf-firmar">Firmar ${ver} verificados</button>` : '',
     fir ? `<button class="btn sm info" id="vf-books">Registrar ${fir} envíos en Books</button>` : '',
+    fir ? `<button class="btn sm sec" id="vf-sinzoho" title="Cuando Zoho no confirma los envíos: libera igualmente con autorización (queda auditado y en Alertas)">Liberar sin confirmar Zoho (${fir})…</button>` : '',
     `<button class="btn sm" id="vf-liberar" ${listaParaSalir(r.id) ? '' : 'disabled'}>Liberar ruta al conductor</button>`].join('');
   $('vf-tb').innerHTML = qs.map(q => { const p = pedPq(q); const c = cli(p.cliente_id) || {}; return `<tr><td class="code">${esc(q.numero)}${q.nota ? `<div class="mini">${esc(q.nota)}</div>` : ''}</td><td class="num">${seqDe(q) || '—'}</td><td><b>${esc(c.nombre)}</b><br><span class="mini">${esc(p.numero_factura)}${q.verificador ? ' · verificó ' + esc(q.verificador) + ' ' + hora(q.verificado_at) : ''}${q.books_shipment_id ? ' · Books ' + esc(q.books_shipment_id) : ''}</span></td><td class="num">${p.cajas}${+q.faltante_cajas ? `<br><span class="pill p-crit nodot">faltan ${q.faltante_cajas}</span>` : ''}</td><td>${pqPill(q.estado)}</td><td>${!sal && PQ_ORD.indexOf(q.estado) < 5 ? `<button class="btn ${PQ_ORD.indexOf(q.estado) >= 3 ? 'sec' : ''} xs" data-vq="${q.id}">${PQ_ORD.indexOf(q.estado) >= 3 ? 'Revisar' : 'Verificar'}</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="note">Sin paquetes.</td></tr>';
   const cods = new Set(qs.map(q => q.numero)); $('vf-log').innerHTML = S.auditoria.filter(a => (a.detalle || '').includes(r.codigo) || [...cods].some(n => (a.detalle || '').includes(n))).slice(0, 80).map(a => `<div><span>${hora(a.created_at)}</span> <b>${esc(a.accion)}</b> ${esc(a.detalle)} <span>· ${esc(a.actor || '')}</span></div>`).join('') || '<div><span>Sin movimientos.</span></div>';
   const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
-  on('vf-print', () => imprimirPaquetes([r.id])); on('vf-area', () => areaCargue(r.id)); on('vf-llamar', () => llamarVerificador(r.id)); on('vf-firmar', () => firmarTodos(r.id)); on('vf-camion', () => verificarCamion(r.id)); on('vf-books', () => registrarBooks(r.id)); on('vf-liberar', () => liberar(r.id)); pintarLiberarTodas(); pintarConductor(r); pintarCobrosVerif(r); pintarCambiosVerif(r);
+  on('vf-print', () => imprimirPaquetes([r.id])); on('vf-area', () => areaCargue(r.id)); on('vf-llamar', () => llamarVerificador(r.id)); on('vf-firmar', () => firmarTodos(r.id)); on('vf-camion', () => verificarCamion(r.id)); on('vf-books', () => registrarBooks(r.id)); on('vf-sinzoho', () => liberarSinZoho(r.id)); on('vf-liberar', () => liberar(r.id)); pintarLiberarTodas(); pintarConductor(r); pintarCobrosVerif(r); pintarCambiosVerif(r);
   document.querySelectorAll('[data-vq]').forEach(b => b.onclick = () => verificarPaquete(b.dataset.vq));
 }
 function firmaPad(cv) {
@@ -324,19 +325,47 @@ async function registrarBooks(rid) {
   await loadAll(); render();
 }
 
+/* 8-dic-2026 (Miguel): si Zoho no pudo confirmar los envíos (error, caída, paquete ya empacado distinto…), la ruta se puede liberar
+   igualmente con autorización explícita y motivo. Los paquetes firmados pasan a «registrado» SIN envío de Zoho (books_shipment_id
+   vacío, books_error con la autorización): queda en la auditoría y una alerta para registrar el envío en Zoho a mano. */
+async function liberarSinZoho(rid) {
+  if (!exige('verificar')) return; const r = S.rutas.find(x => x.id === rid); if (!r) return;
+  const qs = S.paquetes.filter(q => q.ruta_id === rid && q.estado === 'firmado'); const resto = S.paquetes.filter(q => q.ruta_id === rid && PQ_ORD.indexOf(q.estado) < PQ_ORD.indexOf('firmado'));
+  if (!qs.length) return toast('No hay paquetes firmados pendientes de confirmar en Zoho');
+  if (resto.length) return toast(`${r.codigo}: faltan ${resto.length} paquete(s) por verificar o firmar. Eso no se puede saltar.`);
+  modal(`<h2>Liberar ${esc(r.codigo)} sin confirmar Zoho</h2>
+    <div class="alert warn" style="margin:8px 0"><span class="dot"></span><div><b>${qs.length} ${qs.length === 1 ? 'envío' : 'envíos'} sin confirmar en Zoho</b><div class="mini">${qs.map(q => esc(q.numero)).join(', ')}. La ruta sale igual; los envíos quedan pendientes de registrar en Zoho a mano (se crea una alerta).</div></div></div>
+    <label class="f">Motivo *<input id="sz-nota" maxlength="200" placeholder="Ej.: Zoho no responde, el camión no puede esperar"></label>
+    <label class="mini" style="display:block;margin-top:8px"><input type="checkbox" id="sz-ok"> Autorizo liberar la ruta sin la confirmación de Zoho (queda a mi nombre en la auditoría)</label>
+    <div class="form-err" id="sz-err" hidden></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="sz-go">Liberar</button></div>`);
+  $('sz-go').onclick = async () => {
+    const nota = $('sz-nota').value.trim(); if (nota.length < 3) return formError('sz-err', 'Escribe el motivo.', 'sz-nota');
+    if (!$('sz-ok').checked) return formError('sz-err', 'Marca la autorización.', 'sz-ok');
+    $('sz-go').disabled = true; const now = new Date().toISOString(); const txt = `Sin confirmar en Zoho: liberado con autorización de ${ACTOR} el ${fmtFecha(now.slice(0, 10))} · ${nota}`;
+    try {
+      for (const q of qs) await DB.update('paquetes', { id: q.id }, { estado: 'registrado', books_registrado_at: now, books_registrado_por: ACTOR, books_error: txt.slice(0, 500) });
+      await DB.audit('paquetes', 'liberado_sin_zoho', `${r.codigo}: ${qs.length} envíos sin confirmar en Zoho (${qs.map(q => q.numero).join(', ')}) · autorizó ${ACTOR} · motivo: ${nota}`, ACTOR, false, rid);
+      await DB.alerta('zoho', 'alta', `${r.codigo}: ${qs.length} envíos por registrar en Zoho a mano`, `Liberada sin confirmación de Zoho por ${ACTOR} (${nota}). Paquetes: ${qs.map(q => q.numero).join(', ')}.`.slice(0, 900), 'ruta', 'Verificador');
+    } catch (e) { $('sz-go').disabled = false; return formError('sz-err', 'No se pudo marcar: ' + (e.message || e)); }
+    closeModal(); await loadAll(); await liberar(rid);
+  };
+}
+
 // ===================== GESTIÓN DOCUMENTAL =====================
 function renderGD() {
-  const rutas = S.rutas.filter(r => r.estado !== 'simulada').sort((a, b) => a.codigo.localeCompare(b.codigo)); const all = S.paquetes.filter(q => rutas.some(r => r.id === q.ruta_id));
+  const FG = fechaFiltro('gd-fecha');   // 8-dic: por fecha (por defecto hoy); vacío = todas
+  const rutas = S.rutas.filter(r => r.estado !== 'simulada' && enFecha(r, FG)).sort((a, b) => a.codigo.localeCompare(b.codigo)); const all = S.paquetes.filter(q => rutas.some(r => r.id === q.ruta_id));
   const enB = all.filter(q => q.estado === 'en_bodega');
   $('gd-kpis').innerHTML = [['Paquetes del día', all.length, `${rutas.length} rutas`], ['Firmados y en Books', all.filter(q => PQ_ORD.indexOf(q.estado) >= 5).length, `${all.filter(q => PQ_ORD.indexOf(q.estado) < 4).length} sin firmar`], ['Con encargado de bodega', enB.length, 'por entregar a Gestión Documental'], ['Entregados a GD', all.filter(q => q.estado === 'entregado_gd').length, `${S.actas.length} actas`]].map(k => `<div class="tile"><div class="l">${k[0]}</div><div class="v" style="font-size:24px">${k[1]}</div><div class="s">${k[2]}</div></div>`).join('');
   $('gd-entregar').disabled = !enB.length; const pendTodo = all.filter(q => ['registrado', 'en_bodega'].includes(q.estado)); $('gd-todo').disabled = !pendTodo.length; $('gd-todo').textContent = pendTodo.length ? `Entregar todo a Gestión Documental (${pendTodo.length})` : 'Entregar todo a Gestión Documental';
   $('gd-rutas').innerHTML = rutas.map(r => { const q = all.filter(x => x.ruta_id === r.id); const reg = q.filter(x => x.estado === 'registrado'); const sinF = q.filter(x => PQ_ORD.indexOf(x.estado) < 5); return `<div class="card flat veh" style="--vc:${rutaColor(r)};padding:10px 14px"><div class="hd" style="margin-bottom:4px"><div><span class="swatch" style="background:${rutaColor(r)}"></span><b>${r.codigo}</b> · ${esc(rutaColorN(r))} · ${esc(r.conductor || '')}<div class="mini">${q.length} paquetes · ${q.filter(x => x.estado === 'entregado_gd').length} en GD · ${q.filter(x => x.estado === 'en_bodega').length} con encargado${sinF.length ? ` · <b style="color:var(--crit)">${sinF.length} sin firmar/registrar</b>` : ''}</div></div>${reg.length ? `<button class="btn xs" data-gdr="${r.id}">Recibir ${reg.length} firmados</button>` : q.length && q.every(x => x.estado === 'entregado_gd') ? '<span class="pill p-ok">Completo</span>' : ''}</div></div>`; }).join('') || '<div class="empty">Sin rutas publicadas.</div>';
-  $('gd-actas').innerHTML = S.actas.map(a => `<tr><td class="code">${esc(a.numero)}</td><td>${hora(a.created_at)}</td><td>${esc(a.encargado)}</td><td>${esc(a.recibe)}</td><td class="num">${a.paquetes}</td><td class="mini">${esc((a.rutas || []).join(', '))}</td><td><button class="btn sec xs" data-acta="${a.id}">Imprimir</button></td></tr>`).join('') || '<tr><td colspan="7" class="note">Sin actas todavía.</td></tr>';
+  $('gd-actas').innerHTML = S.actas.filter(a => !FG || new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama' }).format(new Date(a.created_at)) === FG).map(a => `<tr><td class="code">${esc(a.numero)}</td><td>${hora(a.created_at)}</td><td>${esc(a.encargado)}</td><td>${esc(a.recibe)}</td><td class="num">${a.paquetes}</td><td class="mini">${esc((a.rutas || []).join(', '))}</td><td><button class="btn sec xs" data-acta="${a.id}">Imprimir</button></td></tr>`).join('') || '<tr><td colspan="7" class="note">Sin actas todavía.</td></tr>';
   document.querySelectorAll('[data-gdr]').forEach(b => b.onclick = () => recibirEncargado(b.dataset.gdr)); document.querySelectorAll('[data-acta]').forEach(b => b.onclick = () => imprimirActa(b.dataset.acta));
 }
 async function recibirEncargado(rid) { if (!exige('gd')) return; const r = S.rutas.find(x => x.id === rid); const qs = S.paquetes.filter(q => q.ruta_id === rid && q.estado === 'registrado'); const now = new Date().toISOString(); for (const q of qs) await DB.update('paquetes', { id: q.id }, { estado: 'en_bodega', encargado: ACTOR, recibido_encargado_at: now }); await DB.audit('paquetes', 'recibido_encargado', `${r.codigo}: ${ACTOR} recibió ${qs.length} paquetes firmados`, ACTOR, false, rid); toast(`${qs.length} paquetes recibidos`); await loadAll(); render(); }
 function entregarGD() {
-  const qs = S.paquetes.filter(q => q.estado === 'en_bodega'); const gd = S.personas.filter(p => p.rol === 'gestion_documental'); const rs = [...new Set(qs.map(q => (S.rutas.find(r => r.id === q.ruta_id) || {}).codigo))].sort();
+  const FG = fechaFiltro('gd-fecha'); const qs = S.paquetes.filter(q => q.estado === 'en_bodega' && enFecha(S.rutas.find(r => r.id === q.ruta_id) || {}, FG)); const gd = S.personas.filter(p => p.rol === 'gestion_documental'); const rs = [...new Set(qs.map(q => (S.rutas.find(r => r.id === q.ruta_id) || {}).codigo))].sort();
   modal(`<h2>Entrega a Gestión Documental</h2><div class="note" style="margin:6px 0 10px">${qs.length} paquetes firmados de ${rs.length} rutas (${rs.join(', ')}). Se genera un acta con la lista.</div>
   <label class="f">Recibe<select id="gd-rec">${gd.map(p => `<option>${esc(p.nombre)}</option>`).join('')}</select></label><label class="f" style="margin-top:8px">Observaciones<input id="gd-obs" placeholder="Opcional"></label>
   <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn sec" id="gd-x">Cancelar</button><button class="btn" id="gd-ok">Entregar y generar acta</button></div>`);
@@ -347,7 +376,7 @@ function entregarGD() {
 }
 function imprimirActa(id) {
   const a = S.actas.find(x => x.id === id); if (!a) return; const qs = S.paquetes.filter(q => q.acta_id === id).sort((x, y) => x.numero.localeCompare(y.numero));
-  imprimir(`<div class="pp"><h2 style="margin:0">DGP · Acta de entrega a Gestión Documental</h2><div class="meta"><b>Acta</b><span>${esc(a.numero)}</span><b>Fecha</b><span>${new Date(a.created_at).toLocaleString('es-PA')}</span><b>Entrega</b><span>${esc(a.encargado)} (encargado de bodega)</span><b>Recibe</b><span>${esc(a.recibe)}</span></div>
+  imprimir(`<div class="pp"><h2 style="margin:0">DGP · Acta de entrega a Gestión Documental</h2><div class="meta"><b>Acta</b><span>${esc(a.numero)}</span><b>Fecha</b><span>${fmtFechaHora(a.created_at)}</span><b>Entrega</b><span>${esc(a.encargado)} (encargado de bodega)</span><b>Recibe</b><span>${esc(a.recibe)}</span></div>
   <table><thead><tr><th>Ruta</th><th>Color</th><th>Paquete</th><th>Factura</th><th>Cliente</th><th>Verificador</th><th>Envío Books</th></tr></thead><tbody>${qs.map(q => { const r = S.rutas.find(x => x.id === q.ruta_id) || {}; const p = pedPq(q); return `<tr><td>${r.codigo || ''}</td><td>${esc(q.color_nombre || '')}</td><td>${esc(q.numero)}</td><td>${esc(p.numero_factura || '')}</td><td>${esc((cli(p.cliente_id) || {}).nombre || '')}</td><td>${esc(q.verificador || '')}</td><td>${esc(q.books_shipment_id || '')}</td></tr>`; }).join('')}</tbody><tfoot><tr><td colspan="7">Total: ${qs.length} paquetes firmados</td></tr></tfoot></table>
   ${a.observaciones ? `<p>Observaciones: ${esc(a.observaciones)}</p>` : ''}<div class="firmas"><div>Entrega: ${esc(a.encargado)}</div><div>Recibe: ${esc(a.recibe)}</div><div>Hora</div></div></div>`);
 }
@@ -362,7 +391,7 @@ function renderAvisos() {
 }
 
 // ===================== EVENTOS =====================
-$('pk-filtro').onchange = renderPicking;
+$('pk-filtro').onchange = renderPicking; ['pk-fecha', 'gd-fecha', 'f-fecha'].forEach(id => { const e = $(id); if (e) e.onchange = () => render(); });
 $('pk-print').onclick = () => { if (!rutasPk().length) return toast('Sin rutas'); imprimir(htmlPickingMasivo()); DB.audit('picking', 'impresion', `Lista de picking masivo impresa: ${rutasPk().map(r => r.codigo).join(', ')}`, ACTOR, false); };
 $('pk-print-sep').onclick = () => { if (!rutasPk().length) return toast('Sin rutas'); imprimir(htmlSeparacion()); };
 $('pk-paq').onclick = () => imprimirPaquetes(rutasPk().filter(r => r.estado !== 'simulada').map(r => r.id));
@@ -476,7 +505,7 @@ function pedirConductor(r, yLiberar) {
    en un solo paso y con una sola acta. Luego anima ruta por ruta (camión, viaje, conductor y nº de documentos). */
 function entregarTodoGD() {
   if (!exige('gd')) return;
-  const rutas = S.rutas.filter(r => r.estado !== 'simulada');
+  const rutas = S.rutas.filter(r => r.estado !== 'simulada' && enFecha(r, fechaFiltro('gd-fecha')));   // 8-dic: solo la fecha filtrada
   const qs = S.paquetes.filter(q => ['registrado', 'en_bodega'].includes(q.estado) && rutas.some(r => r.id === q.ruta_id));
   if (!qs.length) return toast('No hay paquetes firmados y registrados por entregar');
   const porRuta = rutas.map(r => ({ r, q: qs.filter(q => q.ruta_id === r.id) })).filter(x => x.q.length).sort((a, b) => a.r.codigo.localeCompare(b.r.codigo));

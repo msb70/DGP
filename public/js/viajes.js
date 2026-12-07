@@ -3,7 +3,7 @@
    ruta, camión, conductor/ayudante, horarios plan/real, km, entregas por resultado, facturas y valor, incidencias, combustible,
    peajes, costo y la bitácora de eventos de la app del conductor. Exporta a CSV. */
 const VJ = { desde: '', hasta: '', conductor: '', datos: null, abierto: null };
-const vjFecha = d => d ? new Date(d).toLocaleString('es-PA', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+const vjFecha = d => fmtFechaHora(d);   // 8-dic: dd/mm/aaaa
 const vjHora = d => d ? new Date(d).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' }) : '—';
 const vjDur = (a, b) => { if (!a || !b) return '—'; const m = Math.round((new Date(b) - new Date(a)) / 60000); return m < 0 ? '—' : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`; };
 const VJ_EST = { atendida: 'Entregada', parcial: 'Parcial', no_entregada: 'No entregada', pendiente: 'Pendiente', en_sitio: 'En sitio' };
@@ -44,7 +44,7 @@ async function renderViajes(recargar) {
   $('vj-kpis').innerHTML = [['Viajes', D.length, `${new Set(D.map(x => x.r.conductor)).size} conductor(es)`], ['Entregas', `${sum(x => x.ent.ok)} / ${sum(x => x.ent.total)}`, `${sum(x => x.ent.parcial)} parciales · ${sum(x => x.ent.no)} no entregadas`], ['Incidencias', sum(x => x.inc.length), `${sum(x => x.inc.filter(i => i.estado !== 'cerrada').length)} abiertas`], ['Km recorridos', Math.round(sum(x => +x.r.km_real || 0)).toLocaleString('es-PA'), `plan ${Math.round(sum(x => +x.r.km_plan || 0)).toLocaleString('es-PA')} km`]]
     .map(k => `<div class="tile"><div class="l">${k[0]}</div><div class="v" style="font-size:22px">${k[1]}</div><div class="s">${esc(k[2])}</div></div>`).join('');
   box.innerHTML = `<div class="tw"><table><thead><tr><th>Fecha</th><th>Conductor</th><th>Ruta</th><th>Camión</th><th>Estado</th><th>Salida → regreso</th><th class="num">Km</th><th class="num">Entregas</th><th class="num">Valor B/.</th><th class="num">Incid.</th><th class="num">Combust./peajes B/.</th><th></th></tr></thead><tbody>
-    ${D.map((x, i) => `<tr${VJ.abierto === i ? ' style="background:var(--surface2)"' : ''}><td class="code" style="white-space:nowrap">${esc(x.r.fecha || '')}</td><td><b>${esc(x.r.conductor || '—')}</b>${x.r.ayudante ? `<br><span class="mini">+ ${esc(x.r.ayudante)}</span>` : ''}</td>
+    ${D.map((x, i) => `<tr${VJ.abierto === i ? ' style="background:var(--surface2)"' : ''}><td class="code" style="white-space:nowrap">${esc(fmtFecha(x.r.fecha || ''))}</td><td><b>${esc(x.r.conductor || '—')}</b>${x.r.ayudante ? `<br><span class="mini">+ ${esc(x.r.ayudante)}</span>` : ''}</td>
       <td style="white-space:nowrap"><span class="swatch" style="background:${esc(x.r.color || x.v.color || '#64748B')}"></span><b>${esc(x.r.codigo)}</b><br><span class="mini">${esc(x.r.color_nombre || zona(x.r.zona_codigo).nombre || '')}</span></td>
       <td class="code" style="white-space:nowrap">${esc(x.v.placa || '')}<br><span class="mini">${esc(x.v.nombre || '')}</span></td><td>${rpill(x.r.estado)}</td>
       <td class="mini">${vjHora(x.r.salida_at)} → ${vjHora(x.r.llegada_at)}<br>${vjDur(x.r.salida_at, x.r.llegada_at)}</td>
@@ -80,6 +80,6 @@ function vjImprimir() {
   const D = VJ.datos || []; if (!D.length) return toast('No hay viajes para imprimir');
   const html = `<div class="pp md"><div class="band" style="background:#0F172A"><div><div class="big">Viajes ${VJ.conductor ? '· ' + esc(VJ.conductor) : 'por conductor'}</div>${esc(VJ.desde)} a ${esc(VJ.hasta)}</div><div style="text-align:right"><div class="big">${D.length}</div>viajes</div></div>
    <table>${mdColgroup([8, 14, 9, 9, null, 10, 6, 8, 8, 5])}<thead><tr><th>Fecha</th><th>Conductor</th><th>Ruta</th><th>Camión</th><th>Salida → regreso</th><th>Estado</th><th class="n">Km</th><th class="n">Entregas</th><th class="n">Valor</th><th class="n">Inc.</th></tr></thead>
-   <tbody>${D.map(x => `<tr><td>${esc(x.r.fecha)}</td><td>${esc(x.r.conductor || '')}</td><td>${esc(x.r.codigo)}</td><td>${esc(x.v.placa || '')}</td><td>${vjFecha(x.r.salida_at)} → ${vjHora(x.r.llegada_at)} (${vjDur(x.r.salida_at, x.r.llegada_at)})</td><td>${esc(x.r.estado)}</td><td class="n">${x.r.km_real != null ? f1(x.r.km_real) : '—'}</td><td class="n">${x.ent.ok}/${x.ent.total}</td><td class="n">${fmt(x.r.valor)}</td><td class="n">${x.inc.length}</td></tr>`).join('')}</tbody></table></div>`;
+   <tbody>${D.map(x => `<tr><td>${esc(fmtFecha(x.r.fecha))}</td><td>${esc(x.r.conductor || '')}</td><td>${esc(x.r.codigo)}</td><td>${esc(x.v.placa || '')}</td><td>${vjFecha(x.r.salida_at)} → ${vjHora(x.r.llegada_at)} (${vjDur(x.r.salida_at, x.r.llegada_at)})</td><td>${esc(x.r.estado)}</td><td class="n">${x.r.km_real != null ? f1(x.r.km_real) : '—'}</td><td class="n">${x.ent.ok}/${x.ent.total}</td><td class="n">${fmt(x.r.valor)}</td><td class="n">${x.inc.length}</td></tr>`).join('')}</tbody></table></div>`;
   if (typeof mdPrint === 'function') mdPrint(html); else imprimir(html);
 }

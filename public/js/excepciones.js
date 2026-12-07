@@ -88,7 +88,7 @@ async function aplicarResolucion(pedId, cliCoord) {
     if (!exige('pedidos.validar')) return;
     const fd = proximaSalida(zonaPed(p), planFecha());
     await DB.update('pedidos', { id: p.id }, { estado: 'diferido', ruta_id: null, fecha_programada: fd, causa: `Diferido al ${fechaLarga(fd)} (${motivo})` });
-    await DB.audit('pedidos', 'excepcion_resuelta', `${p.numero_so}: diferido al ${fd} · causa: ${txtCausa} · motivo original: ${p.causa || '—'}`, ACTOR, false, p.id);
+    await DB.audit('pedidos', 'excepcion_resuelta', `${p.numero_so}: diferido al ${fmtFecha(fd)} · causa: ${txtCausa} · motivo original: ${p.causa || '—'}`, ACTOR, false, p.id);
     closeModal(); toast(`${p.numero_so} diferido`); await loadAll(); render(); return;
   }
   // ubicación (solo si falta)

@@ -270,7 +270,7 @@ await prueba('Secuencia por ruta: cambio solo a camiones de la misma ruta y dife
   await admin.waitForFunction(() => /posterior/.test(document.getElementById('df-err')?.textContent || ''));
   await admin.fill('#df-fecha', destino); await admin.fill('#df-nota', 'cliente pide otro día (prueba)'); await admin.click('#df-ok');
   await hasta(() => sql(`select estado||'|'||coalesce(fecha_programada::text,'')||'|'||(ruta_id is null)::text from pedidos where id='${pid}'`) === `diferido|${destino}|true`, 15000, 'diferir no guardó la fecha');
-  await hasta(() => sql(`select count(*) from auditoria where entidad='pedidos' and accion='diferido' and detalle like '%diferida al ${destino}%'`) !== '0', 15000, 'diferir sin auditoría con la fecha');
+  await hasta(() => sql(`select count(*) from auditoria where entidad='pedidos' and accion='diferido' and detalle like '%diferida al ' || to_char('${destino}'::date,'DD/MM/YYYY') || '%'`) !== '0', 15000, 'diferir sin auditoría con la fecha');
 }, admin);
 // 4-dic-2026: Pedidos con el mismo día que Planificación; anexar y resolver excepciones solo a camiones de su ruta
 await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su ruta', async () => {
@@ -354,6 +354,17 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
     await admin.fill('#cs-nota', 'viaje liviano (prueba)'); await admin.check('#cs-ok'); await admin.click('#cs-go');
     await hasta(() => sql(`select count(*) from pedidos where id in ('${ids.join("','")}') and ruta_id='${d}'`) === String(ids.length), 20000, 'el viaje no se agregó con autorización');
     assert(sql(`select count(*) from auditoria where accion='capacidad_consentida' and detalle like 'Viaje %'`) !== '0', 'sin auditoría del viaje autorizado'); }
+  // 8-dic: fechas dd/mm/aaaa
+  assert(await admin.evaluate(() => fmtFecha('2026-12-08') === '08/12/2026' && /08\/12\/2026/.test(fechaLarga('2026-12-08'))), 'fmtFecha/fechaLarga no dan dd/mm/aaaa');
+  // 8-dic: diferir varios paquetes marcados con una misma fecha
+  const dv = await admin.evaluate(() => { const r = S.rutas.find(r => r.estado === 'simulada' && S.pedidos.filter(p => p.ruta_id === r.id).length >= 3); if (!r) return null; return { r: r.id, f: r.fecha, ids: S.pedidos.filter(p => p.ruta_id === r.id).slice(0, 2).map(p => p.id) }; });
+  if (dv) { const f2 = sql(`select ('${dv.f}'::date + 7)::text`);
+    await admin.evaluate(ids => diferirVarios(ids), dv.ids); await admin.waitForSelector('#dv-ok');
+    await admin.fill('#dv-fecha', f2); await admin.click('#dv-ok');
+    await hasta(() => sql(`select count(*) from pedidos where id in ('${dv.ids.join("','")}') and estado='diferido' and ruta_id is null and fecha_programada='${f2}'`) === '2', 20000, 'diferir varios no aplicó la misma fecha a los marcados'); }
+  // 8-dic: rutas del día elegibles a mano (agregar una que no es su día)
+  const rz = await admin.evaluate(() => { const F = planFecha(); const z = S.zonas.find(z => z.activa !== false && z.tipo !== 'retiro' && !saleDiaPorRegla(z, F)); if (!z) return null; const sel = new Set(S.zonas.filter(x => saleDiaPorRegla(x, F)).map(x => x.codigo)); sel.add(z.codigo); rutasDiaGuardar(F, sel); const ok = saleDia(z, F); rutasDiaGuardar(F, null); return { ok, vuelve: !saleDia(z, F) }; });
+  if (rz) assert(rz.ok && rz.vuelve, 'agregar/quitar rutas del día no cambia qué rutas salen');
   // Resolver excepción: solo camiones y viajes nuevos de su ruta
   const ex = sql(`select id from pedidos where estado='en_excepcion' and zona_codigo is not null limit 1`);
   if (ex) { await admin.evaluate(async id => { await loadAll(); resolverExcepcion(id); }, ex);
@@ -658,6 +669,9 @@ await prueba('Verificador cuenta, firma, registra (simulado) y libera la ruta', 
     await p.evaluate(rid => firmarTodos(rid), rid);
     await p.evaluate(() => { for (const id of ['ft-1', 'ft-2']) { const cv = document.getElementById(id); const b = cv.getBoundingClientRect(); const ev = (t, i) => cv.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, clientX: b.left + 10 + i * 9, clientY: b.top + 15 + (i % 4) * 7 })); ev('mousedown', 0); for (let i = 1; i < 14; i++) ev('mousemove', i); window.dispatchEvent(new MouseEvent('mouseup')); } });
     await p.click('#ft-ok'); await espera(800); if (await p.evaluate(() => document.getElementById('modal').classList.contains('on'))) { await p.screenshot({ path: path.join(OUT, 'firma.png') }); throw new Error('firma no aceptada: ' + await p.textContent('#toast')); } await p.waitForFunction(() => !document.getElementById('modal').classList.contains('on'));
+    // 8-dic: «Liberar sin confirmar Zoho» pide motivo y autorización (aquí se cancela; el flujo normal sigue)
+    await p.evaluate(rid => liberarSinZoho(rid), rid); await p.waitForSelector('#sz-go'); await p.click('#sz-go');
+    await p.waitForFunction(() => /motivo/i.test(document.getElementById('sz-err')?.textContent || '')); await p.evaluate(() => closeModal());
     await p.evaluate(async rid => { await registrarBooks(rid); await liberar(rid); }, rid);
   }, RID);
   assert(sql(`select count(*) from paquetes where ruta_id='${RID}' and (estado <> 'registrado' or books_shipment_id not like 'SIM-%' or firma_verificador is null)`) === '0', 'paquetes sin firmar/registrar');

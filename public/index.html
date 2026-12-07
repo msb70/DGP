@@ -78,7 +78,7 @@
       <div class="card" id="plan-compras" style="display:none;margin-bottom:16px"></div>
       <div class="row" id="plan-filtro" style="margin-bottom:10px;gap:8px;align-items:center"><b class="mini">Filtrar por cliente</b><input id="plan-cli" type="search" placeholder="Nombre, OV, paquete o factura" style="width:260px"><span class="note" id="plan-cli-n"></span></div>
       <div class="grid g2" id="plan-veh"></div>
-      <div class="card" style="margin-top:16px"><div class="hd"><h2>Secuencia por ruta</h2><span class="note" id="plan-note">Salida 07:00 · ETA incluye traslado por calle y tiempo de servicio por cliente</span></div><div id="plan-detail"><div class="empty">Genera la propuesta para ver la secuencia de paradas.</div></div></div>
+      <div class="card" style="margin-top:16px"><div class="hd"><h2>Secuencia por ruta</h2><span class="note" id="plan-note">Salida 07:00 · ETA incluye traslado por calle y tiempo de servicio por cliente</span></div><div id="plan-difbar" class="note warn" hidden style="position:sticky;top:0;z-index:5;margin-bottom:8px"></div><div id="plan-detail"><div class="empty">Genera la propuesta para ver la secuencia de paradas.</div></div></div>
     </section>
 
     <!-- MANIFIESTO -->
@@ -94,7 +94,7 @@
     <!-- PICKING MASIVO -->
     <section class="view" id="v-picking">
       <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Lista de picking masivo por ruta</h2><div class="sub">Total de cajas por artículo y por ruta para sacar la mercancía en masivo y separarla en el área del color de cada ruta. Después se imprime un paquete por factura con el color de su ruta (pasos 1 y 2).</div></div>
-        <div class="row"><label class="f">Rutas<select id="pk-filtro"><option value="pub">Publicadas</option><option value="todas">Incluir propuesta sin publicar</option></select></label><button class="btn sec" id="pk-csv">Exportar Excel (CSV)</button><button class="btn sec" id="pk-print">Imprimir lista masiva</button><button class="btn sec" id="pk-print-sep">Imprimir separación por ruta</button><button class="btn" id="pk-paq">Imprimir paquetes</button></div></div>
+        <div class="row"><label class="f">Fecha<input type="date" id="pk-fecha"></label><label class="f">Rutas<select id="pk-filtro"><option value="pub">Publicadas</option><option value="todas">Incluir propuesta sin publicar</option></select></label><button class="btn sec" id="pk-csv">Exportar Excel (CSV)</button><button class="btn sec" id="pk-print">Imprimir lista masiva</button><button class="btn sec" id="pk-print-sep">Imprimir separación por ruta</button><button class="btn" id="pk-paq">Imprimir paquetes</button></div></div>
         <div class="grid g4" id="pk-tiles"></div></div>
       <div class="card" style="margin-bottom:16px"><div class="hd"><h2>Consolidado: cajas por artículo × ruta</h2><span class="note" id="pk-note"></span></div><div class="tw"><table id="pk-tabla"></table></div></div>
       <div class="card"><div class="hd"><h2>Separación por color de ruta</h2><span class="note">Cada ruta con su lista; marca el área de color cuando la mercancía y los paquetes estén juntos</span></div><div class="grid g2" id="pk-rutas"></div></div>
@@ -114,7 +114,7 @@
 
     <!-- GESTIÓN DOCUMENTAL -->
     <section class="view" id="v-gd">
-      <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Entrega a Gestión Documental (paso 8)</h2><div class="sub">El encargado de bodega recibe los paquetes firmados de todas las rutas y los entrega a Gestión Documental con un acta. Ningún paquete queda sin dueño.</div></div><div class="row"><button class="btn sec" id="gd-entregar">Entregar lo recibido a Gestión Documental</button><button class="btn" id="gd-todo" disabled>Entregar todo a Gestión Documental</button></div></div><div class="grid g4" id="gd-kpis"></div></div>
+      <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Entrega a Gestión Documental (paso 8)</h2><div class="sub">El encargado de bodega recibe los paquetes firmados de todas las rutas y los entrega a Gestión Documental con un acta. Ningún paquete queda sin dueño.</div></div><div class="row"><label class="f">Fecha<input type="date" id="gd-fecha"></label><button class="btn sec" id="gd-entregar">Entregar lo recibido a Gestión Documental</button><button class="btn" id="gd-todo" disabled>Entregar todo a Gestión Documental</button></div></div><div class="grid g4" id="gd-kpis"></div></div>
       <div class="grid g2">
         <div class="card"><div class="hd"><h2>Paquetes firmados por ruta</h2></div><div id="gd-rutas" class="stack"></div></div>
         <div class="card"><div class="hd"><h2>Actas de entrega</h2></div><div class="tw"><table><thead><tr><th>Acta</th><th>Hora</th><th>Entrega</th><th>Recibe</th><th class="num">Paquetes</th><th>Rutas</th><th></th></tr></thead><tbody id="gd-actas"></tbody></table></div></div>
@@ -169,6 +169,7 @@
       <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Seguimiento en vivo</h2><div class="sub">Eventos que llegan desde la app del conductor: salida, check-in/out geolocalizado, entregas, parciales, incidencias y posición. Se actualiza automáticamente.</div></div><div class="row"><a class="btn sec" href="conductor.html" target="_blank">Abrir app del conductor</a></div></div>
         <div class="grid g4" id="seg-kpis"></div>
         <div class="row" style="margin-top:14px">
+          <label class="f">Fecha<input type="date" id="f-fecha" title="Vacío = todas las fechas"></label>
           <label class="f">Chofer<select id="f-chofer"><option value="">Todos</option></select></label>
           <label class="f">Ruta<select id="f-ruta"><option value="">Todas</option></select></label>
           <label class="f">Estado de ruta<select id="f-estado-ruta"><option value="">Todos</option><option value="publicada">Publicada</option><option value="en_cargue">En cargue</option><option value="liberada">Liberada</option><option value="en_ruta">En ruta</option><option value="cerrada">Cerrada</option><option value="conciliada">Conciliada</option></select></label>
@@ -269,23 +270,23 @@
 <script src="js/geo.js?v=3.0"></script>
 <script src="js/ai.js?v=3.1"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.47"></script>
+<script src="js/app.js?v=3.48"></script>
 <script src="js/flota.js?v=3.10"></script>
 <script src="js/rutas.js?v=1.0"></script>
-<script src="js/salida.js?v=3.12.1"></script>
-<script src="js/manifdia.js?v=1.8"></script>
-<script src="js/excepciones.js?v=1.7.1"></script>
-<script src="js/viajes.js?v=1.0"></script>
-<script src="js/conductores.js?v=1.1"></script>
+<script src="js/salida.js?v=3.13"></script>
+<script src="js/manifdia.js?v=1.9"></script>
+<script src="js/excepciones.js?v=1.7.1.1"></script>
+<script src="js/viajes.js?v=1.0.1"></script>
+<script src="js/conductores.js?v=1.1.1"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
 <script src="js/catalogos-core.js?v=1.0"></script>
 <script src="js/catalogos.js?v=1.0"></script>
-<script src="js/cobros.js?v=1.1"></script>
-<script src="js/recepcion.js?v=1.5"></script>
-<script src="js/servicios.js?v=1.3"></script>
+<script src="js/cobros.js?v=1.1.1"></script>
+<script src="js/recepcion.js?v=1.5.1"></script>
+<script src="js/servicios.js?v=1.3.1"></script>
 <script src="js/incentivos.js?v=3.0"></script>
-<script src="js/usuarios.js?v=3.1"></script>
-<script src="js/integraciones.js?v=3.4"></script>
+<script src="js/usuarios.js?v=3.1.1"></script>
+<script src="js/integraciones.js?v=3.4.1"></script>
 <script>/* fuerza a usar siempre la versión publicada (limpia la caché vieja de la v1) */
 if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.update())).catch(()=>{});}
 if(window.caches){caches.keys().then(ks=>ks.filter(k=>k==='dgp-conductor-v1').forEach(k=>caches.delete(k))).catch(()=>{});}</script>

@@ -5,7 +5,7 @@
 window.USR = (function () {
   const U = { tab: 'usuarios', perfiles: [], roles: [], permisos: [], rp: [], auth: {}, filtro: '', cargado: false };
   const enProd = () => window.Auth && Auth.activo;
-  const fechaH = t => t ? new Date(t).toLocaleString('es-PA', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+  const fechaH = t => fmtFechaHora(t);   // 8-dic: dd/mm/aaaa
 
   async function cargar() {
     const [perfiles, roles, permisos, rp] = await Promise.all([DB.all('perfiles', null, 'nombre'), DB.all('roles', null, 'orden'), DB.all('permisos', null, 'orden'), DB.all('rol_permisos')]);
