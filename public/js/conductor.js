@@ -208,6 +208,7 @@ async function avisarSiguiente(hecha) {
    El conductor la cierra como hecha o no hecha; en recogida y retiro anota lo que trae (va al acta de recepción). */
 const SUBT = { servicio: { t: 'Servicio', ok: 'Servicio realizado', no: 'Servicio NO realizado', btnOk: '✔ Servicio realizado', btnNo: 'No se pudo realizar', quien: 'Atendió en el cliente (nombre)', ev: 'servicio', est: { atendida: 'Realizado', no_entregada: 'No realizado' } },
   recogida: { t: 'Recogida', ok: 'Recogido en proveedor', no: 'NO se recogió', btnOk: '✔ Recogido', btnNo: 'No se pudo recoger', quien: 'Entregó en el proveedor (nombre)', ev: 'recogida', est: { atendida: 'Recogido', no_entregada: 'No recogido' } },
+  cobro: { t: '💵 Cobro', ok: 'Cobro gestionado', no: 'Cobro NO gestionado', btnOk: '', btnNo: '', quien: '', ev: 'cobro', est: { atendida: 'Cobrado', no_entregada: 'No cobrado' } },
   retiro: { t: 'Retiro', ok: 'Mercancía retirada', no: 'NO se retiró', btnOk: '✔ Retirado', btnNo: 'No se pudo retirar', quien: 'Entregó en el cliente (nombre)', ev: 'retiro', est: { atendida: 'Retirado', no_entregada: 'No retirado' } } };
 const subDe = s => SUBT[(s && s.subtipo) || 'servicio'] || SUBT.servicio;
 const lugarDe = s => s.subtipo === 'recogida' ? (s.lugar || 'proveedor') : (cli(s.cliente_id).nombre || 'cliente');
@@ -296,11 +297,10 @@ let pingT = null; function startPing() { stopPing(); pingT = setInterval(async (
 const tipoInc = c => ((S.tiposIncidente && S.tiposIncidente.length) ? S.tiposIncidente : TI_DEF).find(x => x.codigo === c);
 const cobrosDe = r => (S.cobros || []).filter(c => c.ruta_id === r.id && c.estado !== 'anulado');
 /* Tarjeta de cobros del viaje. editable = el conductor puede marcar Recibido / No recibido (en ruta o ruta cerrada, antes de entregar en oficina). */
-function cobrosHtml(r, editable) {
-  const cs = cobrosDe(r); if (!cs.length) return '';
-  const tot = cs.reduce((a, c) => a + +c.monto, 0); const pend = cs.filter(c => c.estado === 'pendiente').length; const F = S.form.cobro;
-  return `<div class="card"><h2 style="margin:0 0 2px">Cobros de este viaje</h2><p class="mini" style="margin:0 0 6px">${cs.length} cobro${cs.length === 1 ? '' : 's'} · B/. ${fmt(tot)}${pend ? ` · <b>${pend} por gestionar</b>` : ''}. Guarda el efectivo y los cheques: al regresar los entregas en la oficina con firma.</p>
-  ${cs.map(c => { const k = cli(c.cliente_id); const abierto = editable && ['pendiente', 'recibido', 'no_recibido'].includes(c.estado);
+/* 7-dic: un cobro de un cliente sin entrega en el viaje es una parada (servicio/cobro): se gestiona dentro de esa parada. */
+const paradaCobro = cid => S.paradas.find(p => p.tipo === 'servicio' && p.subtipo === 'cobro' && p.cliente_id === cid);
+function cobroFila(c, editable, soloCliente) {
+  const F = S.form.cobro; const k = cli(c.cliente_id); const pc = !soloCliente && paradaCobro(c.cliente_id); const abierto = editable && !(pc && ['pendiente', 'en_sitio'].includes(pc.estado)) && ['pendiente', 'recibido', 'no_recibido'].includes(c.estado);
     let h = `<div class="q" style="grid-template-columns:1fr auto"><span><b>${esc(k.nombre || 'Cliente')}</b><br><span class="mini">${esc(c.documento || 'sin documento')} · ${esc(cbForma(c))}</span>${c.notas ? `<br><span class="mini">📝 ${esc(c.notas)}</span>` : ''}</span><span style="text-align:right"><b>B/. ${fmt(c.monto)}</b><br>${cbPill(c.estado)}</span></div>`;
     if (c.estado === 'recibido' || c.estado === 'entregado') h += `<div class="mini">Recibido B/. ${fmt(c.monto_recibido)}${c.estado === 'entregado' ? ` · entregado a ${esc(c.entregado_a || '')}` : ''}${c.nota_conductor ? ' · ' + esc(c.nota_conductor) : ''}</div>`;
     if (c.estado === 'no_recibido') h += `<div class="mini">No recibido: ${esc(c.causa_nombre || '')}${c.nota_conductor ? ' · ' + esc(c.nota_conductor) : ''}</div>`;
@@ -309,9 +309,18 @@ function cobrosHtml(r, editable) {
         : `<label>¿Por qué no se recibió?</label><select id="cob-c"><option value="">— Elegir causa —</option>${cbCausas(S.causasCobro).map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}</option>`).join('')}</select><label>Nota</label><input id="cob-n" maxlength="200" placeholder="Obligatoria en algunas causas">`;
       h += `<div class="row"><button class="big sec" data-cob-x>Cancelar</button><button class="big ${F.modo === 'si' ? '' : 'crit'}" data-cob-ok="${c.id}">${F.modo === 'si' ? 'Confirmar recibido' : 'Confirmar no recibido'}</button></div>`;
     } else if (abierto && c.estado === 'pendiente') h += `<div class="row"><button class="big" data-cob-si="${c.id}" style="padding:8px">Recibido</button><button class="big crit" data-cob-no="${c.id}" style="padding:8px">No recibido</button></div>`;
+    else if (pc && c.estado === 'pendiente') h += `<div class="mini" style="margin-top:4px">💵 Se cobra en la parada ${pc.secuencia} de la ruta (haz check-in allí).</div>`;
     else if (abierto) h += `<div class="mini" style="margin-top:4px">¿Te equivocaste? <a href="#" data-cob-${c.estado === 'recibido' ? 'si' : 'no'}="${c.id}">corregir monto/nota</a> · <a href="#" data-cob-${c.estado === 'recibido' ? 'no' : 'si'}="${c.id}">cambiar a ${c.estado === 'recibido' ? 'no recibido' : 'recibido'}</a></div>`;
-    return `<div style="border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:6px">${h}</div>`; }).join('')}</div>`;
+    return `<div style="border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:6px">${h}</div>`; }
+function cobrosHtml(r, editable, soloCliente) {
+  const todos = cobrosDe(r); const cs = soloCliente ? todos.filter(c => c.cliente_id === soloCliente) : todos; if (!cs.length) return '';
+  const tot = cs.reduce((a, c) => a + +c.monto, 0); const pend = cs.filter(c => c.estado === 'pendiente').length;
+  const filas = cs.map(c => cobroFila(c, editable, soloCliente)).join('');
+  if (soloCliente) return `<div style="margin-top:8px">${filas}</div>`;
+  return `<div class="card"><h2 style="margin:0 0 2px">Cobros de este viaje</h2><p class="mini" style="margin:0 0 6px">${cs.length} cobro${cs.length === 1 ? '' : 's'} · B/. ${fmt(tot)}${pend ? ` · <b>${pend} por gestionar</b>` : ''}. Guarda el efectivo y los cheques: al regresar los entregas en la oficina con firma.</p>
+  ${filas}</div>`;
 }
+
 function cobrosEventos() {
   document.querySelectorAll('[data-cob-si]').forEach(b => b.onclick = e => { e.preventDefault(); S.form.cobro = { id: b.dataset.cobSi, modo: 'si' }; render(); });
   document.querySelectorAll('[data-cob-no]').forEach(b => b.onclick = e => { e.preventDefault(); S.form.cobro = { id: b.dataset.cobNo, modo: 'no' }; render(); });
@@ -333,6 +342,8 @@ async function cobroGuardar(id) {
     Object.assign(c, si ? { estado: 'recibido', monto_recibido: m, causa_codigo: null, causa_nombre: null } : { estado: 'no_recibido', monto_recibido: null, causa_codigo: ca.codigo, causa_nombre: ca.nombre }, { nota_conductor: nota || null, gestion_at: new Date().toISOString(), conductor: S.conductor.nombre });
   } else { try { await cbRegistrarLocal(c, r, Object.assign({}, args), S.causasCobro, S.conductor.nombre); } catch (e) { toast(e.message || String(e)); return; } }
   await evento(si ? 'cobro_recibido' : 'cobro_no_recibido', `${si ? 'Cobro RECIBIDO' : 'Cobro NO recibido'} · ${cli(c.cliente_id).nombre || ''} · B/. ${fmt(si ? m : c.monto)} ${cbForma(c)}${ca ? ' · causa: ' + ca.nombre : ''}${nota ? ' · ' + nota : ''}`, { detalle: { cobro_id: c.id } }, p);
+  const pc = paradaCobro(c.cliente_id);   // la base cierra la parada de cobro; aquí se refleja sin recargar
+  if (pc && ['pendiente', 'en_sitio'].includes(pc.estado) && !cobrosDe(r).some(x => x.cliente_id === c.cliente_id && x.estado === 'pendiente')) { const ok = cobrosDe(r).some(x => x.cliente_id === c.cliente_id && ['recibido', 'entregado'].includes(x.estado)); Object.assign(pc, { estado: ok ? 'atendida' : 'no_entregada', checkout_at: new Date().toISOString(), resultado: ok ? 'Cobro recibido' : 'Cobro NO recibido' }); }
   S.form.cobro = null; toast(si ? `Cobro recibido · B/. ${fmt(m)}` : 'Cobro marcado como no recibido'); render();
 }
 // -------- firma y foto --------
@@ -421,7 +432,7 @@ function render() {
     let body = `<div class="t"><div><b>${s.secuencia}. ${gi ? `Factura ${gi + 1} de ${gn}` : esc(title)}</b><div class="mini">${s.tipo === 'entrega' ? `${p.numero_factura} · ${p.cajas} bultos · B/. ${fmt(p.valor)}<br>${esc(((p && p.direccion_entrega) || c.direccion || '').slice(0, 70))}${c.ventana_inicio ? `<br>Ventana ${c.ventana_inicio}–${c.ventana_fin}` : ''} · ${esc(c.contacto || '')} ${esc(c.telefono || '')}` : esc(s.notas || '')}</div></div><div style="text-align:right">${gi ? '' : `<div class="eta">${s.eta || '—'}</div>`}<span class="pill ${{ pendiente: 'p-mut', en_sitio: 'p-info', atendida: 'p-ok', parcial: 'p-warn', no_entregada: 'p-crit' }[s.estado] || 'p-mut'}">${(s.tipo === 'servicio' ? Object.assign({ pendiente: 'Pendiente', en_sitio: 'En sitio' }, subDe(s).est) : { pendiente: 'Pendiente', en_sitio: 'En sitio', atendida: 'Atendida', parcial: 'Parcial', no_entregada: 'No entregada' })[s.estado] || s.estado}</span></div></div>`;
     const cobP = s.cliente_id ? cobrosDe(r).filter(c => c.cliente_id === s.cliente_id && c.estado === 'pendiente') : [];
     if (cobP.length && !isDone) body += `<div class="mini" style="margin-top:6px;color:#B45309"><b>💵 Cobrar B/. ${fmt(cobP.reduce((a, c) => a + +c.monto, 0))}</b> · ${cobP.map(c => esc(cbForma(c))).join(' · ')} (ver «Cobros de este viaje»)</div>`;
-    if (isCur && s.estado === 'pendiente') body += `<div class="row">${['entrega', 'servicio'].includes(s.tipo) ? `<a class="big sec" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-7 7-12a7 7 0 10-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Navegar</a>` : ''}<button class="big" data-ci="${s.id}">Check-in (GPS)${gn > 1 && !visitaDe(s).some(x => x.checkin_at) ? ` · ${gn - gi} facturas` : ''}</button></div>`;
+    if (isCur && s.estado === 'pendiente') body += `<div class="row">${['entrega', 'servicio'].includes(s.tipo) ? `<a class="big sec" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat != null ? s.lat + ',' + s.lng : encodeURIComponent(((s.detalle || {}).direccion || (c && c.direccion) || '') + ', Panamá')}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-7 7-12a7 7 0 10-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Navegar</a>` : ''}<button class="big" data-ci="${s.id}">Check-in (GPS)${gn > 1 && !visitaDe(s).some(x => x.checkin_at) ? ` · ${gn - gi} facturas` : ''}</button></div>`;
     if (isCur && s.estado === 'en_sitio' && s.tipo === 'entrega') {
       const ls = S.lineas.filter(l => l.pedido_id === p.id);
       body += `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · ${new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' })}</div>
@@ -435,7 +446,8 @@ function render() {
       <div id="pan-n" class="panel-ent" hidden><h2 style="margin:10px 0 2px">No entregada</h2><label>Causa de la no entrega *</label><select id="f-causa-n"><option value="">— Elegir causa —</option>${causasEntregaPara(S.causasEntrega, 'no_entrega').map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}</option>`).join('')}</select><label>Nota</label><input id="f-nota-n" maxlength="200" placeholder="Obligatoria en algunas causas">
       <button class="big crit" data-ent="no" data-s="${s.id}">Confirmar no entregada</button></div>`;
     }
-    if (isCur && s.estado === 'en_sitio' && s.tipo === 'servicio') { const T = subDe(s); const k = s.subtipo || 'servicio'; const esp = (s.detalle || {}).esperado || [];
+    if (s.tipo === 'servicio' && s.subtipo === 'cobro' && !isDone) body += isCur && s.estado === 'en_sitio' ? `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · marca cada cobro como recibido o no recibido; la parada se cierra sola.</div>${cobrosHtml(r, true, s.cliente_id)}` : cobrosHtml(r, false, s.cliente_id);
+    else if (isCur && s.estado === 'en_sitio' && s.tipo === 'servicio') { const T = subDe(s); const k = s.subtipo || 'servicio'; const esp = (s.detalle || {}).esperado || [];
       body += `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · ${s.checkin_at ? new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' }) : ''}</div>
       ${k !== 'servicio' && esp.length ? `<label>${k === 'recogida' ? 'Lo que recoges' : 'Lo que retiras'} (cantidad real / esperada)</label>${esp.map((a, i) => `<div class="q"><span>${esc(a.articulo)}</span><span class="mini">${a.cantidad != null ? '/ ' + a.cantidad : ''}</span><input type="number" inputmode="decimal" min="0" step="any" data-sq="${i}" value="${a.cantidad ?? ''}"></div>`).join('')}` : ''}
       <label>${T.quien} *</label><input id="f-srec" autocomplete="off" placeholder="Nombre" value="${esc(S.form.srec ?? (k === 'recogida' ? '' : c.recibe_defecto) ?? '')}">

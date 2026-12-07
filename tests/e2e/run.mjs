@@ -655,6 +655,34 @@ await prueba('No queda el último administrador desactivable ni auto-desactivabl
 });
 await admin.screenshot({ path: path.join(OUT, 'torre-usuarios.png') });
 
+await prueba('Cobro sin entrega: crea su parada en la ruta, se cierra al gestionarlo y se borra al anularlo', async () => {
+  const rid = sql(`select r.id from rutas r where r.estado in ('simulada','aprobada','publicada','en_cargue','liberada','en_ruta') and exists (select 1 from paradas p where p.ruta_id = r.id and p.estado = 'pendiente') order by r.codigo limit 1`);
+  assert(rid, 'sin ruta abierta con paradas pendientes');
+  const cid = sql(`select c.id from clientes c where c.lat is not null and not exists (select 1 from paradas p where p.ruta_id = '${rid}' and p.cliente_id = c.id) order by c.codigo limit 1`);
+  const n0 = +sql(`select count(*) from paradas where ruta_id = '${rid}'`);
+  const id1 = crypto.randomUUID();
+  sql(`insert into cobros (id, ruta_id, cliente_id, monto, forma, banco, numero_cheque, documento, estado, creado_por) values ('${id1}', '${rid}', '${cid}', 200, 'cheque', 'MetroBank', '123', 'REC-E2E', 'pendiente', 'e2e')`);
+  assert(sql(`select count(*) from paradas where ruta_id = '${rid}' and tipo = 'servicio' and subtipo = 'cobro' and cliente_id = '${cid}' and eta is not null`) === '1', 'no se creó la parada de cobro (con hora)');
+  assert(+sql(`select count(*) from paradas where ruta_id = '${rid}'`) === n0 + 1, 'número de paradas');
+  assert(sql(`select (count(distinct secuencia) = count(*))::text from paradas where ruta_id = '${rid}'`) === 'true', 'secuencias repetidas');
+  // segundo cobro del mismo cliente: no crea otra parada
+  const id2 = crypto.randomUUID();
+  sql(`insert into cobros (id, ruta_id, cliente_id, monto, forma, documento, estado, creado_por) values ('${id2}', '${rid}', '${cid}', 50, 'efectivo', 'FAC-E2E', 'pendiente', 'e2e')`);
+  assert(sql(`select count(*) from paradas where ruta_id = '${rid}' and subtipo = 'cobro'`) === '1', 'duplicó la parada de cobro');
+  // gestionar: uno recibido y el otro anulado → la parada se cierra como atendida
+  sql(`update cobros set estado = 'recibido', monto_recibido = 200 where id = '${id1}'`);
+  assert(sql(`select estado from paradas where ruta_id = '${rid}' and subtipo = 'cobro'`) === 'pendiente', 'cerró la parada con un cobro pendiente');
+  sql(`update cobros set estado = 'anulado', anulado_motivo = 'prueba e2e' where id = '${id2}'`);
+  assert(sql(`select estado from paradas where ruta_id = '${rid}' and subtipo = 'cobro'`) === 'atendida', 'la parada no se cerró al gestionar los cobros');
+  // cliente sin coordenadas: al final, sin hora; al anular el cobro la parada se elimina
+  const cid2 = sql(`select c.id from clientes c where not exists (select 1 from paradas p where p.ruta_id = '${rid}' and p.cliente_id = c.id) and c.id <> '${cid}' order by c.codigo desc limit 1`);
+  sql(`update clientes set lat = null, lng = null where id = '${cid2}'`); sql(`delete from cliente_direcciones where cliente_id = '${cid2}'`);
+  const id3 = crypto.randomUUID();
+  sql(`insert into cobros (id, ruta_id, cliente_id, monto, forma, documento, estado, creado_por) values ('${id3}', '${rid}', '${cid2}', 75, 'efectivo', 'SIN-GPS', 'pendiente', 'e2e')`);
+  assert(sql(`select (secuencia = (select max(secuencia) from paradas where ruta_id = '${rid}') and eta is null and notas like '%SIN COORDENADAS%')::text from paradas where ruta_id = '${rid}' and subtipo = 'cobro' and cliente_id = '${cid2}'`) === 'true', 'el cobro sin coordenadas no quedó al final');
+  sql(`update cobros set estado = 'anulado', anulado_motivo = 'prueba e2e' where id = '${id3}'`);
+  assert(sql(`select count(*) from paradas where ruta_id = '${rid}' and subtipo = 'cobro' and cliente_id = '${cid2}'`) === '0', 'la parada del cobro anulado no se eliminó');
+});
 const { hermes } = await import('../qa/hermes-e2e.mjs');
 await hermes({ prueba, sql, admin, cond, fn, tokenDe, mock, assert, conductorNombre, API, WA_APP_SECRET, crypto, OUT, fs, path });
 const { extended } = await import('../qa/extended-e2e.mjs');

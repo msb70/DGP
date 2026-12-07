@@ -432,16 +432,18 @@ async function planificar(confirmado) {
 function sugerenciaAnexo(r, rutas) { const v = veh(r.vehiculo_id); const peds = (r._ped || S.pedidos.filter(p => p.ruta_id === r.id)); const t = totalesDe(peds); const op = (rutas || S.rutas).filter(o => o.id !== r.id && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(o.estado) && o.fecha === r.fecha && (o.zona_codigo || '') === (r.zona_codigo || '')).map(o => ({ o, w: veh(o.vehiculo_id) })).filter(({ o, w }) => w && cts(monto(o)) + cts(t.valor) <= cts(maximoDe(w))); if (!op.length) return null; op.sort((a, b) => (a.o.zona_codigo === r.zona_codigo ? 0 : 1) - (b.o.zona_codigo === r.zona_codigo ? 0 : 1)); return `${op[0].o.codigo} (${op[0].w.placa}, tiene espacio)`; void v; }
 async function secuenciar(r) {
   const B = S.bodega; let cur = { lat: +B.lat, lng: +B.lng }, t = tmin(r.hora_salida || '07:00'), rest = r._ped.slice().concat((r._serv || []).map(sv => ({ _serv: sv, prioridad: sv.prioridad || (/URGENTE/.test(sv.notas || '') ? 1 : 0) }))), stops = [];
-  const dstS = p => p._serv ? { id: p._serv.cliente_id, lat: +p._serv.lat, lng: +p._serv.lng, tiempo_servicio_min: +p._serv.duracion_min || 30 } : dst(p);   // paradas de servicio (sin factura) se secuencian con las entregas
+  const dstS = p => p._serv ? { id: p._serv.cliente_id, lat: p._serv.lat != null ? +p._serv.lat : +B.lat, lng: p._serv.lng != null ? +p._serv.lng : +B.lng, tiempo_servicio_min: +p._serv.duracion_min || 30 } : dst(p);   // paradas de servicio (sin factura) se secuencian con las entregas
   const vel = +R('velocidad_media_kmh').valor || 24, tol = +R('ventana_tolerancia').minutos || 15, alm = R('almuerzo');
   const pick = () => { rest.sort((a, b) => { const ca = dstS(a), cb = dstS(b); const lim = (c, p) => c.ventana_inicio && tmin(c.ventana_inicio) > t + 60 ? 1e5 : c.ventana_fin ? tmin(c.ventana_fin) : +p.prioridad === 1 ? 600 : 9999; // urgente sin ventana = antes de las 10:00, sin romper ventanas estrictas
     const wa = lim(ca, a), wb = lim(cb, b); if (Math.abs(wa - wb) > 90) return wa - wb; return GEO.km(cur, ca) - GEO.km(cur, cb); }); return rest.shift(); };
   const legMin = [];   // minutos estimados de cada tramo, por si OSRM no responde
+  // 7-dic: paradas sin factura sin coordenadas (p. ej. cobro a un cliente sin ubicación) no se secuencian: van al final
+  const sinCoord = rest.filter(p => p._serv && (p._serv.lat == null || p._serv.lng == null)); rest = rest.filter(p => !sinCoord.includes(p));
   while (rest.length) {
     const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); legMin.push(d / vel * 60); t += d / vel * 60; let espera = 0;
     if (c.ventana_inicio && t < tmin(c.ventana_inicio)) { espera = tmin(c.ventana_inicio) - t; t = tmin(c.ventana_inicio); }
     const fuera = c.ventana_fin && t > tmin(c.ventana_fin) + tol;
-    if (p._serv) { stops.push({ tipo: 'servicio', compra_id: p._serv.compra_id || null, subtipo: p._serv.subtipo || 'servicio', referencia: p._serv.referencia || null, lugar: p._serv.lugar || null, detalle: p._serv.detalle || null, pedido_id: null, cliente_id: p._serv.cliente_id || null, lat: +c.lat, lng: +c.lng, eta: hhmm(t), duracion_min: c.tiempo_servicio_min, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: p._serv.notas }); t += c.tiempo_servicio_min; cur = c; continue; }
+    if (p._serv) { stops.push({ tipo: 'servicio', compra_id: p._serv.compra_id || null, subtipo: p._serv.subtipo || 'servicio', referencia: p._serv.referencia || null, lugar: p._serv.lugar || null, detalle: p._serv.detalle || null, pedido_id: null, cliente_id: p._serv.cliente_id || null, lat: p._serv.lat != null ? +c.lat : null, lng: p._serv.lng != null ? +c.lng : null, eta: hhmm(t), duracion_min: c.tiempo_servicio_min, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: p._serv.notas }); t += c.tiempo_servicio_min; cur = c; continue; }
     stops.push({ tipo: 'entrega', pedido_id: p.id, cliente_id: c.id, lat: +c.lat, lng: +c.lng, eta: hhmm(t), ventana_inicio: c.ventana_inicio, ventana_fin: c.ventana_fin, duracion_min: c.tiempo_servicio_min || 15, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: (+p.prioridad === 1 ? 'URGENTE. ' : '') + (espera > 1 ? `Espera ${Math.round(espera)} min por ventana. ` : '') + (fuera ? 'FUERA DE VENTANA' : '') });
     t += c.tiempo_servicio_min || 15; cur = c;
   }
@@ -474,6 +476,7 @@ async function secuenciar(r) {
   });
   if (stops.length) tramo(stops.length, { lat: +B.lat, lng: +B.lng }, 'la bodega');
   t = tt;
+  sinCoord.forEach(p => { const v = p._serv; out.push({ tipo: 'servicio', compra_id: v.compra_id || null, subtipo: v.subtipo || 'servicio', referencia: v.referencia || null, lugar: v.lugar || null, detalle: v.detalle || null, pedido_id: null, cliente_id: v.cliente_id || null, lat: null, lng: null, eta: null, duracion_min: +v.duracion_min || 10, km_tramo: 0, estado: 'pendiente', notas: v.notas || null }); });
   r._stops = out.map((s, i) => Object.assign({ secuencia: i + 1 }, s)); r.km_plan = +kmt.toFixed(1); r.hora_fin_prevista = hhmm(t);
 }
 /* B8: una ruta planificada cambia hasta 7 veces al día (urgencias, anexo de clientes). Mover/anexar re-secuencia, versiona y avisa. */

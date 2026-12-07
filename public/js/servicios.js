@@ -13,7 +13,7 @@ const SV_ABIERTAS = ['simulada', 'aprobada', 'publicada', 'en_cargue', 'liberada
 const SV_SUB = { servicio: { t: 'Servicio técnico', ic: '🔧', min: 30 }, recogida: { t: 'Recogida en proveedor (orden de compra)', ic: '📦', min: 20 }, retiro: { t: 'Retiro de mercancía en cliente (pedido anterior)', ic: '↩', min: 15 } };
 const svSub = s => (s && s.subtipo) || 'servicio';
 /* Texto corto de una parada sin factura, para la torre, el acta y la app. */
-const svEtiqueta = s => { const k = svSub(s); return k === 'recogida' ? `📦 Recogida ${s.referencia || ''}`.trim() : k === 'retiro' ? `↩ Retiro ${s.referencia || ''}`.trim() : '🔧 Servicio'; };
+const svEtiqueta = s => { const k = svSub(s); return k === 'cobro' ? `💵 Cobro ${s.referencia || ''}`.trim() : k === 'recogida' ? `📦 Recogida ${s.referencia || ''}`.trim() : k === 'retiro' ? `↩ Retiro ${s.referencia || ''}`.trim() : '🔧 Servicio'; };
 /* «3 Fiambrera 32 oz; 2 caja tapas» → [{articulo, cantidad}] (líneas o punto y coma; la cantidad al inicio es opcional). */
 function svArticulos(txt) {
   return String(txt || '').split(/[\n;]+/).map(x => x.trim()).filter(Boolean).slice(0, 40).map(x => { const m = x.match(/^(\d+(?:[.,]\d+)?)\s*[x×]?\s+(.+)$/i); return m ? { cantidad: +m[1].replace(',', '.'), articulo: m[2].trim().slice(0, 120) } : { cantidad: null, articulo: x.slice(0, 120) }; });

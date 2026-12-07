@@ -34,7 +34,7 @@ async function renderRecepcion(recargar) {
 /* Junta todo lo del viaje en un resumen (queda guardado en el acta tal como estaba al recibir). */
 async function rcDatos(r) {
   const [paradas, incid, cobros, abast] = await Promise.all(['paradas', 'incidencias', 'cobros', 'abastecimientos'].map(t => porIds(t, 'ruta_id', [r.id]).catch(() => [])));
-  const ent = paradas.filter(p => p.tipo === 'entrega' || p.tipo === 'servicio').sort((a, b) => a.secuencia - b.secuencia);   // las paradas de servicio también van al acta
+  const ent = paradas.filter(p => p.tipo === 'entrega' || (p.tipo === 'servicio' && p.subtipo !== 'cobro')).sort((a, b) => a.secuencia - b.secuencia);   // las paradas de servicio también van al acta
   const pids = [...new Set(ent.map(p => p.pedido_id).filter(Boolean))];
   const pedidos = await porIds('pedidos', 'id', pids).catch(() => []); const lineas = await porIds('pedido_lineas', 'pedido_id', pids).catch(() => []);
   const ped = id => pedidos.find(p => p.id === id) || {}; const art = sku => (S.articulos.find(a => a.sku === sku) || {}).nombre || sku;
