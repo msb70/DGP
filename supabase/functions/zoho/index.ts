@@ -15,6 +15,7 @@
 //                                    (hasta 15 por llamada; el resto lo termina «Calcular coordenadas» de la función geo).
 //   registrar_envio {paquete_id}   → Inventory: paquete (cantidades verificadas) + envío
 //                                    solo Books: comentario de despacho en la orden (+ campo personalizado opcional)   (verificar)
+//   importar_entregados {fecha?}  → 7-dic: paquetes entregados ese día en Zoho que no están en la plataforma → pedidos «entregado_zoho» (registro)
 //   marcar_entregados {limite?}    → 27-nov: el envío de cada factura entregada (total o parcial) pasa a «Entregado» en Zoho
 //                                    Inventory; solo Books: comentario «Entregado» en la orden. La evidencia queda en DGP.
 //                                    También lo lanza el cron (cron_entregados) cada 15 min.               (verificar | integraciones.gestionar)
@@ -445,6 +446,53 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
     }
   });
 }
+/* 7-dic-2026 (Miguel): «agrega al sistema todos los paquetes que fueron entregados hoy en Zoho y no están en la plataforma».
+   Para registro: se importan como cualquier paquete (cliente, líneas, ruta y dirección) y quedan directamente «entregado_zoho»
+   (no se planifican). Entregado ese día = paquete «delivered» cuya fecha de entrega del envío (o, sin ella, su última
+   modificación) es la fecha pedida (hora de Panamá). Idempotente: un paquete que ya está en la plataforma no se toca. */
+async function importarEntregados(db: any, actor: string, fecha: string) {
+  const cfg = await cfgDe(db, "zoho_inventory");
+  return conLog(db, "zoho_inventory", "pedidos", "entrada", actor, async (log) => {
+    const corte = new Date(Date.parse(fecha + "T12:00:00Z") - 30 * 86400_000).toISOString().slice(0, 10);
+    const lista = (await listarPaquetes(db, corte)).filter((x: any) => String(x.status || "").toLowerCase() === "delivered"
+      && (String(x.shipment_date || "") === fecha || String(x.last_modified_time || "").slice(0, 10) === fecha));
+    const ya = new Set((await todos(db, "pedidos", "zoho_package_id", (q) => q.not("zoho_package_id", "is", null))).map((p: any) => String(p.zoho_package_id)));
+    const nuevos = lista.filter((x: any) => !ya.has(String(x.package_id)));
+    log.detalle.push(`paquetes entregados con movimiento el ${fecha}: ${lista.length} · ya en la plataforma ${lista.length - nuevos.length} · por revisar ${nuevos.length}`);
+    if (!nuevos.length) return;
+    const [clientes, arts, zonas, cfgB] = await Promise.all([todos(db, "clientes", "id,zoho_contact_id,nombre", (q) => q.not("zoho_contact_id", "is", null)), todos(db, "articulos", "id,sku,peso_kg,volumen_m3,unidades_por_caja"), todos(db, "zonas", "id,codigo,zoho_valor,tipo,activa"), cfgDe(db, "zoho_books")]);
+    const cli = new Map<string, string>(clientes.map((c: any) => [String(c.zoho_contact_id), String(c.id)]));
+    const nomCli = new Map<string, string>(clientes.map((c: any) => [String(c.id), String(c.nombre || "")]));
+    const art: Record<string, any> = {}; arts.forEach((a: any) => art[a.sku] = a);
+    const cfgR = { ...cfgB, ...cfg }; const geo = { cupo: 0, hechas: 0, corte: "no geocodificar: paquete ya entregado" };
+    log.sin_ruta = 0; log.sin_direccion = 0; log.direcciones_nuevas = 0; log.geocodificadas = 0;
+    const ordenes = new Map<string, any>(); let omitidos = 0;
+    for (const x of nuevos.slice(0, 60)) {
+      const etq = `${x.salesorder_number} · ${x.package_number}`;
+      const cid = cli.get(String(x.customer_id));
+      if (!cid) { log.errores++; log.detalle.push(`${etq}: cliente ${x.customer_name} no sincronizado`); continue; }
+      try {
+        const pk = (await zoho(db, "inventory", `/packages/${x.package_id}`)).package || {};
+        const entrega = String(pk.shipment_delivered_date || pk.shipment_order?.shipment_delivered_date || "").slice(0, 10);
+        if (entrega && entrega !== fecha) { omitidos++; continue; }               // se entregó otro día (solo se modificó hoy)
+        if (!ordenes.has(String(x.salesorder_id))) ordenes.set(String(x.salesorder_id), (await zoho(db, "inventory", `/salesorders/${x.salesorder_id}`)).salesorder);
+        const det = ordenes.get(String(x.salesorder_id));
+        const m = mapPaquete(det, { ...x, ...pk, last_modified_time: x.last_modified_time }, cid, art, cfg);
+        if (m.desconocidos.length) { log.errores++; log.detalle.push(`${etq}: artículos sin sincronizar ${m.desconocidos.join(", ")}`); continue; }
+        if (!m.lineas.length) { log.errores++; log.detalle.push(`${etq}: el paquete no trae líneas`); continue; }
+        const antes = log.creados + log.actualizados; await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log });
+        if (log.creados + log.actualizados > antes) {
+          const { error } = await db.from("pedidos").update({ estado: "entregado_zoho", envio_estado: "delivered", causa: `Entregado en Zoho el ${entrega || fecha} (${limpioTxt(pk.shipment_number || pk.shipment_order?.shipment_number || "")} · ${limpioTxt(pk.delivery_method || pk.shipment_order?.delivery_method || "")}): importado para registro, no se planifica`, updated_at: new Date().toISOString() }).eq("zoho_package_id", String(x.package_id)).in("estado", [...ACTUALIZABLE]).is("ruta_id", null);
+          if (error) { log.errores++; log.detalle.push(`${etq}: importado pero no se pudo cerrar (${error.message})`); } else log.detalle.push(`${etq}: importado como entregado`);
+        }
+      } catch (e) { log.errores++; log.detalle.push(`${etq}: ${(e as any)?.message || e}`); }
+    }
+    if (omitidos) log.detalle.push(`${omitidos} entregados otro día (solo se modificaron el ${fecha}): no se importan`);
+    if (nuevos.length > 60) { log.siguiente = 2; log.detalle.push(`quedan ${nuevos.length - 60}: vuelve a ejecutar`); }
+    log.leidos = Math.min(nuevos.length, 60);
+  });
+}
+const limpioTxt = (s: unknown) => String(s ?? "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
 /* ===================== COMPRAS (3-dic-2026) =====================
    1) Proveedores con su ruta (campo «Rutas» del contacto en Zoho). 2) Órdenes de compra abiertas de los proveedores con ruta de
    camión → compras (pendiente). Planificación las mete solas como parada de recogida en el viaje de esa ruta. Una orden que se
@@ -742,8 +790,9 @@ Deno.serve(async (req) => {
     const db = admin(); const { data: valido } = await db.rpc("zoho_cron_valido", { t: xc });
     if (!valido) return json({ error: "Cron no autorizado" }, 401);
     let b: any = {}; try { b = await req.json(); } catch { /* cuerpo vacío */ }
-    if (!["cron_pedidos", "cron_entregados"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
+    if (!["cron_pedidos", "cron_entregados", "importar_entregados"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
     const c = await conexion(db); if (faltan(c).length) return json({ error: `Zoho no está listo: falta ${faltan(c).join(", ")}` }, 400);
+    if (b.accion === "importar_entregados") { try { return json(await importarEntregados(db, "Importación de entregados", /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha)) ? String(b.fecha) : hoyPanama())); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     if (b.accion === "cron_entregados") { try { return json(await marcarEntregados(db, "Entregas automáticas")); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     const paso = ["clientes", "articulos", "pedidos", "compras", "coordenadas"].includes(b.paso) ? b.paso : "pedidos"; const pagina = Math.max(1, Number(b.pagina) || 1);
     const CADENA: Record<string, string | null> = { clientes: "articulos", articulos: "pedidos", pedidos: "compras", compras: "coordenadas", coordenadas: null };   // 3-dic: + compras y coordenadas
@@ -796,6 +845,7 @@ Deno.serve(async (req) => {
     if (b.accion === "sync_clientes") return json(await syncClientes(db, actor, b.desde, Math.max(1, Number(b.pagina) || 1)));
     if (b.accion === "sync_articulos") return json(await syncArticulos(db, actor, b.desde, Math.max(1, Number(b.pagina) || 1)));
     if (b.accion === "completar_direcciones") return json(await completarDirecciones(db, actor, Number(b.lote) || 40));
+    if (b.accion === "importar_entregados") return json(await importarEntregados(db, actor, /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha)) ? String(b.fecha) : hoyPanama()));
     if (b.accion === "sync_pedidos") return json(await syncPedidos(db, actor, b.desde, Math.max(1, Number(b.pagina) || 1)));
     if (b.accion === "registrar_envio") { const r: any = await registrarEnvio(db, actor, b.paquete_id); return json(r, r.en_curso ? 409 : 200); }
     if (b.accion === "crear_devoluciones") return json(await crearDevoluciones(db, actor, String(b.recepcion_id || "")));

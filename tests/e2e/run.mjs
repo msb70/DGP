@@ -736,6 +736,13 @@ await prueba('Zoho por paquete: un pedido por paquete sin entregar, sin duplicar
     await (await fn('zoho', tok, { accion: 'sync_pedidos' })).json();
     assert(sql(`select estado from pedidos where zoho_package_id='P81'`) === 'entregado_zoho', 'no cerró el paquete entregado en Zoho');
     assert(sql(`select estado from pedidos where zoho_package_id='P82'`) !== 'entregado_zoho', 'cerró un paquete sin entregar');
+    // 7-dic: importar los entregados hoy que no están en la plataforma (quedan «entregado_zoho», no se planifican)
+    mock.zoho.pkgLista.push({ ...base, package_id: 'P91', salesorder_id: '5008', salesorder_number: 'SO-Z-PQ', package_number: 'PQT-91', status: 'delivered', shipment_id: 'S91', shipment_date: hoyS, delivery_method: '08 Chofer' });
+    mock.zoho.pkgDet.P91 = { line_items: [{ sku: 'ZSKU-1', quantity: 3, so_line_item_id: 'L1' }], shipment_order: { shipment_id: 'S91', shipment_number: 'SHP-91', shipment_delivered_date: hoyS } };
+    const ri = await (await fn('zoho', tok, { accion: 'importar_entregados', fecha: hoyS })).json();
+    assert(sql(`select estado||'|'||cajas||'|'||(ruta_id is null) from pedidos where zoho_package_id='P91'`) === 'entregado_zoho|3|true', 'no importó el paquete entregado hoy: ' + JSON.stringify(ri));
+    const ri2 = await (await fn('zoho', tok, { accion: 'importar_entregados', fecha: hoyS })).json();
+    assert(sql(`select count(*) from pedidos where zoho_package_id='P91'`) === '1' && !ri2.creados, 'importar entregados duplicó: ' + JSON.stringify(ri2));
   } finally {
     mock.zoho.pkgLista = null; const [act, ...cf] = antes.split('|');
     sql(`update integraciones set activo = ${act === 't'}, config = '${cf.join('|').replace(/'/g, "''")}'::jsonb where sistema='zoho_inventory'`);
