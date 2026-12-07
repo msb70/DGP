@@ -411,12 +411,14 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
       log.detalle.push(`${cerrados} pedidos abiertos cerrados (entregados o fuera de planificación en Zoho)`);
     }
     // Solo paquetes nuevos o modificados en Zoho (o aún sin pedido); el resto ya está al día.
-    const pend = vivos.filter((x: any) => { const p = porPkg.get(String(x.package_id)); return !p || (ACTUALIZABLE.has(p.estado) && String(p.zoho_modificado || "") !== String(x.last_modified_time || "")); });
-    pend.sort((a: any, b: any) => String(a.package_id).localeCompare(String(b.package_id)));
-    const total = pend.length, ini = (Math.max(1, pagina) - 1) * ORDENES_POR_LLAMADA;
-    const tramo = pend.slice(ini, ini + ORDENES_POR_LLAMADA);
+    // Se pagina sobre la lista estable de paquetes vivos (ordenada por id); en cada tramo solo se procesan los que cambiaron.
+    // (Paginar sobre «pendientes» saltaba paquetes: la lista se encoge a medida que se guardan.)
+    const aldia = (x: any) => { const p = porPkg.get(String(x.package_id)); return !!p && (!ACTUALIZABLE.has(p.estado) || String(p.zoho_modificado || "") === String(x.last_modified_time || "")); };
+    vivos.sort((a: any, b: any) => String(a.package_id).localeCompare(String(b.package_id)));
+    const total = vivos.length, ini = (Math.max(1, pagina) - 1) * ORDENES_POR_LLAMADA;
+    const tramo = vivos.slice(ini, ini + ORDENES_POR_LLAMADA).filter((x: any) => !aldia(x));
     log.siguiente = ini + ORDENES_POR_LLAMADA < total ? pagina + 1 : null;
-    log.leidos = tramo.length; log.detalle.push(`paquetes pendientes de entregar: ${vivos.length} · por actualizar ${total ? ini + 1 : 0}–${ini + tramo.length} de ${total}`);
+    log.leidos = tramo.length; log.detalle.push(`paquetes pendientes de entregar: ${total} · tramo ${total ? ini + 1 : 0}–${Math.min(ini + ORDENES_POR_LLAMADA, total)} · por actualizar ${tramo.length}`);
     if (!tramo.length) return;
     const [clientes, arts, zonas, cfgB] = await Promise.all([todos(db, "clientes", "id,zoho_contact_id,nombre", (q) => q.not("zoho_contact_id", "is", null)), todos(db, "articulos", "id,sku,peso_kg,volumen_m3,unidades_por_caja"), todos(db, "zonas", "id,codigo,zoho_valor,tipo,activa"), cfgDe(db, "zoho_books")]);
     const cli = new Map<string, string>(clientes.map((c: any) => [String(c.zoho_contact_id), String(c.id)]));
