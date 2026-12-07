@@ -266,10 +266,12 @@ async function cerrarEntregadas(db: any, log: any) {
 }
 /* Ruta preestablecida + dirección de entrega (cliente_direcciones, coordenadas si es nueva) + guardado atómico (RPC).
    Común a órdenes (unidad «orden») y paquetes (unidad «paquete»). det = detalle de la orden de venta. */
-async function guardarPedidoZoho(db: any, det: any, m: any, cid: string, c: { zonas: any[]; nomCli: Map<string, string>; cfgR: any; geo: any; log: any }) {
+async function guardarPedidoZoho(db: any, det: any, m: any, cid: string, c: { zonas: any[]; nomCli: Map<string, string>; cfgR: any; geo: any; log: any }, fuenteRuta: any = null) {
   const { zonas, nomCli, cfgR, geo, log } = c;
-  // Ruta preestablecida
-  const ru = rutaDeOrden(det, zonas, cfgR);
+  // Ruta preestablecida. 7-dic (Miguel, CD-PQT-55802): el paquete tiene su propio campo «Rutas» y manda sobre el de la orden
+  // (la orden puede decir Ruta 1 y el paquete salir por Ruta 2). Si el paquete no trae ruta reconocible, se usa la de la orden.
+  const rp = fuenteRuta ? rutaDeOrden(fuenteRuta, zonas, cfgR) : null;
+  const ru = rp && rp.zona_codigo ? rp : rutaDeOrden(det, zonas, cfgR);
   Object.assign(m.pedido, { ruta_zoho: ru.ruta_zoho, zona_codigo: ru.zona_codigo });
   if (!ru.zona_codigo) { log.sin_ruta++; log.detalle.push(`${m.pedido.numero_so}: ${ru.ruta_zoho ? `ruta «${ru.ruta_zoho}» no reconocida` : "sin ruta en Zoho"}`); }
   else if (ru.varias.length > 1) log.detalle.push(`${m.pedido.numero_so}: tiene ${ru.varias.length} rutas en Zoho, se tomó «${ru.ruta_zoho}»`);
@@ -441,7 +443,7 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
         const m = mapPaquete(det, { ...x, ...pk, last_modified_time: x.last_modified_time }, cid, art, cfg);
         if (m.desconocidos.length) { log.errores++; log.detalle.push(`${etq}: artículos sin sincronizar ${m.desconocidos.join(", ")}`); continue; }
         if (!m.lineas.length) { log.errores++; log.detalle.push(`${etq}: el paquete no trae líneas`); continue; }
-        await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log });
+        await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log }, { ...pk, ...x });
       } catch (e) { log.errores++; log.detalle.push(`${etq}: ${(e as any)?.message || e}`); }
     }
   });
@@ -480,7 +482,7 @@ async function importarEntregados(db: any, actor: string, fecha: string) {
         const m = mapPaquete(det, { ...x, ...pk, last_modified_time: x.last_modified_time }, cid, art, cfg);
         if (m.desconocidos.length) { log.errores++; log.detalle.push(`${etq}: artículos sin sincronizar ${m.desconocidos.join(", ")}`); continue; }
         if (!m.lineas.length) { log.errores++; log.detalle.push(`${etq}: el paquete no trae líneas`); continue; }
-        const antes = log.creados + log.actualizados; await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log });
+        const antes = log.creados + log.actualizados; await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log }, { ...pk, ...x });
         if (log.creados + log.actualizados > antes) {
           const { error } = await db.from("pedidos").update({ estado: "entregado_zoho", envio_estado: "delivered", causa: `Entregado en Zoho el ${entrega || fecha} (${limpioTxt(pk.shipment_number || pk.shipment_order?.shipment_number || "")} · ${limpioTxt(pk.delivery_method || pk.shipment_order?.delivery_method || "")}): importado para registro, no se planifica`, updated_at: new Date().toISOString() }).eq("zoho_package_id", String(x.package_id)).in("estado", [...ACTUALIZABLE]).is("ruta_id", null);
           if (error) { log.errores++; log.detalle.push(`${etq}: importado pero no se pudo cerrar (${error.message})`); } else log.detalle.push(`${etq}: importado como entregado`);

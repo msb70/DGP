@@ -30,7 +30,14 @@ Deno.serve(async (req) => {
     const hist: Record<string, number> = {}; for (const x of lst) { const k = `${x.status}|${x.shipment_status ?? x.detailed_status ?? ""}`; hist[k] = (hist[k] || 0) + 1; }
     let det: any = null;
     if (o.detalle !== false && lst[0]) { const dd = (await get(`/packages/${o.detalle_id || lst[0].package_id}`)).package || {}; det = { claves: Object.keys(dd), estado: pick(dd, ["package_number", "status", "shipment_order", "shipment_id", "shipment_number", "salesorder_number", "date", "total_quantity"]), lineas: (dd.line_items || []).slice(0, 3).map((li: any) => pick(li, ["sku", "name", "quantity", "so_line_item_id", "line_item_id", "item_id", "unit"])), envio: dd.shipment_order ? pick(dd.shipment_order, ["shipment_id", "shipment_number", "status", "shipment_date", "delivery_date"]) : null }; }
-    return json({ code: l.code, message: l.message, total: lst.length, mas: l.page_context?.has_more_page, histograma: hist, claves_lista: lst[0] ? Object.keys(lst[0]) : [], muestra: lst.slice(0, 4), detalle: det });
+    // 7-dic: buscar paquetes por número (lista de package_number); se recorren hasta 10 páginas
+    let buscados: any[] = [];
+    if (Array.isArray(o.buscar) && o.buscar.length) {
+      const q = new Set(o.buscar.map(String)); let todos = [...lst];
+      for (let pg = 2; pg <= 10 && [...q].some((n) => !todos.some((x: any) => x.package_number === n)); pg++) { const m = await get("/packages", { ...p, page: String(pg) }); todos = todos.concat(m.packages || []); if (!m.page_context?.has_more_page) break; }
+      buscados = todos.filter((x: any) => q.has(x.package_number)).map((x: any) => pick(x, ["package_number", "salesorder_number", "customer_name", "status", "shipment_status", "date", "delivery_method", "cf_rutas", "cf_estado", "cf_auxiliar_log_stico", "last_modified_time"]));
+    }
+    return json({ code: l.code, message: l.message, total: lst.length, mas: l.page_context?.has_more_page, histograma: hist, claves_lista: lst[0] ? Object.keys(lst[0]) : [], muestra: o.buscar ? [] : lst.slice(0, 4), detalle: o.buscar ? null : det, buscados });
   }
   const out: any[] = [];
   for (const n of (b.numeros || []).slice(0, 10)) {

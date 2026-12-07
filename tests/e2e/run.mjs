@@ -723,7 +723,7 @@ await prueba('Zoho por paquete: un pedido por paquete sin entregar, sin duplicar
   const base = { customer_id: '9001', customer_name: 'Supermercado Zoho Uno', date: hoyS, last_modified_time: hoyS + 'T08:00:00-0500' };
   mock.zoho.pkgLista = [
     { ...base, package_id: 'P81', salesorder_id: '5008', salesorder_number: 'SO-Z-PQ', package_number: 'PQT-81', status: 'not_shipped', shipment_id: '' },
-    { ...base, package_id: 'P82', salesorder_id: '5008', salesorder_number: 'SO-Z-PQ', package_number: 'PQT-82', status: 'shipped', shipment_id: 'S82', delivery_method: '02 Chofer' },
+    { ...base, package_id: 'P82', salesorder_id: '5008', salesorder_number: 'SO-Z-PQ', package_number: 'PQT-82', status: 'shipped', shipment_id: 'S82', delivery_method: '02 Chofer', cf_rutas: 'Ruta 1 Lunes a Miércoles Panamá Centro' },
     { ...base, package_id: 'P31', salesorder_id: '5003', salesorder_number: 'SO-Z-ENVIADA', package_number: 'PQT-31', status: 'delivered', shipment_id: 'S31' },
     { ...base, package_id: 'P61', salesorder_id: '5006', salesorder_number: 'SO-Z-PAGADA', package_number: 'PQT-61', status: 'shipped', shipment_id: 'S61' },
     { ...base, package_id: 'P71', salesorder_id: '5007', salesorder_number: 'SO-Z-DEVUELTA', package_number: 'PQT-71', status: 'not_shipped', shipment_id: '' }];
@@ -734,6 +734,8 @@ await prueba('Zoho por paquete: un pedido por paquete sin entregar, sin duplicar
     const r = await (await fn('zoho', tok, { accion: 'sync_pedidos' })).json(); assert(r.ok !== false && !r.errores, 'sync por paquete: ' + JSON.stringify(r));
     const filas = sql(`select string_agg(numero_so||'|'||cajas||'|'||coalesce(numero_envio,'')||'|'||coalesce(metodo_entrega,'')||'|'||valor, ',' order by numero_so) from pedidos where zoho_salesorder_id='5008'`);
     assert(filas === 'SO-Z-PQ · PQT-81|12|||222.00,SO-Z-PQ · PQT-82|8|SHP-82|02 Chofer|148.00' || filas === 'SO-Z-PQ · PQT-81|12|||222,SO-Z-PQ · PQT-82|8|SHP-82|02 Chofer|148', 'pedidos por paquete: ' + filas);
+    // la ruta del paquete (campo «Rutas» del paquete) manda sobre la de la orden; sin ruta en el paquete, la de la orden
+    assert(sql(`select string_agg(zoho_package_id||':'||coalesce(zona_codigo,'-'), ',' order by zoho_package_id) from pedidos where zoho_package_id in ('P81','P82')`) === 'P81:' + sql(`select zona_codigo from pedidos where zoho_salesorder_id='5001' limit 1`) + ',P82:R1', 'ruta del paquete: ' + sql(`select string_agg(zoho_package_id||':'||coalesce(zona_codigo,'-'), ',') from pedidos where zoho_package_id in ('P81','P82')`));
     assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5008' and zoho_package_id is null`) === '0', 'la orden importada como orden no se reutilizó (queda duplicada)');
     assert(sql(`select count(*) from pedidos where zoho_package_id in ('P31','P61','P71')`) === '0', 'entró un paquete entregado, pagado con envío o con devolución');
     const r2 = await (await fn('zoho', tok, { accion: 'sync_pedidos' })).json();
