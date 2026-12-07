@@ -341,6 +341,14 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
     await admin.fill('#cs-nota', 'cabe físicamente (prueba)'); await admin.check('#cs-ok'); await admin.click('#cs-go');
     await hasta(() => sql(`select coalesce(ruta_id::text,'') from pedidos where id='${pid}'`) === dest, 20000, 'no se cambió de camión con autorización');
     assert(+sql(`select count(*) from auditoria where accion='capacidad_consentida'`) > n0, 'sin auditoría del cambio autorizado'); }
+  // 7-dic: agregar un VIAJE entero a un camión que se pasa del máximo: pide autorización y lo audita
+  const vj = await admin.evaluate(() => { for (const o of S.rutas.filter(r => r.estado === 'simulada')) { const peds = S.pedidos.filter(p => p.ruta_id === o.id); if (!peds.length) continue; const t = totalesDe(peds); const d = mismosCamiones(o).find(r => r.estado === 'simulada' && cts(monto(r)) + cts(t.valor) > cts(maximoDe(veh(r.vehiculo_id) || {}))); if (d) return [o.id, d.id, peds.map(p => p.id)]; } return null; });
+  if (vj) { const [o, d, ids] = vj;
+    await admin.evaluate(([o, d]) => anexarRuta(o, d), [o, d]);
+    await admin.waitForSelector('#cs-go'); assert(/viaje por encima del máximo/.test(await admin.textContent('#modal-body h2')), 'el modal del viaje no aparece');
+    await admin.fill('#cs-nota', 'viaje liviano (prueba)'); await admin.check('#cs-ok'); await admin.click('#cs-go');
+    await hasta(() => sql(`select count(*) from pedidos where id in ('${ids.join("','")}') and ruta_id='${d}'`) === String(ids.length), 20000, 'el viaje no se agregó con autorización');
+    assert(sql(`select count(*) from auditoria where accion='capacidad_consentida' and detalle like 'Viaje %'`) !== '0', 'sin auditoría del viaje autorizado'); }
   // Resolver excepción: solo camiones y viajes nuevos de su ruta
   const ex = sql(`select id from pedidos where estado='en_excepcion' and zona_codigo is not null limit 1`);
   if (ex) { await admin.evaluate(async id => { await loadAll(); resolverExcepcion(id); }, ex);

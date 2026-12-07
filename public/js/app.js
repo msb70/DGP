@@ -547,12 +547,30 @@ async function anexarConsentido(pedId, destId, motivo) {
     await moverPedido(pedId, destId, `${motivo} · por encima del máximo con consentimiento de ${ACTOR}: ${nota}`, true);
   };
 }
-async function anexarRuta(origId, destId) {
+async function anexarRuta(origId, destId, nota = null) {
+  if (!exige('planificar')) return;
   const orig = S.rutas.find(r => r.id === origId), dest = S.rutas.find(r => r.id === destId); if (!orig || !dest) return;
   if (!mismosCamiones(orig).some(o => o.id === dest.id)) { toast(`${orig.codigo} solo se puede agregar a otro camión de su ruta del mismo día.`); return; }   /* 4-dic-2026 */
-  const peds = S.pedidos.filter(p => p.ruta_id === orig.id); const w = veh(dest.vehiculo_id); const t = totalesDe(peds);
-  if (cts(monto(dest)) + cts(t.valor) > cts(maximoDe(w))) { toast(`${orig.codigo} no cabe completa en ${dest.codigo}: B/. ${fmt(monto(dest) + t.valor)} supera el máximo de B/. ${fmt(maximoDe(w))} (${w.placa})`); return; }
-  for (const p of peds) await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, causa: `Anexado desde ${orig.codigo} (ruta bajo mínimo)` });
+  const peds = S.pedidos.filter(p => p.ruta_id === orig.id); const w = veh(dest.vehiculo_id) || {}; const t = totalesDe(peds);
+  // 7-dic (Miguel): si el camión destino se pasa del máximo, se pide autorización con motivo (como al cambiar un paquete)
+  if (cts(monto(dest)) + cts(t.valor) > cts(maximoDe(w)) && !nota) {
+    const total = monto(dest) + t.valor, max = maximoDe(w), exceso = total - max;
+    modal(`<h2>Agregar el viaje por encima del máximo</h2>
+      <div class="alert warn" style="margin:8px 0"><span class="dot"></span><div><b>${esc(orig.codigo)} (${peds.length} ${peds.length === 1 ? 'paquete' : 'paquetes'} · B/. ${fmt(t.valor)}) no cabe en ${esc(dest.codigo)} (${esc(w.placa || '')})</b><div class="mini">El camión quedaría con B/. ${fmt(total)} de un máximo de B/. ${fmt(max)}: se pasa por B/. ${fmt(exceso)}. Confirma que la carga física cabe.</div></div></div>
+      <label class="f">Motivo *<input id="cs-nota" maxlength="200" placeholder="Ej.: carga liviana, cabe en el camión"></label>
+      <label class="mini" style="display:block;margin-top:8px"><input type="checkbox" id="cs-ok"> Autorizo cargar ${esc(w.placa || 'el camión')} por encima de su monto máximo (queda a mi nombre en la auditoría)</label>
+      <div class="form-err" id="cs-err" hidden></div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal(); render()">Cancelar</button><button class="btn" id="cs-go">Agregar</button></div>`);
+    $('cs-go').onclick = async () => {
+      const n = $('cs-nota').value.trim(); if (n.length < 3) return formError('cs-err', 'Escribe el motivo.', 'cs-nota');
+      if (!$('cs-ok').checked) return formError('cs-err', 'Marca la autorización para cargar por encima del máximo.', 'cs-ok');
+      $('cs-go').disabled = true; closeModal();
+      await DB.audit('rutas', 'capacidad_consentida', `Viaje ${orig.codigo} (${peds.length} paquetes, B/. ${fmt(t.valor)}) a ${dest.codigo} ${w.placa || ''}: B/. ${fmt(total)} de un máximo de B/. ${fmt(max)} (exceso B/. ${fmt(exceso)}) · autorizó ${ACTOR} · motivo: ${n}`, ACTOR, false, dest.id);
+      await anexarRuta(origId, destId, n);
+    };
+    return;
+  }
+  for (const p of peds) await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, causa: `Anexado desde ${orig.codigo} (ruta bajo mínimo)${nota ? ` · por encima del máximo con autorización de ${ACTOR}: ${nota}` : ''}` });
   await loadAll(); const o2 = S.rutas.find(r => r.id === origId), d2 = S.rutas.find(r => r.id === destId); await rehacerRuta(o2, 'anexo de ruta bajo mínimo'); await rehacerRuta(d2, 'anexo de ruta bajo mínimo');
   if (dest.estado !== 'simulada' && typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(dest.id, peds.map(p => p.numero_factura || p.numero_so).join(', '));
   await DB.remove('alertas', { tipo: 'minimo_ruta' }); await DB.audit('rutas', 'anexo', `${orig.codigo} (${peds.length} pedidos, B/. ${fmt(t.valor)}) anexada a ${dest.codigo}`, ACTOR, false, dest.id);
@@ -639,12 +657,12 @@ async function aprobar(confirmado = false) {   // confirmado === true solo desde
 /* 3-dic-2026 (DGP): si un viaje no llega a su mínimo ni repartiendo las órdenes de su ruta, se advierte y el planificador
    decide: agregarlo completo a otro camión con espacio, o dejar que salga igualmente (queda registrado quién lo aceptó). */
 function avisoBajoMinimo(r, v, rn, min, otras) {
-  const destinos = otras.map(o => { const w = veh(o.vehiculo_id) || {}; const ok = cts(monto(o)) + cts(rn) <= cts(maximoDe(w)); return `<option value="${o.id}" ${ok ? '' : 'disabled'}>${esc(o.codigo)} · ${esc(w.placa || '')} · ${ok ? `libre B/. ${fmt(maximoDe(w) - monto(o))}` : 'sin espacio'}</option>`; }).join('');
+  const destinos = otras.map(o => { const w = veh(o.vehiculo_id) || {}; const ok = cts(monto(o)) + cts(rn) <= cts(maximoDe(w)); return `<option value="${o.id}">${esc(o.codigo)} · ${esc(w.placa || '')} · ${ok ? `libre B/. ${fmt(maximoDe(w) - monto(o))}` : `se pasa B/. ${fmt(monto(o) + rn - maximoDe(w))} (pide autorización)`}</option>`; }).join('');   // 7-dic: con autorización
   const hayDestino = otras.some(o => cts(monto(o)) + cts(rn) <= cts(maximoDe(veh(o.vehiculo_id) || {})));
   if (r.minimo_aceptado_por) return `<div class="note" style="margin-top:8px">Sale bajo el mínimo: lo aceptó <b>${esc(r.minimo_aceptado_por)}</b>. <button class="btn xs sec" data-desacepta="${r.id}">Deshacer</button></div>`;
   return `<div class="note warn" style="margin-top:8px"><b>No llega al mínimo de B/. ${fmt(min)}</b> (lleva B/. ${fmt(rn)}, faltan B/. ${fmt(min - rn)}) y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o deja que salga igualmente.
     <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap">${otras.length ? `<select class="xs" data-anexr="${r.id}"><option value="">Agregar a otro camión de su ruta…</option>${destinos}</select>` : ''}<button class="btn xs sec" data-saleigual="${r.id}">Que salga igualmente</button></div>
-    ${otras.length && !hayDestino ? '<div class="mini">Ningún otro camión de su ruta tiene espacio para toda esta carga.</div>' : !otras.length ? '<div class="mini">Su ruta no tiene otro camión ese día.</div>' : ''}</div>`;
+    ${otras.length && !hayDestino ? '<div class="mini">Ningún otro camión de su ruta tiene espacio para toda esta carga: se puede agregar con autorización.</div>' : !otras.length ? '<div class="mini">Su ruta no tiene otro camión ese día.</div>' : ''}</div>`;
 }
 async function aceptarBajoMinimo(ids, deshacer = false) {
   if (!exige('planificar')) return;
