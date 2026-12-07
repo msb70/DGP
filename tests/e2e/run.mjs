@@ -333,6 +333,14 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
     await admin.check('#cs-ok'); await admin.click('#cs-go');
     await hasta(() => sql(`select coalesce(ruta_id::text,'') from pedidos where id='${pid}'`) === dest, 20000, 'no se anexó con consentimiento');
     assert(sql(`select count(*) from auditoria where accion='capacidad_consentida'`) !== '0', 'sin auditoría del consentimiento'); }
+  // 7-dic: CAMBIAR de camión (Planificación) a uno que se pasa del máximo: pide autorización en vez de bloquear
+  const cam = await admin.evaluate(() => { for (const p of S.pedidos.filter(p => p.ruta_id)) { const o = S.rutas.find(r => r.id === p.ruta_id); if (!o || !editable(o)) continue; const d = mismosCamiones(o).find(r => !cabe(r, veh(r.vehiculo_id) || {}, p).valor); if (d) return [p.id, d.id]; } return null; });
+  if (cam) { const [pid, dest] = cam; const n0 = +sql(`select count(*) from auditoria where accion='capacidad_consentida'`);
+    await admin.evaluate(([pid, dest]) => anexarConsentido(pid, dest, 'prueba cambio'), [pid, dest]);
+    await admin.waitForSelector('#cs-go'); assert(/Cambiar de camión/.test(await admin.textContent('#modal-body h2')), 'el modal no dice «Cambiar de camión»');
+    await admin.fill('#cs-nota', 'cabe físicamente (prueba)'); await admin.check('#cs-ok'); await admin.click('#cs-go');
+    await hasta(() => sql(`select coalesce(ruta_id::text,'') from pedidos where id='${pid}'`) === dest, 20000, 'no se cambió de camión con autorización');
+    assert(+sql(`select count(*) from auditoria where accion='capacidad_consentida'`) > n0, 'sin auditoría del cambio autorizado'); }
   // Resolver excepción: solo camiones y viajes nuevos de su ruta
   const ex = sql(`select id from pedidos where estado='en_excepcion' and zona_codigo is not null limit 1`);
   if (ex) { await admin.evaluate(async id => { await loadAll(); resolverExcepcion(id); }, ex);

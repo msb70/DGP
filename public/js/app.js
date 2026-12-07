@@ -528,13 +528,17 @@ async function anexarConsentido(pedId, destId, motivo) {
   if (!exige('planificar')) return;
   const p = S.pedidos.find(x => x.id === pedId), dest = S.rutas.find(r => r.id === destId); if (!p || !dest) return;
   const w = veh(dest.vehiculo_id) || {}; if (cabe(dest, w, p).valor) return moverPedido(pedId, destId, motivo);
+  // 7-dic (Miguel): también al CAMBIAR de camión en Planificación. Las reglas de ruta y día se comprueban antes de pedir la autorización.
+  const orig = p.ruta_id ? S.rutas.find(r => r.id === p.ruta_id) : null;
+  if (orig && !mismosCamiones(orig).some(o => o.id === dest.id)) return moverPedido(pedId, destId, motivo);
+  if (!orig && zonaPed(p) && dest.zona_codigo !== zonaPed(p)) return moverPedido(pedId, destId, motivo);
   const fac = p.numero_factura || p.numero_so, total = monto(dest) + monto(p), max = maximoDe(w), exceso = total - max;
-  modal(`<h2>Agregar por encima del máximo</h2>
+  modal(`<h2>${orig ? 'Cambiar de camión' : 'Agregar'} por encima del máximo</h2>${orig ? `<p class="mini">${esc(fac)} pasa de ${esc(orig.codigo)} a ${esc(dest.codigo)}.</p>` : ''}
     <div class="alert warn" style="margin:8px 0"><span class="dot"></span><div><b>${esc(fac)} · B/. ${fmt(monto(p))} no cabe en ${esc(dest.codigo)} (${esc(w.placa || '')})</b><div class="mini">El camión quedaría con B/. ${fmt(total)} de un máximo de B/. ${fmt(max)}: se pasa por B/. ${fmt(exceso)}.${monto(p) > max ? ' La orden sola ya supera el máximo del camión.' : ''} Confirma que la carga física cabe.</div></div></div>
     <label class="f">Motivo *<input id="cs-nota" maxlength="200" placeholder="Ej.: es material liviano, cabe en el camión"></label>
     <label class="mini" style="display:block;margin-top:8px"><input type="checkbox" id="cs-ok"> Autorizo cargar ${esc(w.placa || 'el camión')} por encima de su monto máximo (queda a mi nombre en la auditoría)</label>
     <div class="form-err" id="cs-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal(); render()">Cancelar</button><button class="btn" id="cs-go">Agregar</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal(); render()">Cancelar</button><button class="btn" id="cs-go">${orig ? 'Cambiar' : 'Agregar'}</button></div>`);
   $('cs-go').onclick = async () => {
     const nota = $('cs-nota').value.trim(); if (nota.length < 3) return formError('cs-err', 'Escribe el motivo.', 'cs-nota');
     if (!$('cs-ok').checked) return formError('cs-err', 'Marca la autorización para cargar por encima del máximo.', 'cs-ok');
@@ -817,7 +821,7 @@ function render() {
   document.querySelectorAll('[data-resolver]').forEach(b => b.onclick = () => resolverExcepcion(b.dataset.resolver)); document.querySelectorAll('[data-dif]').forEach(b => b.onclick = () => diferir(b.dataset.dif)); document.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => promesaPago(b.dataset.pp));
   document.querySelectorAll('[data-ubic]').forEach(a => a.onclick = e => { e.preventDefault(); corregirUbicacion(a.dataset.ubic); });
   document.querySelectorAll('[data-anexar]').forEach(x => x.onchange = () => x.value && anexarConsentido(x.dataset.anexar, x.value, 'anexo de pedido a ruta planificada'));
-  document.querySelectorAll('[data-mover]').forEach(x => x.onchange = () => { if (!x.value) return; if (x.value === '__diferir') diferir(x.dataset.mover); else moverPedido(x.dataset.mover, x.value, 'urgencia / reorganización'); });
+  document.querySelectorAll('[data-mover]').forEach(x => x.onchange = () => { if (!x.value) return; if (x.value === '__diferir') diferir(x.dataset.mover); else anexarConsentido(x.dataset.mover, x.value, 'urgencia / reorganización'); });   // 7-dic: si se pasa del máximo, pide autorización
   document.querySelectorAll('[data-anexr]').forEach(x => x.onchange = () => x.value && anexarRuta(x.dataset.anexr, x.value));
   document.querySelectorAll('[data-saleigual]').forEach(b => b.onclick = () => aceptarBajoMinimo([b.dataset.saleigual]));
   document.querySelectorAll('[data-desacepta]').forEach(b => b.onclick = () => aceptarBajoMinimo([b.dataset.desacepta], true));
