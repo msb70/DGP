@@ -170,6 +170,9 @@ async function cerrarParada(s, resultado) {
    estimados desde donde está el camión (ruta por calle OSRM; si no responde, distancia × 1,35 a la velocidad media de la regla).
    Un aviso por parada (no se repite al reintentar) y no se avisa al mismo cliente cuyas facturas se acaban de entregar. */
 const AVIS_KEY = 'dgp_avisados';
+const HORAS_KEY = 'dgp_avisados_hora';   // hora de llegada que se le dio a cada parada en el «va en camino»
+const horasPrometidas = () => { try { return JSON.parse(localStorage.getItem(HORAS_KEY) || '{}'); } catch (e) { return {}; } };
+const guardarHoras = h => { try { const k = Object.keys(h); localStorage.setItem(HORAS_KEY, JSON.stringify(Object.fromEntries(k.slice(-300).map(x => [x, h[x]])))); } catch (e) { } };
 const avisados = () => { try { return new Set(JSON.parse(localStorage.getItem(AVIS_KEY) || '[]')); } catch (e) { return new Set(); } };
 async function avisarSiguiente(hecha) {
   try {
@@ -197,6 +200,7 @@ async function avisarSiguiente(hecha) {
     const f = facs.join(', ') || 'DGP';
     await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${f}`, `DGP: su pedido ${f} va en camino. Llegamos en aproximadamente ${min} minutos (hacia las ${hora}). Por favor tenga lista a la persona que recibe.`, 'en camino (siguiente parada)', { cliente_id: c.id || null, parametros: [f, String(min), hora] });
     visita.forEach(x => ya.add(x.id)); localStorage.setItem(AVIS_KEY, JSON.stringify([...ya].slice(-300)));
+    const hp = horasPrometidas(); visita.forEach(x => { hp[x.id] = hora; }); guardarHoras(hp);
     await evento('aviso_en_camino', `Aviso «va en camino» a ${c.nombre}: ${min} min (≈${hora})`, { parada_id: sig.id, detalle: { minutos: min, hora, facturas: facs } }, pos);
   } catch (e) { console.warn('aviso en camino', e); }   // un aviso que falla nunca bloquea al conductor
 }
@@ -239,7 +243,16 @@ async function demora() {
   S.ruta.version = (+S.ruta.version || 1) + 1; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: { version: S.ruta.version, hora_fin_prevista: hhmm(tmin(S.ruta.hora_fin_prevista) + min) } });
   const filaDem = { id: DB.uuid(), ruta_id: S.ruta.id, parada_id: (curStop() || {}).id || null, tipo: 'demora', descripcion: motivo, demora_min: min, estado: 'notificada', actor: S.conductor.nombre, created_at: new Date().toISOString() };
   await paso({ fn: 'insert', table: 'incidencias', rows: [filaDem] }); S.incidencias.unshift(filaDem);   // la lista de la app se actualiza al momento (antes solo al recargar)
-  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, motivo.toLowerCase(), s.eta], !avisoCliente('demora'));
+  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, motivo.toLowerCase(), s.eta], true);   // ejecutivos y gerente: todos los clientes afectados (interno)
+  // 7-dic (Miguel): al cliente solo se le avisa la demora si es el PRÓXIMO y ya se le había dado hora de llegada («va en camino»).
+  // Los siguientes recibirán su «va en camino» con la hora real cuando les toque. Un mensaje por visita (todas sus facturas).
+  const sigD = pend.filter(x => x.tipo === 'entrega').sort((x, y) => x.secuencia - y.secuencia)[0];
+  if (sigD && avisoCliente('demora') && avisados().has(sigD.id)) {
+    const vis = visitaDe(sigD).filter(x => x.estado === 'pendiente'); const c = cli(sigD.cliente_id); const hp = horasPrometidas();
+    const nueva = hhmm(Math.max(hp[sigD.id] ? tmin(hp[sigD.id]) + min : tmin(sigD.eta), minPanama() + min));   /* sigD.eta ya trae la demora sumada */ const facs = vis.map(x => ped(x.pedido_id).numero_factura || ped(x.pedido_id).numero_so).filter(Boolean).join(', ') || 'DGP';
+    await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${facs}`, `DGP: su pedido ${facs} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${nueva}. Disculpe la molestia.`, 'demora: nueva hora de llegada (K6)', { cliente_id: c.id || null, parametros: [facs, motivo.toLowerCase(), nueva] });
+    vis.forEach(x => { hp[x.id] = nueva; }); guardarHoras(hp);
+  }
   await evento('demora', `INCIDENTE demora ${min} min (${motivo}) · ETA recalculadas para ${pend.length} paradas · versión ${S.ruta.version}`, { detalle: { minutos: min, motivo, paradas: pend.length } });
   await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'demora', severidad: 'media', titulo: `${S.ruta.codigo}: demora de ${min} min reportada por ${S.conductor.nombre}`, detalle: `${motivo}. ETA recalculadas para ${pend.length} paradas · versión ${S.ruta.version} conservada con historial · clientes y ejecutivos notificados. RF-025/062.`, entidad: 'ruta', destinatario: 'Ejecutivos', created_at: new Date().toISOString() }] });
   toast(`Demora registrada · ETA +${min} min`); render();
