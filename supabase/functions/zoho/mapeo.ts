@@ -144,6 +144,51 @@ export function ordenEntregada(s: any): string | null {
   const st = String(s?.status || s?.order_status || "").toLowerCase();
   if (st === "void") return "anulada en Zoho";
   if (["fulfilled", "delivered", "closed"].includes(st)) return `${st === "closed" ? "cerrada" : "entregada"} en Zoho`;
+  // 7-dic (Miguel, 1-OV-032205): DGP no marca la entrega del envío en Zoho, pero una orden con envío creado y factura pagada ya
+  // se entregó. Una orden pagada SIN envío (contado por adelantado) sigue pendiente.
+  const env = String(s?.shipped_status || st).toLowerCase(), pago = String(s?.paid_status || "").toLowerCase();
+  if (pago === "paid" && ["shipped", "partially_shipped"].includes(env)) return "enviada y pagada en Zoho";
+  return null;
+}
+/* 7-dic (Miguel, 1-OV-032275): una orden con devolución (RMA) o nota de crédito no se entrega. Solo el detalle trae salesreturns
+   y creditnotes. Devuelve el motivo o null. */
+export function ordenDevuelta(det: any): string | null {
+  const dev = (det?.salesreturns || []).length, nc = (det?.creditnotes || []).length;
+  if (dev) return `con devolución${nc ? " y nota de crédito" : ""} en Zoho`;
+  if (nc) return "con nota de crédito en Zoho";
+  return null;
+}
+
+/* 7-dic-2026 (Miguel): la unidad de planificación es el PAQUETE de Zoho (CD-PQT-…), no la orden. Una orden puede tener varios
+   paquetes; cada paquete cuyo envío (SHP-…) NO esté entregado es un pedido DGP con sus propias líneas (cantidades empacadas).
+   El precio de cada línea sale de la línea de la orden (so_line_item_id). Devuelve lo mismo que mapPedido. */
+export function mapPaquete(so: any, pk: any, clienteId: string, arts: Record<string, any>, cfg: any = {}) {
+  const deSo = new Map<string, any>((so?.line_items || []).map((li: any) => [String(li.line_item_id), li]));
+  const items = (pk?.line_items || []).map((li: any) => {
+    const o = deSo.get(String(li.so_line_item_id)) || {};
+    return { sku: li.sku || o.sku, item_id: li.item_id || o.item_id, quantity: li.quantity, rate: o.rate ?? li.rate, line_item_id: o.line_item_id ?? li.so_line_item_id };
+  });
+  const m = mapPedido({ ...so, line_items: items }, clienteId, arts, cfg);
+  const neto = items.reduce((t: number, x: any) => t + (Number(x.rate) || 0) * (Number(x.quantity) || 0), 0);
+  const sub = Number(so?.sub_total), tot = Number(so?.total); const f = sub > 0 && tot > 0 ? tot / sub : 1;   // ITBMS proporcional
+  const env = pk?.shipment_order || {};
+  Object.assign(m.pedido, {
+    zoho_package_id: String(pk.package_id), numero_so: `${limpio(so.salesorder_number)} · ${limpio(pk.package_number)}`,
+    valor: +(neto * f).toFixed(2), valor_neto: +neto.toFixed(2),
+    zoho_shipment_id: String(pk.shipment_id || env.shipment_id || "") || null, numero_envio: limpio(pk.shipment_number || env.shipment_number) || null,
+    envio_estado: limpio(pk.status) || null, metodo_entrega: limpio(pk.delivery_method || env.delivery_method) || null, zoho_modificado: limpio(pk.last_modified_time) || null,
+  });
+  return m;
+}
+/* Paquete que no se planifica. pk: paquete (listado o detalle); so: orden (listado o detalle; devoluciones solo en el detalle).
+   Entregado → fuera. Orden anulada, con devolución o nota de crédito → fuera. Envío ya despachado («shipped») con la factura
+   pagada → fuera (DGP no siempre marca la entrega en Zoho; 1-OV-032205). Un paquete sin envío sigue aunque esté pagado. */
+export function paqueteFuera(pk: any, so: any): string | null {
+  const st = String(pk?.status || "").toLowerCase(), env = limpio(pk?.shipment_number || pk?.shipment_order?.shipment_number);
+  if (st === "delivered") return `envío ${env} entregado en Zoho`.replace("  ", " ");
+  if (String(so?.status || "").toLowerCase() === "void") return "orden anulada en Zoho";
+  const dev = ordenDevuelta(so); if (dev) return `orden ${dev}`;
+  if (st === "shipped" && String(so?.paid_status || "").toLowerCase() === "paid") return `envío ${env} despachado y factura pagada en Zoho`.replace("  ", " ");
   return null;
 }
 

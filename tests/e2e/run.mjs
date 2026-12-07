@@ -367,6 +367,7 @@ await prueba('Zoho: sincroniza clientes, artículos y órdenes de venta', async 
   assert(sql(`select count(*) from pedidos where zoho_salesorder_id='4000'`) === '0', 'trajo una orden de hace más de 30 días');
   assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5003'`) === '0', 'trajo una orden ya entregada en Zoho');
   assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5004'`) === '1', 'no trajo una orden enviada (SHP) pero sin entregar');
+  assert(sql(`select count(*) from pedidos where zoho_salesorder_id in ('5006','5007')`) === '0', 'trajo una orden enviada y pagada o devuelta');
   { // 7-dic: un pedido abierto cuya orden se ENTREGÓ en Zoho se cierra en la siguiente sincronización
     const antes = sql(`select estado from pedidos where zoho_salesorder_id='5001'`); mock.zoho.enviadas.add('5001');
     const r = await (await fn('zoho', await tokenDe(admin), { accion: 'sync_pedidos' })).json();
@@ -692,6 +693,41 @@ await prueba('Cobro sin entrega: crea su parada en la ruta, se cierra al gestion
   assert(sql(`select count(*) from paradas where ruta_id = '${rid}' and subtipo = 'cobro' and cliente_id = '${cid2}'`) === '0', 'la parada del cobro anulado no se eliminó');
 });
 const { hermes } = await import('../qa/hermes-e2e.mjs');
+// 7-dic-2026 (Miguel): la unidad de planificación es el PAQUETE de Zoho. Un pedido por paquete sin entregar; una orden con dos
+// paquetes da dos pedidos; la orden importada antes como orden se reutiliza; entregado / devuelto / pagado con envío no entran.
+await prueba('Zoho por paquete: un pedido por paquete sin entregar, sin duplicar y cerrando los entregados', async () => {
+  const antes = sql(`select activo||'|'||config::text from integraciones where sistema='zoho_inventory'`);
+  sql(`update integraciones set activo = true, config = config || '{"unidad_planificacion":"paquete"}'::jsonb where sistema='zoho_inventory'`);
+  const cid = sql(`select id from clientes where zoho_contact_id='9001'`); const hoyS = new Date().toISOString().slice(0, 10);
+  sql(`insert into pedidos (numero_so, cliente_id, fecha, valor, cajas, estado, zoho_salesorder_id, origen) values ('SO-Z-PQ', '${cid}', current_date, 1, 1, 'elegible', '5008', 'zoho')`);
+  const base = { customer_id: '9001', customer_name: 'Supermercado Zoho Uno', date: hoyS, last_modified_time: hoyS + 'T08:00:00-0500' };
+  mock.zoho.pkgLista = [
+    { ...base, package_id: 'P81', salesorder_id: '5008', salesorder_number: 'SO-Z-PQ', package_number: 'PQT-81', status: 'not_shipped', shipment_id: '' },
+    { ...base, package_id: 'P82', salesorder_id: '5008', salesorder_number: 'SO-Z-PQ', package_number: 'PQT-82', status: 'shipped', shipment_id: 'S82', delivery_method: '02 Chofer' },
+    { ...base, package_id: 'P31', salesorder_id: '5003', salesorder_number: 'SO-Z-ENVIADA', package_number: 'PQT-31', status: 'delivered', shipment_id: 'S31' },
+    { ...base, package_id: 'P61', salesorder_id: '5006', salesorder_number: 'SO-Z-PAGADA', package_number: 'PQT-61', status: 'shipped', shipment_id: 'S61' },
+    { ...base, package_id: 'P71', salesorder_id: '5007', salesorder_number: 'SO-Z-DEVUELTA', package_number: 'PQT-71', status: 'not_shipped', shipment_id: '' }];
+  mock.zoho.pkgDet = { P81: { line_items: [{ sku: 'ZSKU-1', quantity: 12, so_line_item_id: 'L1' }] }, P82: { line_items: [{ sku: 'ZSKU-1', quantity: 8, so_line_item_id: 'L1' }], shipment_number: 'SHP-82', shipment_order: { shipment_id: 'S82', shipment_number: 'SHP-82', delivery_method: '02 Chofer' } },
+    P61: { line_items: [{ sku: 'ZSKU-1', quantity: 1, so_line_item_id: 'L1' }] }, P71: { line_items: [{ sku: 'ZSKU-1', quantity: 1, so_line_item_id: 'L1' }] } };
+  try {
+    const tok = await tokenDe(admin);
+    const r = await (await fn('zoho', tok, { accion: 'sync_pedidos' })).json(); assert(r.ok !== false && !r.errores, 'sync por paquete: ' + JSON.stringify(r));
+    const filas = sql(`select string_agg(numero_so||'|'||cajas||'|'||coalesce(numero_envio,'')||'|'||coalesce(metodo_entrega,'')||'|'||valor, ',' order by numero_so) from pedidos where zoho_salesorder_id='5008'`);
+    assert(filas === 'SO-Z-PQ · PQT-81|12|||222.00,SO-Z-PQ · PQT-82|8|SHP-82|02 Chofer|148.00' || filas === 'SO-Z-PQ · PQT-81|12|||222,SO-Z-PQ · PQT-82|8|SHP-82|02 Chofer|148', 'pedidos por paquete: ' + filas);
+    assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5008' and zoho_package_id is null`) === '0', 'la orden importada como orden no se reutilizó (queda duplicada)');
+    assert(sql(`select count(*) from pedidos where zoho_package_id in ('P31','P61','P71')`) === '0', 'entró un paquete entregado, pagado con envío o con devolución');
+    const r2 = await (await fn('zoho', tok, { accion: 'sync_pedidos' })).json();
+    assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5008'`) === '2' && !r2.creados, 'repetir duplicó o recreó: ' + JSON.stringify(r2));
+    mock.zoho.pkgLista[0] = { ...mock.zoho.pkgLista[0], status: 'delivered', last_modified_time: hoyS + 'T10:00:00-0500' };
+    await (await fn('zoho', tok, { accion: 'sync_pedidos' })).json();
+    assert(sql(`select estado from pedidos where zoho_package_id='P81'`) === 'entregado_zoho', 'no cerró el paquete entregado en Zoho');
+    assert(sql(`select estado from pedidos where zoho_package_id='P82'`) !== 'entregado_zoho', 'cerró un paquete sin entregar');
+  } finally {
+    mock.zoho.pkgLista = null; const [act, ...cf] = antes.split('|');
+    sql(`update integraciones set activo = ${act === 't'}, config = '${cf.join('|').replace(/'/g, "''")}'::jsonb where sistema='zoho_inventory'`);
+  }
+});
+
 await hermes({ prueba, sql, admin, cond, fn, tokenDe, mock, assert, conductorNombre, API, WA_APP_SECRET, crypto, OUT, fs, path });
 const { extended } = await import('../qa/extended-e2e.mjs');
 await extended({ prueba, sql, admin, cond, browser, rest, fn, tokenDe, mock, WEB, OUT, login, assert });
