@@ -467,7 +467,10 @@ async function secuenciar(r) {
   stops.forEach((s, i) => {
     tramo(i, s, s.cliente_id ? ((cli(s.cliente_id) || {}).nombre || '') : (s.lugar || ''));
     if (s.ventana_inicio && tt < tmin(s.ventana_inicio)) tt = tmin(s.ventana_inicio);
-    s.eta = hhmm(tt); tt += s.duracion_min; out.push(s); pos = { lat: s.lat, lng: s.lng };
+    // 7-dic: varias facturas del mismo cliente en el mismo punto son UNA visita: todas con la hora de llegada de la primera
+    // (el tiempo de descarga de cada factura se sigue sumando para la parada siguiente).
+    const prev = out[out.length - 1]; const misma = prev && prev.tipo === 'entrega' && s.tipo === 'entrega' && prev.cliente_id && prev.cliente_id === s.cliente_id && +prev.lat === +s.lat && +prev.lng === +s.lng;
+    s.eta = misma ? prev.eta : hhmm(tt); tt += s.duracion_min; out.push(s); pos = { lat: s.lat, lng: s.lng };
   });
   if (stops.length) tramo(stops.length, { lat: +B.lat, lng: +B.lng }, 'la bodega');
   t = tt;
