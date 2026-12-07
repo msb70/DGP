@@ -171,7 +171,11 @@ async function avisarSiguiente(hecha) {
     const resto = S.paradas.filter(x => x.secuencia >= sig.secuencia && x.tipo !== 'almuerzo').sort((a, b) => a.secuencia - b.secuencia); const visita = [];
     for (const x of resto) { if (x.cliente_id !== sig.cliente_id || x.tipo !== 'entrega') break; if (x.estado === 'pendiente') visita.push(x); }
     const facs = visita.map(x => ped(x.pedido_id).numero_factura || ped(x.pedido_id).numero_so).filter(Boolean);
-    const pos = await geo(true); const dest = { lat: +sig.lat, lng: +sig.lng }; let min = null;
+    let pos = await geo(true); const dest = { lat: +sig.lat, lng: +sig.lng }; let min = null;
+    // 7-dic: al salir de bodega, o con un GPS fuera de la zona de reparto (>80 km de la bodega: teléfono mal ubicado o prueba
+    // desde fuera de Panamá), la estimación parte de la bodega y no del GPS.
+    const bod = S.bodega && S.bodega.lat != null ? { lat: +S.bodega.lat, lng: +S.bodega.lng } : null;
+    if (bod && (!pos || pos.lat == null || hecha.secuencia === -Infinity || GEO.km(pos, bod) > 80)) pos = { ...bod, real: false };
     if (pos && pos.lat != null && Q.online()) { const rt = await GEO.route([pos, dest]); if (rt) min = rt.min * 1.15; }
     if (min == null && pos && pos.lat != null) { const vel = +(S.reglas.velocidad_media_kmh || {}).valor || 24; min = GEO.kmVia(pos, dest) / vel * 60; }
     if (min == null) min = Math.max(0, tmin(sig.eta) - (new Date().getHours() * 60 + new Date().getMinutes()));
