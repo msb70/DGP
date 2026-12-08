@@ -357,6 +357,9 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
   // 8-dic: Torre por día con la lista de camiones (paquetes, monto $, conductor, mínimo y máximo)
   const tc = await admin.evaluate(() => { const r = S.rutas.find(r => S.pedidos.some(p => p.ruta_id === r.id)); if (!r) return null; document.getElementById('torre-fecha').value = r.fecha; render(); const v = veh(r.vehiculo_id) || {}; const t = document.getElementById('tb-cams').textContent; return { ok: t.includes(v.placa) && t.includes(usd(maximoDe(v))) && t.includes(usd(minimoDe(v))), t: t.slice(0, 200) }; });
   if (tc) assert(tc.ok, 'la torre no lista el camión con su mínimo y máximo: ' + tc.t);
+  // 8-dic: tarjeta del camión en Planificación: ruta y camión i/N, placa, conductor, mínimo y máximo, paquetes, $, facturas, horas
+  const tj = await admin.evaluate(() => { const c = document.querySelector('#plan-veh .card.veh'); if (!c) return null; const t = c.textContent; return ['Camión 1/', 'Placa', 'Conductor:', 'Capacidad mínima', 'Capacidad máxima', 'Paquetes', 'Facturas', 'Monto (con ITBMS)', 'Km a recorrer', 'Salida', 'Regreso', 'Cobros', 'Órdenes de compra', 'Paradas adicionales'].filter(x => !t.includes(x)); });
+  if (tj) assert(!tj.length, 'a la tarjeta del camión le falta: ' + tj.join(', '));
   // 8-dic: fechas dd/mm/aaaa
   assert(await admin.evaluate(() => fmtFecha('2026-12-08') === '08/12/2026' && /08\/12\/2026/.test(fechaLarga('2026-12-08'))), 'fmtFecha/fechaLarga no dan dd/mm/aaaa');
   // 8-dic: diferir varios paquetes marcados con una misma fecha

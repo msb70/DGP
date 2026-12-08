@@ -248,7 +248,7 @@ const pedRutaSel = rows => rows.filter(p => (!PEDF.sel || PEDF.sel.has(pedRutaDe
 function renderPedFiltro(delDia, vis) {
   const el = $('ped-filtro'); if (!el) return; const abierto = !!(el.querySelector('details') || {}).open; const total = delDia.length;
   const F = planFecha(); const todos = !!S.pedTodosDias;
-  const saleF = z => todos || z.tipo === 'retiro' || R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(F));
+  const saleF = z => todos || z.tipo === 'retiro' || saleDia(z, F);   // 8-dic: respeta las rutas del día elegidas
   const usadas = new Set(delDia.map(pedRutaDe));
   const ops = S.zonas.filter(z => usadas.has(z.codigo) || (z.activa !== false && saleF(z))).sort((a, b) => (a.orden ?? 99) - (b.orden ?? 99) || a.codigo.localeCompare(b.codigo)).map(z => ({ k: z.codigo, n: `${z.codigo} · ${(z.nombre || '').split(' ·')[0]}`, c: z.color }));
   if (usadas.has('__sin')) ops.push({ k: '__sin', n: 'Sin ruta', c: '#94A3B8' });

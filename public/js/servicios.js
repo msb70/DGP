@@ -108,12 +108,15 @@ function renderComprasPlan() {
   // 5-dic-2026: solo las órdenes de las rutas que salen el día elegido (y las que ya van en un viaje de ese día)
   const F = typeof planFecha === 'function' ? planFecha() : hoy(), dia = diaIso(F), porDia = R('rutas_por_dia').activo !== false;
   const ruta = id => S.rutas.find(r => r.id === id) || {};
-  const saleF = zc => { const z = zona(zc) || {}; return !!zc && z.tipo !== 'retiro' && (!porDia || !z.dias || !z.dias.length || z.dias.includes(dia)); };
+  const saleF = zc => { const z = zona(zc) || {}; return !!zc && saleDia(z, F); };   // 8-dic: rutas del día elegidas
   const delDia = c => c.estado === 'planificada' ? ruta(c.ruta_id).fecha === F : saleF(c.zona_codigo);
   const todas = (S.compras || []).filter(c => ['pendiente', 'planificada'].includes(c.estado));
-  const C = todas.filter(delDia).sort((a, b) => (a.fecha_entrega || '').localeCompare(b.fecha_entrega || '') || a.numero.localeCompare(b.numero));
+  const pv0 = id => (S.proveedores || []).find(x => x.id === id) || {};
+  // 8-dic (Miguel): solo se traen las órdenes cuyo proveedor tiene ubicación (las demás no pueden ir en la ruta); se pueden ver y ubicar aparte
+  const sinUbT = todas.filter(delDia).filter(c => c.estado !== 'planificada' && pv0(c.proveedor_id).lat == null);
+  const C = todas.filter(delDia).filter(c => S.verCompSinUb || !sinUbT.includes(c)).sort((a, b) => (a.fecha_entrega || '').localeCompare(b.fecha_entrega || '') || a.numero.localeCompare(b.numero));
   const otras = todas.filter(c => !delDia(c)); const rutasOtras = [...new Set(otras.map(c => ((zona(c.zona_codigo) || {}).nombre || c.zona_codigo || 'sin ruta').split(' ·')[0]))].join(', ');
-  if (!C.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  if (!C.length && !sinUbT.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
   box.style.display = '';
   const pv = id => (S.proveedores || []).find(x => x.id === id) || {};
   const edita = puede('planificar');
@@ -122,6 +125,7 @@ function renderComprasPlan() {
       const est = c.estado === 'planificada' ? `<span class="pill p-ok nodot">En ${esc(r.codigo || 'viaje')}</span>` : c.fecha_entrega && c.fecha_entrega > F ? `<span class="pill p-mut nodot">Desde el ${esc(fmtFecha(c.fecha_entrega))}</span>` : `<span class="pill p-warn nodot">Pendiente</span>`;
       return `<tr><td class="code"><b>${esc(c.numero)}</b></td><td>${esc(c.proveedor || p.nombre || '')}${sinUb ? '<br><span class="pill p-crit nodot">sin ubicación</span>' : `<br><span class="mini">${esc(String(p.direccion || '').slice(0, 60))}</span>`}</td><td>${esc((zona(c.zona_codigo).nombre || c.zona_codigo || '').split(' ·')[0])}</td><td>${esc(fmtFecha(c.fecha_entrega || '—'))}</td><td class="mini">${(c.lineas || []).slice(0, 3).map(l => `${esc(String(l.cantidad))} ${esc(l.articulo || l.sku)}`).join('<br>')}${(c.lineas || []).length > 3 ? `<br>+${c.lineas.length - 3} más` : ''}</td><td>${est}</td><td>${edita && c.proveedor_id ? `<button class="btn xs sec" data-provubic="${c.proveedor_id}">${sinUb ? 'Fijar ubicación' : 'Ubicación'}</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
   box.querySelectorAll('[data-provubic]').forEach(b => b.onclick = () => ubicarProveedor(b.dataset.provubic));
+  if (sinUbT.length) { const d = document.createElement('div'); d.className = 'mini'; d.style.marginTop = '8px'; d.innerHTML = `${sinUbT.length} ${sinUbT.length === 1 ? 'orden' : 'órdenes'} sin ubicación del proveedor no ${sinUbT.length === 1 ? 'entra' : 'entran'} en la propuesta. <a href="#" id="cp-sinub">${S.verCompSinUb ? 'Ocultarlas' : 'Verlas y fijar la ubicación'}</a>`; box.appendChild(d); $('cp-sinub').onclick = e => { e.preventDefault(); S.verCompSinUb = !S.verCompSinUb; renderComprasPlan(); }; }
 }
 function ubicarProveedor(id) {
   const p = (S.proveedores || []).find(x => x.id === id); if (!p || !exige('planificar')) return;
