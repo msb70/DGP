@@ -25,7 +25,7 @@ CÓMO FUNCIONA EL SISTEMA (para explicar):
 
 RECOMENDAR ENVÍOS: usa recomendar_envio; explica el viaje, camión (placa), conductor y por qué (espacio libre en dinero/peso, ruta del cliente, día de salida). Si el cliente tiene crédito bloqueado, adviértelo. Si es ambiguo, pide elegir entre las opciones.`;
 
-const MAX_VUELTAS = 6;
+const MAX_VUELTAS = 4;
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
@@ -48,40 +48,48 @@ Deno.serve(async (req) => {
   if (qe) { console.error("ia_consumir", qe.message); return json({ error: "No se pudo comprobar el cupo del asistente" }, 500); }
   if (!ok) return json({ error: `Cupo diario agotado (${cupo} consultas). Vuelve a intentarlo mañana.` }, 429);
 
+  const tIni = Date.now();
   const system = SISTEMA(HOY_PANAMA(), String(perfil.nombre || perfil.email || "usuario"), String(perfil.rol || ""));
   const usadas: string[] = [];
   const r = gkey ? await conGemini(gkey, db, system, hist, usadas) : await conClaude(akey!, db, system, hist, usadas);
   if ("error" in r) return json({ error: r.error }, 502);
+  console.log("asistente total", `${Date.now() - tIni} ms`, usadas.join(","));
   if (r.texto !== null) return json({ respuesta: r.texto || "No tengo una respuesta para eso.", herramientas: usadas });
   return json({ respuesta: "La consulta necesitó demasiados pasos. Prueba con una pregunta más concreta.", herramientas: usadas });
 });
 
 type Res = { texto: string | null } | { error: string };
 async function ejecutar(db: any, nombre: string, args: any, usadas: string[]) {
-  usadas.push(nombre); const fn = EJECUTAR[nombre];
-  try { return fn ? await fn(db, args || {}) : { error: "herramienta desconocida" }; }
+  usadas.push(nombre); const fn = EJECUTAR[nombre]; const t = Date.now();
+  try { const out = fn ? await fn(db, args || {}) : { error: "herramienta desconocida" }; console.log("asistente herramienta", nombre, `${Date.now() - t} ms`); return out; }
   catch (e) { return { error: String((e as any)?.message || e).slice(0, 500) }; }
 }
 /* Gemini (generateContent + function calling). Cada functionResponse lleva el id y el nombre de su functionCall. */
 async function conGemini(key: string, db: any, system: string, hist: any[], usadas: string[]): Promise<Res> {
   // 503/429 = modelo saturado: se reintenta con espera y, si sigue, se pasa al modelo de respaldo (ASISTENTE_MODEL_RESPALDO)
   const modelos = [Deno.env.get("ASISTENTE_MODEL") || "gemini-3.8-flash", Deno.env.get("ASISTENTE_MODEL_RESPALDO") || "gemini-3.6-flash"];
+  // Velocidad (8-dic): pensamiento «low», 20 s máximo por llamada y 50 s en total; ante saturación pasa al modelo de respaldo.
+  const t0 = Date.now();
   const llamar = async (body: string) => {
     let ultimo = 0;
-    for (const modelo of modelos) for (let k = 0; k < 2; k++) {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body });
-      if (r.ok) return { r };
-      ultimo = r.status; const t = await r.text(); console.error("gemini", modelo, r.status, t.slice(0, 300));
-      if (![429, 500, 503].includes(r.status)) return { status: r.status };
-      await new Promise((ok) => setTimeout(ok, 800 * (k + 1)));
+    for (const modelo of modelos) {
+      const quedan = 50_000 - (Date.now() - t0); if (quedan < 3000) return { status: 504 };
+      const t1 = Date.now();
+      try {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body, signal: AbortSignal.timeout(Math.min(20_000, quedan)) });
+        console.log("asistente gemini", modelo, r.status, `${Date.now() - t1} ms`);
+        if (r.ok) return { r };
+        ultimo = r.status; const t = await r.text(); console.error("gemini", modelo, r.status, t.slice(0, 300));
+        if (![429, 500, 503].includes(r.status)) return { status: r.status };
+      } catch (e) { ultimo = 504; console.error("gemini", modelo, "sin respuesta", `${Date.now() - t1} ms`, String(e).slice(0, 120)); }
     }
     return { status: ultimo };
   };
   const tools = [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: t.input_schema })) }];
   const contents: any[] = hist.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
   for (let i = 0; i < MAX_VUELTAS; i++) {
-    const { r, status } = await llamar(JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, tools, generationConfig: { maxOutputTokens: 2048 } }));
-    if (!r) return { error: status === 503 || status === 429 ? "Gemini está saturado en este momento. Intenta de nuevo en un minuto." : `El asistente no respondió (${status})` };
+    const { r, status } = await llamar(JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, tools, generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } } }));
+    if (!r) return { error: status === 503 || status === 429 ? "Gemini está saturado en este momento. Intenta de nuevo en un minuto." : status === 504 ? "Gemini tardó demasiado en responder. Intenta de nuevo o haz una pregunta más concreta." : `El asistente no respondió (${status})` };
     const j: any = await r.json();
     const parts: any[] = j.candidates?.[0]?.content?.parts || [];
     const llamadas = parts.filter((p) => p.functionCall);
