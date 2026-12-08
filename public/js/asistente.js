@@ -1,4 +1,4 @@
-/* DGP · Asistente «Árbol» (8-dic-2026): chatbot de la Torre de Control con Claude (Edge Function «asistente»).
+/* DGP · Asistente «Árbol» (8-dic-2026): chatbot de la Torre de Control con Gemini (Edge Function «asistente»).
    Solo responde sobre el sistema y sus datos, con los permisos del usuario conectado. El árbol del logo se dibuja en 3D
    (capas apiladas en profundidad con CSS 3D) y se mueve: flota, gira y «piensa» mientras espera la respuesta. */
 (function () {
