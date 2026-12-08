@@ -7,6 +7,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
 import { corsFijo } from "../_shared/http.ts";
 import { EJECUTAR, HOY_PANAMA, TOOLS } from "./herramientas.ts";
+import { MANUAL } from "./manual.ts";
 
 const CORS = corsFijo("", "POST, OPTIONS");
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "content-type": "application/json" } });
@@ -23,7 +24,10 @@ CÓMO FUNCIONA EL SISTEMA (para explicar):
 - Zoho: al verificar se crea el paquete y el envío en Zoho (numeración automática de Zoho); al entregar se marca entregado. Errores de registro aparecen en Integraciones y en «paquetes con problemas».
 - Cambio de conductor, Cobros en ruta, Avisos (WhatsApp a clientes, Telegram interno), Reglas (parámetros), Catálogo (clientes, artículos, rutas, causas), Usuarios y roles.
 
-RECOMENDAR ENVÍOS: usa recomendar_envio; explica el viaje, camión (placa), conductor y por qué (espacio libre en dinero/peso, ruta del cliente, día de salida). Si el cliente tiene crédito bloqueado, adviértelo. Si es ambiguo, pide elegir entre las opciones.`;
+RECOMENDAR ENVÍOS: usa recomendar_envio; explica el viaje, camión (placa), conductor y por qué (espacio libre en dinero/peso, ruta del cliente, día de salida). Si el cliente tiene crédito bloqueado, adviértelo. Si es ambiguo, pide elegir entre las opciones.
+
+MANUAL DE USO (presentación oficial de capacitación de DGP, diciembre 2026). Úsalo para explicar cómo entrar, cómo instalar la app, qué hace cada rol y cada persona, los pasos de cada pantalla, los ejemplos y qué hacer si algo falla. Cita los pasos tal como están aquí; para datos del día usa las herramientas.
+${MANUAL}`;
 
 const MAX_VUELTAS = 4;
 Deno.serve(async (req) => {
