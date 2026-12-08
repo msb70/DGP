@@ -4,13 +4,10 @@
 // Secretos automáticos: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.
 // Opcional: APP_URL (dirección pública de la torre, para los enlaces de invitación).
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
+import { cors as corsComun } from "../_shared/http.ts";
 
-const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") || "*").split(",").map((s) => s.trim());
-function cors(req: Request) {
-  const o = req.headers.get("origin") || "";
-  const allow = ORIGINS.includes("*") ? "*" : (ORIGINS.includes(o) ? o : ORIGINS[0]);
-  return { "Access-Control-Allow-Origin": allow, "Vary": "Origin", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
-}
+// B3: CORS desde el módulo común (solo orígenes de la lista; nunca "*")
+function cors(req: Request) { return corsComun(req); }
 const json = (req: Request, body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors(req), "content-type": "application/json" } });
 
 function claveTemporal(n = 14) {
@@ -71,6 +68,16 @@ Deno.serve(async (req) => {
         if (!r || rol === "sin_rol") throw new Error("Rol no válido");
         if (rol === "admin" && !gestionaRoles) throw new Error("Solo quien gestiona roles puede crear administradores");
         if (rol === "conductor" && !b.persona_id) throw new Error("Un conductor debe estar vinculado a su persona");
+        // N5 (8-dic-2026): la persona debe existir, estar activa y no estar vinculada a otro usuario
+        if (b.persona_id) {
+          const pid = String(b.persona_id);
+          if (!/^[0-9a-f-]{36}$/i.test(pid)) throw new Error("Persona no válida");
+          const { data: pe } = await admin.from("personas").select("id,activo").eq("id", pid).maybeSingle();
+          if (!pe) throw new Error("La persona indicada no existe");
+          if (pe.activo === false) throw new Error("La persona indicada está inactiva");
+          const { data: otro } = await admin.from("perfiles").select("email").eq("persona_id", pid).neq("email", email).limit(1);
+          if (otro && otro.length) throw new Error(`Esa persona ya está vinculada al usuario ${otro[0].email}`);
+        }
         const meta = { rol, activo: true, nombre: String(b.nombre || "").slice(0, 120), persona_id: b.persona_id || null, bodega_codigo: b.bodega_codigo || null, creado_por: perfil.email };
         let id: string, clave: string | null = null;
         if (b.metodo === "invitacion") {

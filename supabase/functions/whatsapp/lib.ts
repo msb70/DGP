@@ -33,3 +33,10 @@ export function validarEntrada(token: unknown, secreto: unknown) {
   if (!/^[0-9a-f]{32}$/i.test(s)) return { error: "La clave secreta de la app son 32 caracteres (0-9, a-f): Meta for Developers → tu app → Configuración → Básica → Clave secreta de la app" };
   return { token: t, secreto: s.toLowerCase() };
 }
+
+// B5 (8-dic-2026): patrón ILIKE para buscar un teléfono guardado con cualquier formato («6611-2233», «+507 6611 2233»):
+// %6611%2233%. Solo dígitos: el número viene de Meta, pero nunca se interpola texto libre en un filtro de PostgREST.
+export function patronTelefono(digitos: string) {
+  const d = String(digitos || "").replace(/\D/g, "");
+  return `%${d.slice(-8, -4)}%${d.slice(-4)}%`;
+}

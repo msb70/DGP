@@ -4,10 +4,12 @@
 //   nota_credito {id}                      → detalle (líneas) de una nota de crédito
 // Permiso: planificar. verify_jwt activado. Secretos: los de zoho y geo.
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
+import { corsFijo, errorPublico } from "../_shared/http.ts";
+import { oauthToken } from "../_shared/zoho_oauth.ts";
 import { proveedor as geoProveedor, resolver } from "../geo/google.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
-const CORS = { "Access-Control-Allow-Origin": env("ALLOWED_ORIGINS", "*").split(",")[0].trim(), "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const CORS = corsFijo("", "POST, OPTIONS");   // B3: nunca "*"
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "content-type": "application/json" } });
 const limpio = (s: unknown) => String(s ?? "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
 const dom = (dc: string) => ({ accounts: env("ZOHO_ACCOUNTS_URL", `https://accounts.zoho.${dc}`), api: env("ZOHO_API_URL", `https://www.zohoapis.${dc}`) });
@@ -17,8 +19,7 @@ async function token(db: any): Promise<{ t: string; api: string; org: string }> 
   const rt = c.refresh_token || env("ZOHO_REFRESH_TOKEN"), dc = c.dc || env("ZOHO_DC", "com"), org = c.org_id || env("ZOHO_ORG_ID");
   if (c.access_token && new Date(c.expira).getTime() > Date.now() + 60_000) return { t: c.access_token, api: c.api_domain || dom(dc).api, org };
   if (!rt) throw new Error("Zoho no está conectado");
-  const q = new URLSearchParams({ refresh_token: rt, client_id: env("ZOHO_CLIENT_ID"), client_secret: env("ZOHO_CLIENT_SECRET"), grant_type: "refresh_token" });
-  const r = await fetch(`${dom(dc).accounts}/oauth/v2/token?${q}`, { method: "POST" }); const j = await r.json().catch(() => ({}));
+  const { r, j } = await oauthToken(dom(dc).accounts, { refresh_token: rt, client_id: env("ZOHO_CLIENT_ID"), client_secret: env("ZOHO_CLIENT_SECRET"), grant_type: "refresh_token" });   // A2
   if (!r.ok || !j.access_token) throw new Error(`Zoho OAuth: ${j.error || r.status}`);
   const api = j.api_domain || dom(dc).api;
   await db.rpc("zoho_token_set", { tok: j.access_token, exp: new Date(Date.now() + (Number(j.expires_in) || 3600) * 1000).toISOString(), dom: api });
@@ -72,5 +73,5 @@ Deno.serve(async (req) => {
         lineas: (n.line_items || []).map((l: any) => ({ sku: limpio(l.sku), articulo: limpio(l.name || l.description).slice(0, 120), cantidad: Number(l.quantity) || 0 })) });
     }
     return json({ error: "Acción desconocida" }, 400);
-  } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); }
+  } catch (e) { return json({ error: errorPublico(e, "consulta") }, 500); }   // N4: sin detalles internos de Zoho
 });
