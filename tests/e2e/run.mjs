@@ -916,6 +916,8 @@ await prueba('C1/A1: datos maliciosos (nombres, direcciones, notas) se ven como 
 });
 await prueba('C1: ninguna violación de la CSP real (sin JavaScript en línea) en todas las pantallas probadas', async () => {
   assert(!/script-src[^;]*'unsafe-inline'/.test(CSP_E2E), 'la CSP de vercel.json todavía permite scripts en línea');
+  const cspPublic = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/vercel.json'), 'utf8')).headers.flatMap(h => h.headers).find(h => h.key === 'Content-Security-Policy').value;
+  assert(!/script-src[^;]*'unsafe-inline'/.test(cspPublic), 'public/vercel.json (la que usa Vercel) todavía permite scripts en línea');
   assert(violacionesCSP.length === 0, `${violacionesCSP.length} violaciones de CSP: ${violacionesCSP.slice(0, 3).join(' | ')}`);
 });
 
