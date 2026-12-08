@@ -391,7 +391,7 @@ function renderAvisos() {
 }
 
 // ===================== EVENTOS =====================
-$('pk-filtro').onchange = renderPicking; ['pk-fecha', 'gd-fecha', 'f-fecha'].forEach(id => { const e = $(id); if (e) e.onchange = () => render(); });
+$('pk-filtro').onchange = renderPicking; ['pk-fecha', 'gd-fecha', 'f-fecha', 'torre-fecha'].forEach(id => { const e = $(id); if (e) e.onchange = () => render(); });
 $('pk-print').onclick = () => { if (!rutasPk().length) return toast('Sin rutas'); imprimir(htmlPickingMasivo()); DB.audit('picking', 'impresion', `Lista de picking masivo impresa: ${rutasPk().map(r => r.codigo).join(', ')}`, ACTOR, false); };
 $('pk-print-sep').onclick = () => { if (!rutasPk().length) return toast('Sin rutas'); imprimir(htmlSeparacion()); };
 $('pk-paq').onclick = () => imprimirPaquetes(rutasPk().filter(r => r.estado !== 'simulada').map(r => r.id));

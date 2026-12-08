@@ -3,7 +3,7 @@
    - local: localStorage del navegador, con datos semilla (seed.js)
    Todas las filas llevan id uuid generado en cliente para que ambos modos sean idénticos. */
 window.DB = (function () {
-  const TABLES = ['bodegas','zonas','clientes','articulos','vehiculos','personas','reglas','pedidos','pedido_lineas','rutas','paradas','manifiestos','manifiesto_lineas','eventos','incidencias','alertas','auditoria','abastecimientos','peajes','costos_ruta','posiciones','paquetes','actas_gd','incentivos','notificaciones'];
+  const TABLES = ['rutas_dia','bodegas','zonas','clientes','articulos','vehiculos','personas','reglas','pedidos','pedido_lineas','rutas','paradas','manifiestos','manifiesto_lineas','eventos','incidencias','alertas','auditoria','abastecimientos','peajes','costos_ruta','posiciones','paquetes','actas_gd','incentivos','notificaciones'];
   const SCHEMA_V = 2;
   const OPERATIVAS = ['notificaciones','actas_gd','paquetes','eventos','incidencias','alertas','abastecimientos','peajes','costos_ruta','posiciones','manifiesto_lineas','manifiestos','paradas','pedido_lineas','pedidos','rutas'];
   let mode = 'local', sb = null, local = null, cfg = {};

@@ -50,7 +50,9 @@
 
     <!-- TORRE -->
     <section class="view on" id="v-torre">
+      <div class="row" style="margin-bottom:10px;gap:10px;align-items:flex-end"><label class="f">Día<input type="date" id="torre-fecha"></label><span class="mini" id="torre-fecha-txt"></span></div>
       <div class="grid g4" id="kpis"></div>
+      <div class="card" style="margin-top:16px"><div class="hd"><h2>Camiones del día</h2><span class="note" id="cam-note"></span></div><div class="tw"><table><thead><tr><th>Camión</th><th>Conductor</th><th>Viajes</th><th class="num">Paquetes</th><th class="num">Monto $</th><th class="num">Mínimo $</th><th class="num">Máximo $</th><th>Llenado</th></tr></thead><tbody id="tb-cams"></tbody></table></div></div>
       <div class="card map-wrap" style="margin-top:16px;padding:10px">
         <div class="map-ov" id="map-chips"></div>
         <div id="map"></div>
@@ -266,11 +268,11 @@
 <script src="js/config.js?v=3.0"></script>
 <script src="js/auth.js?v=3.0"></script>
 <script src="js/seed.js?v=3.0"></script>
-<script src="js/db.js?v=3.3"></script>
+<script src="js/db.js?v=3.4"></script>
 <script src="js/geo.js?v=3.0"></script>
 <script src="js/ai.js?v=3.1"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.48"></script>
+<script src="js/app.js?v=3.50"></script>
 <script src="js/flota.js?v=3.10"></script>
 <script src="js/rutas.js?v=1.0"></script>
 <script src="js/salida.js?v=3.13"></script>

@@ -354,6 +354,9 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
     await admin.fill('#cs-nota', 'viaje liviano (prueba)'); await admin.check('#cs-ok'); await admin.click('#cs-go');
     await hasta(() => sql(`select count(*) from pedidos where id in ('${ids.join("','")}') and ruta_id='${d}'`) === String(ids.length), 20000, 'el viaje no se agregó con autorización');
     assert(sql(`select count(*) from auditoria where accion='capacidad_consentida' and detalle like 'Viaje %'`) !== '0', 'sin auditoría del viaje autorizado'); }
+  // 8-dic: Torre por día con la lista de camiones (paquetes, monto $, conductor, mínimo y máximo)
+  const tc = await admin.evaluate(() => { const r = S.rutas.find(r => S.pedidos.some(p => p.ruta_id === r.id)); if (!r) return null; document.getElementById('torre-fecha').value = r.fecha; render(); const v = veh(r.vehiculo_id) || {}; const t = document.getElementById('tb-cams').textContent; return { ok: t.includes(v.placa) && t.includes(usd(maximoDe(v))) && t.includes(usd(minimoDe(v))), t: t.slice(0, 200) }; });
+  if (tc) assert(tc.ok, 'la torre no lista el camión con su mínimo y máximo: ' + tc.t);
   // 8-dic: fechas dd/mm/aaaa
   assert(await admin.evaluate(() => fmtFecha('2026-12-08') === '08/12/2026' && /08\/12\/2026/.test(fechaLarga('2026-12-08'))), 'fmtFecha/fechaLarga no dan dd/mm/aaaa');
   // 8-dic: diferir varios paquetes marcados con una misma fecha
@@ -363,8 +366,12 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
     await admin.fill('#dv-fecha', f2); await admin.click('#dv-ok');
     await hasta(() => sql(`select count(*) from pedidos where id in ('${dv.ids.join("','")}') and estado='diferido' and ruta_id is null and fecha_programada='${f2}'`) === '2', 20000, 'diferir varios no aplicó la misma fecha a los marcados'); }
   // 8-dic: rutas del día elegibles a mano (agregar una que no es su día)
-  const rz = await admin.evaluate(() => { const F = planFecha(); const z = S.zonas.find(z => z.activa !== false && z.tipo !== 'retiro' && !saleDiaPorRegla(z, F)); if (!z) return null; const sel = new Set(S.zonas.filter(x => saleDiaPorRegla(x, F)).map(x => x.codigo)); sel.add(z.codigo); rutasDiaGuardar(F, sel); const ok = saleDia(z, F); rutasDiaGuardar(F, null); return { ok, vuelve: !saleDia(z, F) }; });
-  if (rz) assert(rz.ok && rz.vuelve, 'agregar/quitar rutas del día no cambia qué rutas salen');
+  const rz = await admin.evaluate(() => { const F = planFecha(); const z = S.zonas.find(z => z.activa !== false && z.tipo !== 'retiro' && !saleDiaPorRegla(z, F)); if (!z) return null; const sel = new Set(S.zonas.filter(x => saleDiaPorRegla(x, F)).map(x => x.codigo)); sel.add(z.codigo); return { F, z: z.codigo, sel: [...sel] }; });
+  if (rz) { await admin.evaluate(rz => rutasDiaGuardar(rz.F, new Set(rz.sel)), rz);
+    assert(sql(`select array_to_string(zonas, ',') from rutas_dia where fecha='${rz.F}'`).split(',').includes(rz.z), 'la selección de rutas del día no se guardó en la base');
+    assert(await admin.evaluate(rz => { S.rutasDia = {}; return cargarRutasDia().then(() => saleDia(zona(rz.z), rz.F)); }, rz), 'otro usuario no vería la ruta agregada');
+    await admin.evaluate(rz => rutasDiaGuardar(rz.F, null), rz);
+    await hasta(() => sql(`select count(*) from rutas_dia where fecha='${rz.F}'`) === '0', 10000, 'volver a las rutas de su día no borró la selección'); }
   // Resolver excepción: solo camiones y viajes nuevos de su ruta
   const ex = sql(`select id from pedidos where estado='en_excepcion' and zona_codigo is not null limit 1`);
   if (ex) { await admin.evaluate(async id => { await loadAll(); resolverExcepcion(id); }, ex);
