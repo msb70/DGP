@@ -65,7 +65,9 @@
     ta.value = ''; ta.style.height = 'auto'; H.push({ role: 'user', content: q }); ocupado = true; pintar();
     try {
       if (!window.DB || DB.getMode() !== 'supabase') throw new Error('El asistente necesita la conexión a Supabase (inicia sesión).');
-      const r = await DB.fn('asistente', { mensajes: H.filter(m => !m.error).map(m => ({ role: m.role, content: m.content })) });
+      // 8-dic: el servidor corta a los 50 s; aquí a los 60 s por si la red se queda colgada
+      const r = await Promise.race([DB.fn('asistente', { mensajes: H.filter(m => !m.error).map(m => ({ role: m.role, content: m.content })) }),
+        new Promise((_, no) => setTimeout(() => no(new Error('el asistente tardó demasiado; intenta de nuevo')), 60000))]);
       H.push({ role: 'assistant', content: (r && r.respuesta) || 'Sin respuesta.' });
     } catch (err) { H.push({ role: 'assistant', content: 'No pude responder: ' + (err.message || err), error: true }); }
     ocupado = false; pintar();
