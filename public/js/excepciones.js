@@ -139,7 +139,7 @@ async function crearViajeManual(p, v, z, motivo) {
   const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas), fecha: F, vehiculo_id: v.id, conductor: v.conductor, ayudante: v.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: publicar ? 'publicada' : 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zz.color ? zz.color : v.color, color_nombre: preest ? (zz.nombre || '').split(' ·')[0] + ' · viaje adicional' : (v.color_nombre || ''), minimo: minimoDe(v) };
   Object.assign(r, totalesDe([p])); r._ped = [p]; r.bajo_minimo = cts(r.valor) < cts(r.minimo);
   const ok = cabe({ valor: 0 }, v, p); const f = Object.keys(ok).filter(k => !ok[k]).map(k => QN[k]); if (f.length) r.limite = `excede ${f.join(', ')}`;
-  await secuenciar(r); const paradas = r._stops; const { _ped, _stops, ...row } = r;
+  await secuenciar(r); const paradas = r._stops; const { _ped, _stops, _serv, _km0, _km1, ...row } = r;
   await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s)));
   await DB.update('pedidos', { id: p.id }, { ruta_id: r.id, estado: 'planificado', causa: `Viaje nuevo ${r.codigo} con ${v.placa} (${motivo})` });
   await loadAll(); const rr = S.rutas.find(x => x.id === r.id);

@@ -86,7 +86,7 @@ function agregarServicio(ridPreset, subPreset) {
         r._ped = S.pedidos.filter(p => p.ruta_id === r.id);
         await secuenciar(r);
         await DB.remove('paradas', { ruta_id: r.id }); await DB.insert('paradas', r._stops.map(s => Object.assign({ ruta_id: r.id }, s)));
-        const pub = r.estado !== 'simulada'; const { _ped, _stops, _serv, ...row } = r; if (pub) { row.version = (+r.version || 1) + 1; row.cambios = (+r.cambios || 0) + 1; }
+        const pub = r.estado !== 'simulada'; const { _ped, _stops, _serv, _km0, _km1, ...row } = r; if (pub) { row.version = (+r.version || 1) + 1; row.cambios = (+r.cambios || 0) + 1; }
         await DB.update('rutas', { id: r.id }, row);
       } else {             // viaje ya liberado o en ruta: al final
         const ps = S.paradas.filter(x => x.ruta_id === r.id); const { prioridad, ...fila } = nueva;

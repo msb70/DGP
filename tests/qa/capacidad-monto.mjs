@@ -27,12 +27,12 @@ function motor({ vehiculos, pedidos, reglas = {}, compras = [], proveedores = []
     vehiculos, pedidos, rutas: [], paradas: [], reglas, compras, proveedores, bodega: { codigo: 'VA', lat: 8.956, lng: -79.672 }, planFecha: '2026-12-04' };
   const ctx = vm.createContext({
     S, R: k => S.reglas[k] || {}, hoy: () => '2026-12-03', exige: () => true, usarEnPlan: v => v && v.activo !== false, toast: () => { }, render: () => { }, loadAll: async () => { }, simAbrir: () => { },
-    $: () => ({ innerHTML: '' }), ACTOR: 'QA', secuenciar: async r => { r._stops = []; db.serv[r.id] = r._serv || []; },
+    $: () => ({ innerHTML: '' }), esc: x => String(x), ACTOR: 'QA', secuenciar: async r => { r._stops = []; db.serv[r.id] = r._serv || []; },
     DB: { uuid: (() => { let i = 0; return () => 'u' + (++i); })(), remove: async () => { }, insert: async (t, rows) => { if (t === 'rutas') db.rutas.push(...rows); },
       update: async (t, m, u) => { if (t === 'pedidos') db.pedidos.push(Object.assign({ id: m.id }, u)); }, audit: async (...a) => db.audit.push(a), alerta: async (...a) => db.alertas.push(a) },
     Intl, Date, Math, console
   });
-  vm.runInContext(piezas.join('\n') + '\nthis.planificar = planificar; this.cabe = cabe; this.maximoDe = maximoDe; this.minimoDe = minimoDe; this.fraccion = fraccion; this.capDe = capDe;', ctx);
+  vm.runInContext(piezas.join('\n') + '\nthis.planificar = planificar; this.cabe = cabe; this.pulirViajes = pulirViajes; this.totalesDe = totalesDe; this.maximoDe = maximoDe; this.minimoDe = minimoDe; this.fraccion = fraccion; this.capDe = capDe;', ctx);
   return { ctx, db, S };
 }
 // Flota real de DGP con los valores de la migración (cajas/kg/m³ del listado: ya no limitan)
@@ -160,6 +160,27 @@ await test('Migración: DE2623 5.000–8.000, demás 2.500–3.500, regla maximo
   assert(/'maximo_ruta', '\{"panel": 3500, "camion": 8000\}'/.test(sql), 'regla');
   assert(/alter table pedidos add column if not exists valor_neto/.test(sql) && /alter table rutas   add column if not exists valor_neto/.test(sql), 'columnas valor_neto');
   assert(/if not exists \(select 1 from auditoria where entidad = 'vehiculos' and accion = 'capacidad_por_monto'\)/.test(sql), 'sin guarda de una sola vez');
+});
+
+// 8-dic-2026 (Miguel): «que los camiones se llenen con la mejor ruta según su destino». Una zona al OESTE de la bodega (ángulos
+// cerca de ±180°, donde antes empezaba y terminaba el barrido) y otra al ESTE: cada panel debe llevar un solo sector.
+await test('Optimización: cada camión cubre un sector contiguo (el barrido no parte una zona que cruza los ±180°)', async () => {
+  const W = [[8.96, -79.80], [8.95, -79.81], [8.965, -79.79], [8.94, -79.80], [8.97, -79.805], [8.945, -79.795]], E = [[9.0, -79.45], [9.01, -79.44], [8.99, -79.46], [9.02, -79.45], [9.0, -79.43], [8.98, -79.44]];
+  const peds = [...W.map(([la, ln]) => ped(500, 'R1', { direccion_id: 'd', entrega_lat: la, entrega_lng: ln, lado: 'W' })), ...E.map(([la, ln]) => ped(500, 'R1', { direccion_id: 'd', entrega_lat: la, entrega_lng: ln, lado: 'E' }))];
+  const veh2 = flotaDGP().filter(v => v.tipo !== 'camion').slice(0, 2);
+  const { ctx, db, S } = motor({ vehiculos: veh2, pedidos: peds }); await ctx.planificar(true);
+  const lados = db.rutas.map(r => new Set(db.pedidos.filter(u => u.ruta_id === r.id).flatMap(u => [].concat(u.id)).map(id => (peds.find(p => p.id === id) || {}).lado).filter(Boolean)));
+  assert(db.rutas.length === 2, 'se esperaban 2 viajes, hubo ' + db.rutas.length);
+  assert(lados.every(l => l.size === 1), 'un camión mezcla oeste y este: ' + lados.map(l => [...l].join('+')).join(' | '));
+});
+await test('Optimización: un paquete suelto va al camión cuyo destino está más cerca', () => {
+  const { ctx } = motor({ vehiculos: [], pedidos: [] });
+  const v = { tipo: 'panel_baja', cap_valor: 3500, min_valor: 0 };
+  const mk = (la, ln) => ({ id: 'x' + Math.random(), valor: 100, direccion_id: 'd', entrega_lat: la, entrega_lng: ln, cliente_id: 'c1' });
+  const A = { v, peds: [mk(9.0, -79.5), mk(9.0, -79.51), mk(9.2, -79.0)] }, B = { v, peds: [mk(9.2, -79.01), mk(9.21, -79.0)] };
+  A.t = ctx.totalesDe(A.peds); B.t = ctx.totalesDe(B.peds);
+  const n = ctx.pulirViajes([A, B]);
+  assert(n === 1 && B.peds.length === 3 && A.peds.every(p => p.entrega_lng < -79.4), 'no movió el paquete lejano al camión cercano');
 });
 
 for (const r of results) console.log((r.ok ? 'PASS ' : 'FAIL ') + r.name + (r.error ? ' — ' + r.error : ''));

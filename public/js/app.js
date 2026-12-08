@@ -307,6 +307,29 @@ function repartirMinimos(viajes) {
     mov.rec.peds.push(mov.p); mov.rec.t = totalesDe(mov.rec.peds);
   }
 }
+/* 8-dic-2026 (Miguel): «que los camiones se llenen con la mejor ruta según su destino».
+   kmGeo: distancia en línea recta (km) sin depender de GEO (lo usa también la prueba del motor).
+   inicioBarrido: el barrido angular empieza después del MAYOR hueco entre destinos, para no partir una zona contigua en dos viajes.
+   pulirViajes: tras llenar, cada paquete pasa al viaje cuyo centro está claramente más cerca de su destino (≥ 25 % y ≥ 1,5 km),
+   si cabe en ese vehículo y el viaje de origen no queda bajo su mínimo por ello. Así cada camión cubre un sector compacto. */
+function kmGeo(a, b) { const R0 = 6371, dLa = (b.lat - a.lat) * Math.PI / 180, dLo = (b.lng - a.lng) * Math.PI / 180, x = Math.sin(dLa / 2) ** 2 + Math.cos(a.lat * Math.PI / 180) * Math.cos(b.lat * Math.PI / 180) * Math.sin(dLo / 2) ** 2; return 2 * R0 * Math.asin(Math.sqrt(x)); }
+function inicioBarrido(angs) { const v = angs.filter(a => a < 50).sort((a, b) => a - b); if (v.length < 2) return -Math.PI; let gap = (v[0] + 2 * Math.PI) - v[v.length - 1], ini = v[0]; for (let i = 1; i < v.length; i++) if (v[i] - v[i - 1] > gap) { gap = v[i] - v[i - 1]; ini = v[i]; } return ini; }
+function centroViaje(t) { const ps = t.peds.map(p => dst(p)).filter(d => d && d.lat != null); if (!ps.length) return null; return { lat: ps.reduce((s, d) => s + +d.lat, 0) / ps.length, lng: ps.reduce((s, d) => s + +d.lng, 0) / ps.length }; }
+function pulirViajes(viajes) {
+  if (viajes.length < 2) return 0; let movs = 0;
+  for (let vuelta = 0; vuelta < 6; vuelta++) {
+    let cambio = false; const cs = viajes.map(centroViaje);
+    for (const [ia, A] of viajes.entries()) for (const p of A.peds.slice()) {
+      const d = dst(p); if (!d || d.lat == null || !cs[ia]) continue; const pt = { lat: +d.lat, lng: +d.lng }; const dA = kmGeo(pt, cs[ia]);
+      let mejor = null; for (const [ib, B] of viajes.entries()) { if (ib === ia || !cs[ib]) continue; const dB = kmGeo(pt, cs[ib]); if (dB < dA * 0.75 && dA - dB >= 1.5 && cabe(B.t, B.v, p).valor && (!mejor || dB < mejor.dB)) mejor = { B, dB }; }
+      if (!mejor) continue;
+      const quedaA = A.t.valor - monto(p); if (A.peds.length === 1 || (cts(A.t.valor) >= cts(minimoDe(A.v)) && cts(quedaA) < cts(minimoDe(A.v)))) continue;
+      A.peds.splice(A.peds.indexOf(p), 1); A.t = totalesDe(A.peds); mejor.B.peds.push(p); mejor.B.t = totalesDe(mejor.B.peds); movs++; cambio = true;
+    }
+    if (!cambio) break;
+  }
+  return movs;
+}
 /* 3-dic-2026: órdenes de compra de proveedores con ruta en Zoho. Las pendientes de la ruta con fecha de entrega hasta el día
    planificado entran como parada de recogida en el primer viaje de esa ruta (el del vehículo más grande). Sin ubicación del
    proveedor no se puede secuenciar: queda pendiente con aviso. La base pasa la compra a «planificada» al crear la parada. */
@@ -387,7 +410,7 @@ async function planificar(confirmado) {
     return `la orden suma B/. ${fmt(monto(p))} y el máximo por vehículo es B/. ${fmt(maximoDe(vm))} (${vm.placa}). Dividir la orden en dos entregas`; };
   const porZona = {}; elegibles.forEach(p => { const z = zonaPed(p); (porZona[z] = porZona[z] || []).push(p); });
   const zonas = Object.keys(porZona).sort((a, b) => totalesDe(porZona[b]).valor - totalesDe(porZona[a]).valor);
-  const nuevas = [], pedUpd = [];
+  const nuevas = [], pedUpd = [], optim = { mov: 0, km0: 0, km1: 0 };   // 8-dic: lo que ganó la optimización
   for (const [iz, z] of zonas.entries()) {
     const quedanRutas = zonas.length - iz - 1;                       // cada ruta que falta por planificar se reserva un vehículo
     // Viajes de la ruta: si toda la ruta cabe en un vehículo libre, el más pequeño que la lleva entera. Si no, barrido
@@ -402,11 +425,13 @@ async function planificar(confirmado) {
     if (unico) { libres.splice(libres.indexOf(unico), 1); viajes.push({ v: unico, peds: peds.slice(), t: dem }); }
     else {
       const B = S.bodega || {}; const ang = p => { const d = dst(p); return d.lat == null ? 99 : Math.atan2(+d.lat - +B.lat, +d.lng - +B.lng); };
-      const barrido = peds.slice().sort((a, b) => ang(a) - ang(b) || (+a.prioridad || 3) - (+b.prioridad || 3));
+      const a0 = inicioBarrido(peds.map(ang)); const angR = p => { const a = ang(p); return a >= 50 ? 99 : (a - a0 + 4 * Math.PI) % (2 * Math.PI); };   // 8-dic: empieza tras el mayor hueco
+      const barrido = peds.slice().sort((a, b) => angR(a) - angR(b) || (+a.prioridad || 3) - (+b.prioridad || 3));
       let t = null;
       for (const p of barrido) {
         if (t && entra(t, p)) { t.peds.push(p); t.t = totalesDe(t.peds); continue; }
-        const otro = viajes.find(x => x !== t && entra(x, p));                // hueco en un viaje anterior
+        const dp = dst(p), cerca = x => { const c = centroViaje(x); return c && dp && dp.lat != null ? kmGeo({ lat: +dp.lat, lng: +dp.lng }, c) : 0; };
+        const otro = viajes.filter(x => x !== t && entra(x, p)).sort((a, b) => cerca(a) - cerca(b))[0];   // hueco en el viaje anterior MÁS CERCANO (8-dic)
         if (otro) { otro.peds.push(p); otro.t = totalesDe(otro.peds); continue; }
         const v = libres[0];                                                   // libres: de mayor a menor capacidad
         if (!v || (viajes.length && libres.length <= quedanRutas)) { if (v) reservados = true; sinVeh.push(p); continue; }
@@ -423,7 +448,7 @@ async function planificar(confirmado) {
       const menor = libres.filter(v => cabeCarga(v, t.t) && maximoDe(v) < maximoDe(t.v)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
       if (menor) { libres.splice(libres.indexOf(menor), 1, t.v); libres.sort((a, b) => maximoDe(b) - maximoDe(a)); t.v = menor; }
     }
-    if (viajes.length > 1) repartirMinimos(viajes);                // ningún viaje bajo su mínimo si se puede repartir
+    if (viajes.length > 1) { const mv = pulirViajes(viajes); if (mv) optim.mov += mv; repartirMinimos(viajes); }   // sectores compactos y ningún viaje bajo su mínimo
     const nomR = zona(z).nombre.split(' ·')[0];
     for (const p of grandes) { p.estado = 'diferido'; p.causa = `No cabe en ningún vehículo seleccionado: ${porQueNoCabe(p)}.`; pedUpd.push(p); }
     if (sinVeh.length) {
@@ -449,11 +474,15 @@ async function planificar(confirmado) {
     const sinViaje = (S.compras || []).filter(c => c.estado === 'pendiente' && c.zona_codigo && !zHoy.has(c.zona_codigo) && saleHoy(c.zona_codigo) && (!c.fecha_entrega || c.fecha_entrega <= F));
     if (sinViaje.length) await DB.alerta('compras', 'media', `${sinViaje.length} orden(es) de compra sin viaje el ${fechaLarga(F)}`, `Su ruta sale hoy pero no tiene viaje (sin pedidos de clientes o sin vehículo libre): ${sinViaje.map(c => `${c.numero} ${c.proveedor || ''} (${(zona(c.zona_codigo).nombre || c.zona_codigo).split(' ·')[0]})`).join('; ')}. Quedan pendientes para el siguiente viaje de su ruta, o agrégalas a mano como recogida.`, 'ruta', ACTOR); }
   for (const r of nuevas) await secuenciar(r);
-  for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, _serv, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
+  for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, _serv, _km0, _km1, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
   await actualizarEnLote('pedidos', pedUpd.map(p => ({ id: p.id, estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null })));
   for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor)} bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor)} y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o márcalo para que salga igualmente. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
   await DB.audit('rutas', 'propuesta', `Propuesta del motor: ${nuevas.length} rutas con ${S.vehiculos.filter(usarEnPlan).length} vehículos seleccionados, ${nuevas.reduce((s, r) => s + r._ped.length, 0)} entregas · límite por monto máximo de cada vehículo · ${nuevas.filter(r => r.bajo_minimo).length} bajo el mínimo de venta`, 'motor de rutas', true);
-  $('plan-msg').innerHTML = ''; toast(`Propuesta: ${nuevas.length} rutas`); await loadAll(); render();
+  { const k0 = nuevas.reduce((s, r) => s + (+r._km0 || 0), 0), k1 = nuevas.reduce((s, r) => s + (+r._km1 || 0), 0);
+    const txt = `Optimización: ${optim.mov ? `${optim.mov} paquete(s) reasignados al camión con destino más cercano; ` : ''}orden de paradas ${k0 - k1 > 0.5 ? `acortado ${f1(k0 - k1)} km en línea recta (${f1(k0)} → ${f1(k1)})` : 'ya era el más corto'}`;
+    await DB.audit('rutas', 'optimizacion', `${fmtFecha(F)} · ${nuevas.length} viajes · ${txt}`, ACTOR, true);
+    $('plan-msg').innerHTML = `<div class="note">${esc(txt)}.</div>`; }
+  toast(`Propuesta: ${nuevas.length} rutas`); await loadAll(); render();
   if (nuevas.length) simAbrir(true);                                 // simulación animada del llenado de cada camión
 }
 function sugerenciaAnexo(r, rutas) { const v = veh(r.vehiculo_id); const peds = (r._ped || S.pedidos.filter(p => p.ruta_id === r.id)); const t = totalesDe(peds); const op = (rutas || S.rutas).filter(o => o.id !== r.id && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(o.estado) && o.fecha === r.fecha && (o.zona_codigo || '') === (r.zona_codigo || '')).map(o => ({ o, w: veh(o.vehiculo_id) })).filter(({ o, w }) => w && cts(monto(o)) + cts(t.valor) <= cts(maximoDe(w))); if (!op.length) return null; op.sort((a, b) => (a.o.zona_codigo === r.zona_codigo ? 0 : 1) - (b.o.zona_codigo === r.zona_codigo ? 0 : 1)); return `${op[0].o.codigo} (${op[0].w.placa}, tiene espacio)`; void v; }
@@ -466,8 +495,17 @@ async function secuenciar(r) {
   const legMin = [];   // minutos estimados de cada tramo, por si OSRM no responde
   // 7-dic: paradas sin factura sin coordenadas (p. ej. cobro a un cliente sin ubicación) no se secuencian: van al final
   const sinCoord = rest.filter(p => p._serv && (p._serv.lat == null || p._serv.lng == null)); rest = rest.filter(p => !sinCoord.includes(p));
-  while (rest.length) {
-    const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); legMin.push(d / vel * 60); t += d / vel * 60; let espera = 0;
+  // 8-dic (Miguel): orden óptimo. 1) vecino más cercano respetando ventanas y urgentes (como antes); 2) mejora 2-opt: invierte
+  // tramos si acorta los km sin dejar más paradas fuera de ventana ni urgentes tarde. Luego se arma el horario con ese orden.
+  const t0 = t, orden = []; while (rest.length) { const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); t += d / vel * 60; if (c.ventana_inicio && t < tmin(c.ventana_inicio)) t = tmin(c.ventana_inicio); t += c.tiempo_servicio_min || (p._serv ? 30 : 15); cur = c; orden.push(p); }
+  const evalO = o => { let km = 0, v = 0, tt = t0, at = { lat: +B.lat, lng: +B.lng }; for (const p of o) { const c = dstS(p); const d = kmGeo(at, { lat: +c.lat, lng: +c.lng }); km += d; tt += d * 1.35 / vel * 60; if (c.ventana_inicio && tt < tmin(c.ventana_inicio)) tt = tmin(c.ventana_inicio); if (c.ventana_fin && tt > tmin(c.ventana_fin) + tol) v++; if (+p.prioridad === 1 && !c.ventana_fin && tt > 600) v++; tt += c.tiempo_servicio_min || (p._serv ? 30 : 15); at = { lat: +c.lat, lng: +c.lng }; } return { km: km + kmGeo(at, { lat: +B.lat, lng: +B.lng }), v }; };
+  let best = evalO(orden); const km0 = best.km;
+  for (let pas = 0, mejora = true; mejora && pas < 40 && orden.length > 3; pas++) { mejora = false;
+    for (let i = 0; i < orden.length - 1; i++) for (let j = i + 1; j < orden.length; j++) { const o2 = orden.slice(0, i).concat(orden.slice(i, j + 1).reverse(), orden.slice(j + 1)); const e = evalO(o2); if (e.v <= best.v && e.km < best.km - 0.05) { orden.splice(0, orden.length, ...o2); best = e; mejora = true; } } }
+  for (const [k, v] of [['_km0', km0], ['_km1', best.km]]) Object.defineProperty(r, k, { value: v, enumerable: false, writable: true, configurable: true });   // no se guardan en la base
+  cur = { lat: +B.lat, lng: +B.lng }; t = t0;
+  for (const p of orden) {
+    const c = dstS(p); const d = GEO.kmVia(cur, c); legMin.push(d / vel * 60); t += d / vel * 60; let espera = 0;
     if (c.ventana_inicio && t < tmin(c.ventana_inicio)) { espera = tmin(c.ventana_inicio) - t; t = tmin(c.ventana_inicio); }
     const fuera = c.ventana_fin && t > tmin(c.ventana_fin) + tol;
     if (p._serv) { stops.push({ tipo: 'servicio', compra_id: p._serv.compra_id || null, subtipo: p._serv.subtipo || 'servicio', referencia: p._serv.referencia || null, lugar: p._serv.lugar || null, detalle: p._serv.detalle || null, pedido_id: null, cliente_id: p._serv.cliente_id || null, lat: p._serv.lat != null ? +c.lat : null, lng: p._serv.lng != null ? +c.lng : null, eta: hhmm(t), duracion_min: c.tiempo_servicio_min, km_tramo: +d.toFixed(2), estado: 'pendiente', notas: p._serv.notas }); t += c.tiempo_servicio_min; cur = c; continue; }
@@ -516,7 +554,7 @@ async function rehacerRuta(r, motivo) {
   r.limite = cts(t.valor) > cts(maximoDe(v)) ? `excede el monto máximo (B/. ${fmt(t.valor)} de ${fmt(maximoDe(v))})` : null;
   await secuenciar(r); await DB.remove('paradas', { ruta_id: r.id }); await DB.insert('paradas', r._stops.map(s => Object.assign({ ruta_id: r.id }, s)));
   const pub = r.estado !== 'simulada'; if (pub) { r.version = (+r.version || 1) + 1; r.cambios = (+r.cambios || 0) + 1; }
-  const { _ped, _stops, _serv, ...row } = r; await DB.update('rutas', { id: r.id }, row);
+  const { _ped, _stops, _serv, _km0, _km1, ...row } = r; await DB.update('rutas', { id: r.id }, row);
   if (pub) await generarDocsRuta(r, true);
 }
 async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = false) {
