@@ -94,6 +94,21 @@ const pedDelDia = (p, F) => { if (p.ruta_id) { const r = S.rutas.find(x => x.id 
    Sin fila para esa fecha, mandan los días de cada ruta. */
 const rutasDiaSel = F => { const v = ((typeof S !== 'undefined' && S.rutasDia) || {})[F]; return Array.isArray(v) ? new Set(v) : null; };
 const rutasDiaGuardar = (F, set) => { S.rutasDia = S.rutasDia || {}; if (set) S.rutasDia[F] = [...set]; else delete S.rutasDia[F]; return (set ? DB.upsert('rutas_dia', [{ fecha: F, zonas: [...set], actor: typeof ACTOR !== 'undefined' ? ACTOR : null, updated_at: new Date().toISOString() }], 'fecha') : DB.remove('rutas_dia', { fecha: F })).catch(e => toast('No se pudo guardar la selección de rutas del día: ' + (e.message || e))); };
+/* 8-dic (Miguel): al marcar una ruta para un día que no es el suyo, sus paquetes que esperaban «su día» pasan a elegibles
+   (se ven en «Elegibles sin camión» y entran al generar la propuesta). Los diferidos a una fecha concreta no se tocan. */
+async function liberarDeRutasDia(F, set) {
+  const L = S.pedidos.filter(p => !p.ruta_id && p.estado === 'diferido' && !p.fecha_programada && set.has(zonaPed(p)) && /se planifica ese día|se planifica en su próxima salida/.test(p.causa || ''));
+  if (!L.length) return; L.forEach(p => { p.estado = 'elegible'; p.causa = null; });
+  try { await actualizarEnLote('pedidos', L.map(p => ({ id: p.id, estado: 'elegible', causa: null }))); toast(`${L.length} paquete(s) pasan a elegibles: genera la propuesta para asignarles camión`); render(); } catch (e) { toast('No se pudieron liberar los paquetes: ' + (e.message || e)); }
+}
+/* Mejor viaje para una parada nueva: el que menos se desvía al insertarla (km estimados de carretera). */
+function sugerirViaje(pt, rutas) {
+  const B0 = { lat: +S.bodega.lat, lng: +S.bodega.lng }; let best = null; const todos = [];
+  for (const r of rutas) { const st = S.paradas.filter(x => x.ruta_id === r.id && x.lat != null && x.tipo !== 'almuerzo' && !['atendida', 'parcial', 'no_entregada'].includes(x.estado)).sort((a, b) => a.secuencia - b.secuencia).map(x => ({ lat: +x.lat, lng: +x.lng }));
+    const L = [B0, ...st, B0]; let m = Infinity; for (let i = 0; i < L.length - 1; i++) m = Math.min(m, kmGeo(L[i], pt) + kmGeo(pt, L[i + 1]) - kmGeo(L[i], L[i + 1]));
+    const o = { r, km: Math.max(0, m * 1.35) }; todos.push(o); if (!best || o.km < best.km) best = o; }
+  return { best, todos };
+}
 const cargarRutasDia = async () => { try { const L = await DB.all('rutas_dia', null, 'fecha', { gte: { fecha: diasAtras(7).slice(0, 10) } }); S.rutasDia = Object.fromEntries(L.map(x => [String(x.fecha).slice(0, 10), x.zonas || []])); } catch (e) { S.rutasDia = S.rutasDia || {}; } };
 const saleDiaPorRegla = (z, F) => !!z && z.tipo !== 'retiro' && (R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(F)));
 const saleDia = (z, F) => { if (!z || z.tipo === 'retiro') return false; const sel = rutasDiaSel(F); return sel ? sel.has(z.codigo) : saleDiaPorRegla(z, F); };
@@ -129,7 +144,7 @@ function renderPlanDia() {
     <div class="mini" style="margin-top:10px"><b>Rutas de este día</b> ${selMan ? '(elegidas a mano)' : '(las que tocan por su día; marca o desmarca para cambiar)'}:
       <div class="row" style="gap:6px 14px;flex-wrap:wrap;margin-top:4px">${zs.filter(z => z.tipo !== 'retiro').map(z => `<label style="white-space:nowrap" title="${esc(diasTxt(z.dias))}"><input type="checkbox" data-plzona="${esc(z.codigo)}" ${sale(z) ? 'checked' : ''} ${F < hoy() ? 'disabled' : ''}> <span class="swatch" style="background:${z.color || '#64748B'}"></span>${esc(z.nombre.split(' ·')[0])}${saleDiaPorRegla(z, F) ? '' : ' <span class="mini">(no es su día)</span>'}</label>`).join('')}
       ${selMan ? `<a href="#" id="plzona-reset">Volver a las rutas de su día</a>` : ''}</div></div>`;
-  box.querySelectorAll('[data-plzona]').forEach(x => x.onchange = () => { const set = new Set([...box.querySelectorAll('[data-plzona]')].filter(c => c.checked).map(c => c.dataset.plzona)); const porRegla = zs.filter(z => saleDiaPorRegla(z, F)).map(z => z.codigo); const igual = set.size === porRegla.length && porRegla.every(c => set.has(c)); rutasDiaGuardar(F, igual ? null : set); DB.audit('planificacion', 'rutas_del_dia', `${fmtFecha(F)}: ${[...set].join(', ') || 'ninguna'}${igual ? ' (las de su día)' : ' (elegidas a mano)'}`, ACTOR, false); render(); });
+  box.querySelectorAll('[data-plzona]').forEach(x => x.onchange = () => { const set = new Set([...box.querySelectorAll('[data-plzona]')].filter(c => c.checked).map(c => c.dataset.plzona)); const porRegla = zs.filter(z => saleDiaPorRegla(z, F)).map(z => z.codigo); const igual = set.size === porRegla.length && porRegla.every(c => set.has(c)); rutasDiaGuardar(F, igual ? null : set); liberarDeRutasDia(F, set); DB.audit('planificacion', 'rutas_del_dia', `${fmtFecha(F)}: ${[...set].join(', ') || 'ninguna'}${igual ? ' (las de su día)' : ' (elegidas a mano)'}`, ACTOR, false); render(); });
   const rs0 = $('plzona-reset'); if (rs0) rs0.onclick = e => { e.preventDefault(); rutasDiaGuardar(F, null); render(); };
 }
 const viajeDe = (g, r) => { const v = veh(r.vehiculo_id) || {}; const d = `${v.placa || ''}${v.nombre ? ' · ' + v.nombre : ''}`; return g.rutas.length > 1 ? `Camión ${g.rutas.indexOf(r) + 1} de ${g.rutas.length} · ${d}` : `Camión único · ${d}`; };

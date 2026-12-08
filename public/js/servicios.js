@@ -28,6 +28,7 @@ function agregarServicio(ridPreset, subPreset) {
     <div class="grid g2" style="gap:10px">
       <label class="mini" style="grid-column:1/-1">Tipo de parada *<select id="sv-sub" style="width:100%">${Object.entries(SV_SUB).map(([k, x]) => `<option value="${k}">${x.ic} ${x.t}</option>`).join('')}</select></label>
       <label class="mini" style="grid-column:1/-1">Viaje *<select id="sv-r" style="width:100%">${rutas.map(r => `<option value="${r.id}">${esc(r.codigo)} · ${esc(fmtFecha(r.fecha || ''))} · ${esc((veh(r.vehiculo_id) || {}).placa || '')} · ${esc(r.conductor || 'sin conductor')} · ${esc(r.estado)}</option>`).join('')}</select></label>
+      <div id="sv-sug" class="mini" style="grid-column:1/-1"><a href="#" id="sv-sug-b">Sugerir el mejor camión para esta parada</a></div>
       <div id="sv-aviso" class="mini" style="grid-column:1/-1"></div>
       <div data-sv="servicio retiro" style="grid-column:1/-1"><label class="mini">Cliente * <span id="sv-cn"></span><input id="sv-cli" list="sv-cli-l" placeholder="Código o nombre" autocomplete="off" style="width:100%"><datalist id="sv-cli-l">${S.clientes.slice(0, 4000).map(k => `<option value="${esc(cliTxt(k))}">`).join('')}</datalist></label></div>
       <label class="mini" data-sv="recogida" style="grid-column:1/-1">Orden de compra por recoger * <span class="note">(pendientes en Zoho cuyo proveedor tiene ubicación)</span><select id="sv-ocsel" style="width:100%"></select></label>
@@ -88,7 +89,22 @@ function agregarServicio(ridPreset, subPreset) {
         $('sv-art').value = (compraSel.lineas || []).map(l => `${l.cantidad} ${l.articulo || l.sku}`).join('\n'); manual(false); }
       else { manual(v === '__otra'); if (v !== '__otra') { $('sv-prov').value = ''; $('sv-oc').value = ''; } } };
     manual(false); }
-  $('sv-cli').addEventListener('input', () => { const k = cliSel(); if (k) { cargaDirs(k); cargaNC(k); } });
+  /* 8-dic (Miguel): sugerencia de camión = el viaje abierto del mismo día que menos se desvía al insertar la parada. Es solo una
+     sugerencia: el viaje se puede elegir a mano. */
+  let sugTxt = '';
+  const coordsRapidas = () => { const dir = $('sv-dir').value.trim(); if (fijo && fijo.dir === dir) return fijo; const g = dir && typeof excParseUbic === 'function' ? excParseUbic(dir) : null; if (g && !g.fuera) return g; const c = sub() === 'recogida' ? null : cliSel(); if (c && c.lat != null && (!dir || dir === (c.direccion || ''))) return { lat: +c.lat, lng: +c.lng }; return null; };
+  const pintaSug = pt => { const dia = rutas.find(x => x.id === $('sv-r').value).fecha; const cand = rutas.filter(x => x.fecha === dia); const { best, todos } = sugerirViaje({ lat: +pt.lat, lng: +pt.lng }, cand); if (!best) return;
+    const ya = best.r.id === $('sv-r').value; const act = todos.find(o => o.r.id === $('sv-r').value);
+    $('sv-sug').innerHTML = `<span class="pill p-ok nodot">Sugerido</span> <b>${esc(best.r.codigo)}</b> · ${esc((veh(best.r.vehiculo_id) || {}).placa || '')} · ${esc(best.r.conductor || '')}: desvío de ${f1(best.km)} km${ya ? ' · es el viaje elegido' : ` (el elegido, ${esc(act.r.codigo)}, se desvía ${f1(act.km)} km) <button class="btn sm sec" id="sv-sug-usar" type="button">Usar ${esc(best.r.codigo)}</button>`}${todos.length > 1 ? `<div class="mini">${todos.slice().sort((a, b) => a.km - b.km).map(o => `${esc(o.r.codigo)} +${f1(o.km)} km`).join(' · ')}</div>` : ''}`;
+    const u = $('sv-sug-usar'); if (u) u.onclick = () => { $('sv-r').value = best.r.id; aviso(); pintaSug(pt); }; };
+  let ultPt = null; const sugRapida = () => { const pt = coordsRapidas(); if (pt) { ultPt = pt; pintaSug(pt); } };
+  const sugBuscar = async e => { if (e) e.preventDefault(); let pt = coordsRapidas(); const dir = $('sv-dir').value.trim();
+    if (!pt && dir.length >= 5) { $('sv-sug').textContent = 'Buscando la ubicación…'; const c = sub() === 'recogida' ? null : cliSel(); try { const g = await DB.fn('consulta', { accion: 'geocodificar_texto', nombre: c ? c.nombre : $('sv-prov').value, direccion: dir }); if (g && g.ok) { pt = { lat: g.lat, lng: g.lng }; fijo = { dir, lat: g.lat, lng: g.lng }; } } catch (er) { } }
+    if (pt) { ultPt = pt; pintaSug(pt); } else { $('sv-sug').innerHTML = 'Para sugerir el camión hace falta la ubicación: elige una dirección conocida, escribe la dirección o pega la ubicación de Google Maps. <a href="#" id="sv-sug-b">Reintentar</a>'; $('sv-sug-b').onclick = sugBuscar; } };
+  $('sv-sug-b').onclick = sugBuscar; $('sv-dir').addEventListener('change', () => sugBuscar());
+  $('sv-r').addEventListener('change', () => { if (ultPt) pintaSug(ultPt); });
+  $('sv-dirs').addEventListener('change', () => setTimeout(sugRapida, 0)); $('sv-ocsel').addEventListener('change', sugRapida);
+  $('sv-cli').addEventListener('input', () => { const k = cliSel(); if (k) { cargaDirs(k); cargaNC(k); setTimeout(sugRapida, 50); } });
   $('sv-sub').addEventListener('change', () => { const k = cliSel(); if (k) cargaNC(k); if ($('sv-dirs').options.length > 1) { $('sv-dirs-w').hidden = !['servicio', 'retiro'].includes(sub()); $('sv-dirs-w').style.display = $('sv-dirs-w').hidden ? 'none' : ''; } });
   $('sv-ok').onclick = async () => {
     document.querySelectorAll('.campo-error').forEach(x => x.classList.remove('campo-error'));
