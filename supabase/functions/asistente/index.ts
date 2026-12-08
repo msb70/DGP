@@ -1,8 +1,8 @@
-// DGP · Edge Function "asistente" (8-dic-2026): chatbot de la Torre de Control con Claude.
+// DGP · Edge Function "asistente" (8-dic-2026): chatbot de la Torre de Control (Gemini; Claude como respaldo).
 // Solo responde sobre el sistema DGP y sus datos. Consulta la base con la SESIÓN del usuario (RLS: cada rol ve lo suyo) mediante
 // herramientas de solo lectura (herramientas.ts). No escribe nada.
-// Secretos: ANTHROPIC_API_KEY (el mismo de la función ia) · opcional ASISTENTE_MODEL (por defecto claude-sonnet-5-5),
-//   IA_CUPO_DIARIO (cupo compartido con la función ia).
+// 8-dic (Miguel): modelo Gemini de Google. Secretos: GEMINI_API_KEY · opcional ASISTENTE_MODEL (por defecto gemini-3.8-flash),
+//   IA_CUPO_DIARIO (cupo compartido con la función ia). Si no hay GEMINI_API_KEY y sí ANTHROPIC_API_KEY, usa Claude.
 // Despliegue: supabase functions deploy asistente   (con verify_jwt)
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
 import { corsFijo } from "../_shared/http.ts";
@@ -33,7 +33,8 @@ Deno.serve(async (req) => {
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authz } }, auth: { persistSession: false } });
   const { data: perfil } = await db.rpc("mi_perfil");
   if (!perfil || !perfil.activo) return json({ error: "Sin sesión" }, 401);
-  const key = Deno.env.get("ANTHROPIC_API_KEY"); if (!key) return json({ error: "El asistente no está configurado (falta ANTHROPIC_API_KEY)" }, 500);
+  const gkey = Deno.env.get("GEMINI_API_KEY"), akey = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!gkey && !akey) return json({ error: "El asistente no está configurado (falta GEMINI_API_KEY)" }, 500);
   const raw = await req.text(); if (raw.length > 30000) return json({ error: "Conversación demasiado larga: empieza una nueva" }, 413);
   let body: any; try { body = JSON.parse(raw); } catch { return json({ error: "Cuerpo inválido" }, 400); }
   // historial: solo texto, últimos 12 turnos, alternando usuario/asistente y terminando en usuario
@@ -48,24 +49,58 @@ Deno.serve(async (req) => {
   if (!ok) return json({ error: `Cupo diario agotado (${cupo} consultas). Vuelve a intentarlo mañana.` }, 429);
 
   const system = SISTEMA(HOY_PANAMA(), String(perfil.nombre || perfil.email || "usuario"), String(perfil.rol || ""));
-  const messages: any[] = [...hist]; const usadas: string[] = [];
-  for (let i = 0; i < MAX_VUELTAS; i++) {
-    const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: Deno.env.get("ASISTENTE_MODEL") || "claude-sonnet-5-5", max_tokens: 1500, system, tools: TOOLS, messages }) });
-    if (!r.ok) { const t = await r.text(); console.error("anthropic", r.status, t.slice(0, 500)); return json({ error: `El asistente no respondió (${r.status})` }, 502); }
-    const j: any = await r.json();
-    const llamadas = (j.content || []).filter((b: any) => b.type === "tool_use");
-    if (j.stop_reason !== "tool_use" || !llamadas.length) {
-      const texto = (j.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
-      return json({ respuesta: texto || "No tengo una respuesta para eso.", herramientas: usadas });
-    }
-    messages.push({ role: "assistant", content: j.content });
-    const res = await Promise.all(llamadas.map(async (b: any) => {
-      usadas.push(b.name); const fn = EJECUTAR[b.name];
-      try { const out = fn ? await fn(db, b.input || {}) : { error: "herramienta desconocida" }; return { type: "tool_result", tool_use_id: b.id, content: JSON.stringify(out).slice(0, 24000) }; }
-      catch (e) { return { type: "tool_result", tool_use_id: b.id, is_error: true, content: String((e as any)?.message || e).slice(0, 500) }; }
-    }));
-    messages.push({ role: "user", content: res });
-  }
+  const usadas: string[] = [];
+  const r = gkey ? await conGemini(gkey, db, system, hist, usadas) : await conClaude(akey!, db, system, hist, usadas);
+  if ("error" in r) return json({ error: r.error }, 502);
+  if (r.texto !== null) return json({ respuesta: r.texto || "No tengo una respuesta para eso.", herramientas: usadas });
   return json({ respuesta: "La consulta necesitó demasiados pasos. Prueba con una pregunta más concreta.", herramientas: usadas });
 });
+
+type Res = { texto: string | null } | { error: string };
+async function ejecutar(db: any, nombre: string, args: any, usadas: string[]) {
+  usadas.push(nombre); const fn = EJECUTAR[nombre];
+  try { return fn ? await fn(db, args || {}) : { error: "herramienta desconocida" }; }
+  catch (e) { return { error: String((e as any)?.message || e).slice(0, 500) }; }
+}
+/* Gemini (generateContent + function calling). Cada functionResponse lleva el id y el nombre de su functionCall. */
+async function conGemini(key: string, db: any, system: string, hist: any[], usadas: string[]): Promise<Res> {
+  const modelo = Deno.env.get("ASISTENTE_MODEL") || "gemini-3.8-flash";
+  const tools = [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: t.input_schema })) }];
+  const contents: any[] = hist.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
+  for (let i = 0; i < MAX_VUELTAS; i++) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, { method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, tools, generationConfig: { maxOutputTokens: 2048 } }) });
+    if (!r.ok) { const t = await r.text(); console.error("gemini", r.status, t.slice(0, 500)); return { error: `El asistente no respondió (${r.status})` }; }
+    const j: any = await r.json();
+    const parts: any[] = j.candidates?.[0]?.content?.parts || [];
+    const llamadas = parts.filter((p) => p.functionCall);
+    if (!llamadas.length) return { texto: parts.filter((p) => p.text && !p.thought).map((p) => p.text).join("\n").trim() };
+    contents.push({ role: "model", parts });
+    const resp = await Promise.all(llamadas.map(async (p) => {
+      const out = await ejecutar(db, p.functionCall.name, p.functionCall.args, usadas);
+      const txt = JSON.stringify(out ?? null);
+      const fr: any = { name: p.functionCall.name, response: { result: txt.length > 24000 ? { truncado: txt.slice(0, 24000) } : out } };
+      if (p.functionCall.id) fr.id = p.functionCall.id;
+      return { functionResponse: fr };
+    }));
+    contents.push({ role: "user", parts: resp });
+  }
+  return { texto: null };
+}
+/* Claude (respaldo) */
+async function conClaude(key: string, db: any, system: string, hist: any[], usadas: string[]): Promise<Res> {
+  const messages: any[] = [...hist];
+  for (let i = 0; i < MAX_VUELTAS; i++) {
+    const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: Deno.env.get("ASISTENTE_MODEL_CLAUDE") || "claude-sonnet-5-5", max_tokens: 1500, system, tools: TOOLS, messages }) });
+    if (!r.ok) { const t = await r.text(); console.error("anthropic", r.status, t.slice(0, 500)); return { error: `El asistente no respondió (${r.status})` }; }
+    const j: any = await r.json();
+    const llamadas = (j.content || []).filter((b: any) => b.type === "tool_use");
+    if (j.stop_reason !== "tool_use" || !llamadas.length) return { texto: (j.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim() };
+    messages.push({ role: "assistant", content: j.content });
+    const res = await Promise.all(llamadas.map(async (b: any) => ({ type: "tool_result", tool_use_id: b.id, content: JSON.stringify(await ejecutar(db, b.name, b.input, usadas)).slice(0, 24000) })));
+    messages.push({ role: "user", content: res });
+  }
+  return { texto: null };
+}
