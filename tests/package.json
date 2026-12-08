@@ -6,7 +6,7 @@
     "test:sql": "bash run-sql-tests.sh",
     "test:e2e": "node e2e/run.mjs",
     "test:qa": "node qa/run-isolated.mjs",
-    "test:edge": "deno test --allow-env=GOOGLE_MAPS_API_KEY,APPS_SCRIPT_GEO_URL,APPS_SCRIPT_GEO_CLAVE edge"
+    "test:edge": "deno test --allow-env=GOOGLE_MAPS_API_KEY,APPS_SCRIPT_GEO_URL,APPS_SCRIPT_GEO_CLAVE,ALLOWED_ORIGINS edge"
   },
   "dependencies": {
     "pg": "^8.16.0"

@@ -208,15 +208,18 @@ export function iniciar({ port = 54321, db = 'dgp', funciones = {} } = {}) {
     if (/\/PHONE_ID_PRUEBA$/.test(p)) return send(res, 200, { display_phone_number: '+507 6000-0000', verified_name: 'DGP Pruebas', quality_rating: 'GREEN', id: 'PHONE_ID_PRUEBA' });
     send(res, 404, { error: { message: 'no simulado ' + p } });
   }
-  function mockZoho(req, res, url, body) {
+  function mockZoho(req, res, url, body, raw) {
     const p = url.pathname.replace('/mock/zoho', ''); zoho.llamadas.push(req.method + ' ' + p);
-    if (p === '/oauth/v2/token' && url.searchParams.get('grant_type') === 'authorization_code') {
-      zoho.canjes.push(url.searchParams.get('code'));
-      if (url.searchParams.get('client_id') !== 'cid' || url.searchParams.get('client_secret') !== 'csec') return send(res, 200, { error: 'invalid_client' });
-      return url.searchParams.get('code') === '1000.codigo_bueno_de_prueba.abc' && zoho.canjes.filter(c => c === '1000.codigo_bueno_de_prueba.abc').length === 1
+    // A2 (8-dic): los secretos de OAuth solo se aceptan en el cuerpo del POST (formulario), nunca en la URL
+    if (p === '/oauth/v2/token' && /[?&](refresh_token|client_secret|code)=/.test(url.search)) { zoho.secretosEnUrl = (zoho.secretosEnUrl || 0) + 1; return send(res, 400, { error: 'secretos_en_url' }); }
+    const f = p === '/oauth/v2/token' ? new URLSearchParams(raw || '') : null;
+    if (p === '/oauth/v2/token' && f.get('grant_type') === 'authorization_code') {
+      zoho.canjes.push(f.get('code'));
+      if (f.get('client_id') !== 'cid' || f.get('client_secret') !== 'csec') return send(res, 200, { error: 'invalid_client' });
+      return f.get('code') === '1000.codigo_bueno_de_prueba.abc' && zoho.canjes.filter(c => c === '1000.codigo_bueno_de_prueba.abc').length === 1
         ? send(res, 200, { access_token: 'AT_' + Date.now(), refresh_token: 'RT_NUEVO', api_domain: `http://127.0.0.1:${port}/mock/zoho`, expires_in: 3600 }) : send(res, 200, { error: 'invalid_code' });
     }
-    if (p === '/oauth/v2/token') return ['RT_PRUEBA', 'RT_NUEVO'].includes(url.searchParams.get('refresh_token')) ? send(res, 200, { access_token: 'AT_' + Date.now(), api_domain: `http://127.0.0.1:${port}/mock/zoho`, expires_in: 3600 }) : send(res, 400, { error: 'invalid_code' });
+    if (p === '/oauth/v2/token') return ['RT_PRUEBA', 'RT_NUEVO'].includes(f.get('refresh_token')) ? send(res, 200, { access_token: 'AT_' + Date.now(), api_domain: `http://127.0.0.1:${port}/mock/zoho`, expires_in: 3600 }) : send(res, 400, { error: 'invalid_code' });
     if (!/^Zoho-oauthtoken AT_/.test(req.headers.authorization || '')) return send(res, 401, { code: 57, message: 'You are not authorized to perform this operation' });
     const pc = { page: 1, per_page: 200, has_more_page: false };
     if (p === '/inventory/v1/organizations') return send(res, 200, { code: 0, organizations: [{ organization_id: 'ORG1', name: 'Distribuidora General de Panamá (pruebas)', currency_code: 'USD' }] });
@@ -285,7 +288,7 @@ export function iniciar({ port = 54321, db = 'dgp', funciones = {} } = {}) {
       if (url.pathname.startsWith('/rest/v1/')) return await rest(req, res, url, claims, body);
       if (url.pathname.startsWith('/auth/v1/')) return await auth(req, res, url, claims, body);
       if (url.pathname.startsWith('/mock/meta')) return mockMeta(req, res, url, body);
-      if (url.pathname.startsWith('/mock/zoho')) return mockZoho(req, res, url, body);
+      if (url.pathname.startsWith('/mock/zoho')) return mockZoho(req, res, url, body, raw);
       if (url.pathname === '/mock/google/places') {   // Places API (New) Text Search simulada
         if (req.headers['x-goog-api-key'] !== 'GKEY_PRUEBA') return send(res, 403, { error: { message: 'API key not valid' } });
         const q = (body && body.textQuery) || '';
