@@ -72,16 +72,15 @@ button.big.sel{outline:3px solid #0F172A;outline-offset:2px}
 <div class="toast" id="toast" role="status"></div>
 <script src="vendor/supabase-2.117.3.min.js"></script>
 <script src="js/config.js?v=3.0"></script>
-<script src="js/auth.js?v=3.0"></script>
+<script src="js/seguro.js?v=1.0-r1208"></script>
+<script src="js/auth.js?v=3.0-r1208"></script>
 <script src="js/seed.js?v=3.0"></script>
-<script src="js/db.js?v=3.3"></script>
+<script src="js/db.js?v=3.3-r1208"></script>
 <script src="js/geo.js?v=3.0"></script>
 <script src="js/busy.js?v=3.0"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
 <script src="js/catalogos-core.js?v=1.0"></script>
-<script src="js/conductor.js?v=4.5"></script>
-<script>/* fuerza a usar siempre la versión publicada (limpia la caché vieja de la v1) */
-if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.update())).catch(()=>{});}
-if(window.caches){caches.keys().then(ks=>ks.filter(k=>k==='dgp-conductor-v1').forEach(k=>caches.delete(k))).catch(()=>{});}</script>
+<script src="js/conductor.js?v=4.5-r1208"></script>
+
 </body>
 </html>

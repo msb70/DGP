@@ -64,13 +64,13 @@ function htmlSeparacion() {
 }
 /* SEG-06: una firma solo se pinta si es una imagen PNG/JPEG en data URL; cualquier otro texto se descarta (nunca se interpola en src). */
 const FIRMA_OK = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
-const imgFirma = f => typeof f === 'string' && FIRMA_OK.test(f) ? `<img src="${f}" alt="firma">` : '';
+const imgFirma = f => typeof f === 'string' && FIRMA_OK.test(f) ? `<img src="${esc(urlFoto(f))}" alt="firma">` : '';
 function htmlPaquete(q) {
   const r = S.rutas.find(x => x.id === q.ruta_id) || {}; const v = veh(r.vehiculo_id) || {}; const p = pedPq(q); const c = cli(p.cliente_id) || {}; const col = q.color || rutaColor(r); const s = S.paradas.find(x => x.pedido_id === p.id) || {}; const nEnt = S.paradas.filter(x => x.ruta_id === r.id && x.tipo === 'entrega').length;
   const ls = S.lineas.filter(l => l.pedido_id === p.id).map(l => ({ l, a: S.articulos.find(a => a.sku === l.sku) || {} })).sort((x, y) => (x.a.ubicacion || '').localeCompare(y.a.ubicacion || ''));
   const qr = qrData(`${q.numero}|${p.numero_factura}|${r.codigo}`);
   return `<div class="pp"><div class="band" style="background:${col};${claro(col) ? 'color:#000' : ''}"><div><div class="big">PAQUETE</div>${esc(q.numero)}${q.nota && q.nota.startsWith('Reasignado') ? ' · REIMPRESIÓN' : ''}</div><div style="text-align:right"><div class="big">${esc(q.color_nombre || rutaColorN(r)).toUpperCase()}</div>Ruta ${r.codigo} · ${v.placa} · ${esc(r.conductor || '')}</div></div>
-  <div style="display:flex;gap:14px;align-items:flex-start"><div class="meta" style="flex:1"><b>Cliente</b><span>${esc(c.nombre)}</span><b>Factura</b><span>${esc(p.numero_factura)} · ${esc(p.numero_so)}</span><b>Dirección</b><span>${esc(p.direccion_entrega || c.direccion || '')}</span><b>Entrega</b><span>${s.secuencia || '—'} de ${nEnt} · ETA ${s.eta || '—'}${c.ventana_inicio ? ' · ventana ' + c.ventana_inicio + '–' + c.ventana_fin : ''}</span><b>Contacto</b><span>${esc(c.contacto || '')} ${esc(c.telefono || '')}</span><b>Ejecutivo</b><span>${esc(c.ejecutivo || '')}</span></div>${qr ? `<img src="${qr}" alt="" style="width:86px;height:86px">` : ''}</div>
+  <div style="display:flex;gap:14px;align-items:flex-start"><div class="meta" style="flex:1"><b>Cliente</b><span>${esc(c.nombre)}</span><b>Factura</b><span>${esc(p.numero_factura)} · ${esc(p.numero_so)}</span><b>Dirección</b><span>${esc(p.direccion_entrega || c.direccion || '')}</span><b>Entrega</b><span>${s.secuencia || '—'} de ${nEnt} · ETA ${s.eta || '—'}${c.ventana_inicio ? ' · ventana ' + c.ventana_inicio + '–' + c.ventana_fin : ''}</span><b>Contacto</b><span>${esc(c.contacto || '')} ${esc(c.telefono || '')}</span><b>Ejecutivo</b><span>${esc(c.ejecutivo || '')}</span></div>${qr ? `<img src="${esc(urlFoto(qr))}" alt="" style="width:86px;height:86px">` : ''}</div>
   <table><thead><tr><th>Ubic.</th><th>SKU</th><th>Artículo</th><th class="n">Cajas factura</th><th class="n">Cajas mercancía</th><th>OK</th></tr></thead><tbody>${ls.map(({ l, a }) => `<tr><td>${esc(a.ubicacion || '')}</td><td>${l.sku}</td><td>${esc(a.nombre || '')}</td><td class="n"><b>${l.cantidad_cajas}</b></td><td></td><td><span class="chk"></span></td></tr>`).join('')}</tbody><tfoot><tr><td colspan="3">Total</td><td class="n">${ls.reduce((s, x) => s + +x.l.cantidad_cajas, 0)}</td><td></td><td></td></tr></tfoot></table>
   <p style="font-size:9.5pt;margin:8px 0 0">Factura, paquete y mercancía deben coincidir. El conductor dicta los artículos y cantidades de la factura; el verificador compara con este paquete y con la mercancía.</p>
   <div class="firmas"><div>Conductor: ${esc(r.conductor || '')}${imgFirma(q.firma_conductor)}</div><div>Verificador: ${esc(q.verificador || '')}${imgFirma(q.firma_verificador)}</div><div>Envío Zoho Books: ${esc(q.books_shipment_id || '________________')}</div></div></div>`;
@@ -338,7 +338,7 @@ async function liberarSinZoho(rid) {
     <label class="f">Motivo *<input id="sz-nota" maxlength="200" placeholder="Ej.: Zoho no responde, el camión no puede esperar"></label>
     <label class="mini" style="display:block;margin-top:8px"><input type="checkbox" id="sz-ok"> Autorizo liberar la ruta sin la confirmación de Zoho (queda a mi nombre en la auditoría)</label>
     <div class="form-err" id="sz-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="sz-go">Liberar</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="sz-go">Liberar</button></div>`);
   $('sz-go').onclick = async () => {
     const nota = $('sz-nota').value.trim(); if (nota.length < 3) return formError('sz-err', 'Escribe el motivo.', 'sz-nota');
     if (!$('sz-ok').checked) return formError('sz-err', 'Marca la autorización.', 'sz-ok');

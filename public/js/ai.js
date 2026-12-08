@@ -11,11 +11,12 @@ window.AI = (function () {
   const save = c => { try { localStorage.setItem('dgp_ai', JSON.stringify(c)); } catch (e) { } };
   const activo = () => { const c = cfg(); return !!(c.endpoint || c.key); };
   const modo = () => { const c = cfg(); return c.endpoint ? 'proxy' : c.key ? 'directo' : 'simulado'; };
-  async function llm(system, user, maxTokens = 900) {
+  /* B2 (8-dic-2026): con el proxy solo se manda la tarea y sus datos; las instrucciones viven en el servidor (functions/ia/tareas.ts). */
+  async function llm(system, user, maxTokens = 900, tarea = null) {
     const c = cfg(); const model = c.model || 'claude-sonnet-4-5';
     const body = { model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] };
     let r;
-    if (c.endpoint) { const h = { 'content-type': 'application/json' }; const D = window.DGP_CONFIG || {}; if (window.Auth && Auth.activo) { h.authorization = 'Bearer ' + await Auth.token(); h.apikey = D.key; } r = await fetch(c.endpoint, { method: 'POST', headers: h, body: JSON.stringify(body) }); }
+    if (c.endpoint) { const h = { 'content-type': 'application/json' }; const D = window.DGP_CONFIG || {}; if (window.Auth && Auth.activo) { h.authorization = 'Bearer ' + await Auth.token(); h.apikey = D.key; } r = await fetch(c.endpoint, { method: 'POST', headers: h, body: JSON.stringify(tarea || {}) }); }
     else if (c.key && !PROD()) r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': c.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify(body) });
     else throw new Error('IA no configurada');
     if (!r.ok) throw new Error('IA: ' + r.status + ' ' + (await r.text()).slice(0, 200));
@@ -27,7 +28,8 @@ window.AI = (function () {
 {"direccion_normalizada": "dirección estructurada y completa en una línea", "corregimiento": "", "distrito": "", "provincia": "", "referencia": "referencia útil para el conductor o vacío", "consulta_geocodificacion": "texto corto y preciso para buscar en OpenStreetMap/Nominatim (nombre del negocio + vía o corregimiento + ciudad)", "confianza": 0.0-1.0, "notas": "qué asumiste o qué falta"}. No inventes números de calle. Si la dirección es ambigua, baja la confianza y explica en notas.`;
   async function normalizarDireccion(c, zonaNombre) {
     if (!activo()) return simNormalizar(c, zonaNombre);
-    return llm(SYS_DIR, `Cliente: ${c.nombre}\nZona operativa: ${zonaNombre || c.zona_codigo || ''}\nDirección en CRM: ${c.direccion || '(vacía)'}\nCoordenada actual (estado ${c.geo_estado}): ${c.lat ?? '—'}, ${c.lng ?? '—'}`);
+    return llm(SYS_DIR, `Cliente: ${c.nombre}\nZona operativa: ${zonaNombre || c.zona_codigo || ''}\nDirección en CRM: ${c.direccion || '(vacía)'}\nCoordenada actual (estado ${c.geo_estado}): ${c.lat ?? '—'}, ${c.lng ?? '—'}`, 900,
+      { tarea: 'normalizar_direccion', datos: { nombre: c.nombre, zona: zonaNombre || c.zona_codigo || '', direccion: c.direccion || '', geo_estado: c.geo_estado || '', lat: c.lat, lng: c.lng } });
   }
   function simNormalizar(c, zonaNombre) {
     const d = (c.direccion || '').replace(/\s+/g, ' ').trim(); const partes = c.nombre.split(' · '); const nombre = partes[0]; const sector = partes[1] || (zonaNombre || 'Panamá').split(' · ')[0];

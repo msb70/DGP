@@ -165,7 +165,7 @@ function corregirUbicacion(pedId) {
     <label class="f" style="margin-top:10px">Nueva ubicación *<input id="cu-ubic" placeholder="8.9824, -79.5199  ó  https://maps.google.com/…  ó  ubicación de WhatsApp" style="width:100%"></label><div class="mini" id="cu-ok" style="margin-top:4px"></div>
     <label class="f" style="margin-top:8px">Nota (queda en la auditoría)<input id="cu-nota" maxlength="160" placeholder="Ej.: confirmada con el cliente por WhatsApp"></label>
     <div class="form-err" id="cu-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cu-go">Guardar ubicación</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cu-go">Guardar ubicación</button></div>`);
   $('cu-ubic').oninput = () => { const g = excParseUbic($('cu-ubic').value); $('cu-ok').innerHTML = !$('cu-ubic').value.trim() ? '' : !g ? '<span class="ind-no">No reconozco la ubicación</span>' : g.fuera ? '<span class="ind-no">Queda fuera de Panamá</span>' : `<span class="ind-ok">✓ ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}${d.lat != null ? ` · a ${GEO.km(d, g).toFixed(2)} km de la actual` : ''}</span>`; };
   $('cu-go').onclick = async () => {
     const g = excParseUbic($('cu-ubic').value); if (!g) return formError('cu-err', 'Pega latitud y longitud o un enlace de Google Maps.', 'cu-ubic'); if (g.fuera) return formError('cu-err', 'La ubicación queda fuera de Panamá.', 'cu-ubic');
@@ -210,7 +210,7 @@ function editarCausa(codigo) {
     <label class="mini">Estado<select id="cr-activa" style="width:100%"><option value="1" ${c.activa !== false ? 'selected' : ''}>Activa</option><option value="0" ${c.activa === false ? 'selected' : ''}>Inactiva (no aparece)</option></select></label>
    </div>
    <div class="form-err" id="cr-err" hidden></div>
-   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cr-ok">Guardar</button></div>`);
+   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cr-ok">Guardar</button></div>`);
   $('cr-ok').onclick = async () => {
     const nombre = $('cr-nombre').value.trim(); if (nombre.length < 3) return formError('cr-err', 'Escribe la causa (mínimo 3 caracteres).', 'cr-nombre');
     const slug = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30);

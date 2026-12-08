@@ -153,7 +153,7 @@ window.INTEG = (function () {
       modal(`<h2>Mensaje de prueba</h2><div class="stack" style="margin-top:12px"><label class="f">Teléfono (Panamá: 8 dígitos)<input id="t-tel" placeholder="6123-4567"></label>
         <label class="f">Plantilla<select id="t-pl"><option value="">Texto libre (solo llega si ese número escribió en las últimas 24 h)</option>${I.plantillas.filter(p => p.activa).map(p => `<option value="${p.codigo}">${esc(p.nombre_meta)}</option>`).join('')}</select></label>
         <label class="f">Variables separadas por | <input id="t-par" placeholder="FAC-0001 | 07:45 | 09:30"></label>
-        <div class="note" id="t-msg"></div><div class="row"><button class="btn" id="t-ok">Enviar</button><button class="btn sec" onclick="closeModal()">Cerrar</button></div></div>`);
+        <div class="note" id="t-msg"></div><div class="row"><button class="btn" id="t-ok">Enviar</button><button class="btn sec" data-accion="cerrar">Cerrar</button></div></div>`);
       $('t-ok').onclick = async () => { $('t-msg').textContent = 'Enviando…'; try { const r = await DB.fn('whatsapp', { accion: 'prueba', telefono: $('t-tel').value, plantilla: $('t-pl').value || null, parametros: $('t-par').value ? $('t-par').value.split('|').map(x => x.trim()) : [] }); $('t-msg').textContent = r.ok ? `Enviado (id ${r.id}). Revisa el teléfono.` : r.error; } catch (e) { $('t-msg').textContent = e.message; } };
     });
     on('wa-meta', async () => { try { const r = await DB.fn('whatsapp', { accion: 'plantillas_meta' }); I.metaPl = r.plantillas || []; render(); } catch (e) { toast(e.message); } });

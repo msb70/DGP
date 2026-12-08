@@ -191,7 +191,7 @@ function mdNuevoAdicional(c) {
     <div class="stack" style="gap:4px">${nuevas.map(p => { const cl = cli(p.cliente_id) || {}; return `<label class="mini"><input type="checkbox" data-adp="${p.id}" checked> <b>${esc(p.numero_factura || p.numero_so)}</b> · ${esc(cl.nombre || '')} · ${mdN(S.lineas.filter(l => l.pedido_id === p.id).reduce((s, l) => s + (+l.cantidad_cajas || 0), 0))} uds</label>`; }).join('')}</div>
     <label class="f" style="margin-top:10px">Armador responsable *<select id="ad-arm"><option value="">— Elegir —</option>${mdArmadores().map(x => `<option>${esc(x)}</option>`).join('')}</select></label>
     <div class="form-err" id="ad-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn sec" id="ad-ok">Crear</button><button class="btn" id="ad-okp">Crear e imprimir</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn sec" id="ad-ok">Crear</button><button class="btn" id="ad-okp">Crear e imprimir</button></div>`);
   const crear = async imprimir => {
     const ids = [...document.querySelectorAll('[data-adp]:checked')].map(x => x.dataset.adp); const arm = $('ad-arm').value;
     if (!ids.length) return formError('ad-err', 'Marca al menos una factura.'); if (!arm) return formError('ad-err', 'Elige el armador responsable.', 'ad-arm');
@@ -313,7 +313,7 @@ function mdElegirFactura() {
   modal(`<h2>Imprimir el manifiesto de una factura</h2><p class="mini" style="margin-top:0">Para la factura que se anexó tarde a una ruta: se imprime y se cuenta aparte, sin reimprimir el manifiesto del camión.</p>
     <label class="f">Buscar<input id="mdf-q" placeholder="Factura, orden, cliente, ruta o placa" autocomplete="off"></label>
     <label class="f" style="margin-top:8px">Factura<select id="mdf-sel" size="8" style="width:100%"></select></label><div class="form-err" id="mdf-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="mdf-ok">Imprimir factura</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="mdf-ok">Imprimir factura</button></div>`);
   const pintar = () => { const q = $('mdf-q').value.trim().toLowerCase(); const L = orden.filter(p => !q || txt(p).toLowerCase().includes(q) || String(p.numero_so || '').toLowerCase().includes(q));
     $('mdf-sel').innerHTML = L.slice(0, 300).map(p => `<option value="${p.id}">${esc(txt(p))}</option>`).join(''); if (L.length) $('mdf-sel').selectedIndex = 0; };
   $('mdf-q').oninput = pintar; pintar(); $('mdf-q').focus();
@@ -345,7 +345,7 @@ function mdQuitarFactura() {
       <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="mq-a" value="fecha" checked> Programar para el <input type="date" id="mq-fecha" value="${manana}" min="${sumarDias(MD.fecha || hoy(), 1)}" style="margin-left:4px"></label>
       <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="mq-a" value="sin"> Sin fecha: vuelve a pendientes y entra en la próxima planificación</label></div>
     <div class="form-err" id="mq-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="mq-ok">Quitar del camión</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="mq-ok">Quitar del camión</button></div>`);
   const orden = P.slice().sort((a, b) => (editable(rOf(b)) - editable(rOf(a))) || String(a.numero_factura || a.numero_so).localeCompare(String(b.numero_factura || b.numero_so)));
   const pintar = () => { const q = $('mq-q').value.trim().toLowerCase(); const L = orden.filter(p => !q || txt(p).toLowerCase().includes(q) || String(p.numero_so || '').toLowerCase().includes(q));
     $('mq-sel').innerHTML = L.slice(0, 300).map(p => `<option value="${p.id}" ${editable(rOf(p)) ? '' : 'disabled'}>${esc(txt(p))}</option>`).join(''); const i = L.findIndex(p => editable(rOf(p))); if (i >= 0) $('mq-sel').selectedIndex = i;

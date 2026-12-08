@@ -45,7 +45,7 @@ function agregarServicio(ridPreset, subPreset) {
       <label class="mini"><input type="checkbox" id="sv-urg"> Urgente (va primero que lo no urgente)</label>
       <label class="mini" style="grid-column:1/-1">Detalle para el conductor<input id="sv-det" maxlength="250" style="width:100%" placeholder="Ej.: preguntar por Sr. Chen en el depósito de atrás · llevar la OC impresa"></label>
     </div><div class="form-err" id="sv-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="sv-ok">Agregar al viaje</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="sv-ok">Agregar al viaje</button></div>`);
   if (ridPreset && rutas.some(r => r.id === ridPreset)) $('sv-r').value = ridPreset;
   if (subPreset && SV_SUB[subPreset]) $('sv-sub').value = subPreset;
   const sub = () => $('sv-sub').value;
@@ -190,7 +190,7 @@ function ubicarProveedor(id) {
     <label class="f">Dirección<input id="pu-dir" value="${esc(p.direccion || '')}" maxlength="250"></label>
     <label class="f" style="margin-top:8px">Ubicación (latitud, longitud o enlace de Google Maps)<input id="pu-geo" value="${p.lat != null ? p.lat + ', ' + p.lng : ''}"></label>
     <div class="form-err" id="pu-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="pu-ok">Guardar</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="pu-ok">Guardar</button></div>`);
   $('pu-ok').onclick = async () => {
     const dir = $('pu-dir').value.trim(); const txt = $('pu-geo').value.trim();
     let g = txt && typeof excParseUbic === 'function' ? excParseUbic(txt) : null;
