@@ -562,11 +562,19 @@ async function vfCargarCambios(rid) {
   try { const L = await DB.all('cambios_producto', { ruta_id: rid }, 'created_at'); VCAMB = {}; L.forEach(c => (VCAMB[c.pedido_id] = VCAMB[c.pedido_id] || []).push(c)); return L; }
   catch (e) { VCAMB = {}; return []; }
 }
+/* F7 (8-dic-2026): el conteo global de cambios pendientes se pedía en cada repintado (≈930 consultas/día trayendo filas).
+   Ahora: conteo sin filas y caché de 60 s (se invalida al resolver o crear un cambio). */
+let VPEND = { n: 0, t: 0 };
+async function vfPendGlobal(forzar) {
+  if (!forzar && Date.now() - VPEND.t < 60000) return VPEND.n;
+  try { VPEND = { n: await DB.count('cambios_producto', { estado: 'pendiente' }), t: Date.now() }; } catch (e) { }
+  return VPEND.n;
+}
 async function pintarCambiosVerif(r) {
   const box = $('vf-cambios'); if (!box) return;
   const L = await vfCargarCambios(r.id); if (($('vf-ruta') || {}).value !== r.id) return;
   const fac = puede('cambios.facturar'); const ver = puede('verificar') && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado);
-  let pendGlobal = 0; if (fac) { try { pendGlobal = (await DB.all('cambios_producto', { estado: 'pendiente' })).length; } catch (e) { } }
+  let pendGlobal = 0; if (fac) pendGlobal = await vfPendGlobal();
   const EST = { pendiente: ['Pendiente de facturar', 'p-warn'], aplicado: ['Aplicado en factura', 'p-ok'], rechazado: ['Rechazado', 'p-crit'] };
   box.innerHTML = `<div class="hd"><div><h2>Cambios de producto ${L.length ? `<span class="mini">(${L.length})</span>` : ''}</h2><div class="sub">«Este por este»: el producto facturado no hay y sale otro equivalente. Facturación lo aplica en la factura.${fac && pendGlobal ? ` <b>${pendGlobal} pendiente(s) de facturar en todas las rutas.</b>` : ''}</div></div>${ver ? '<button class="btn sm" id="vfx-add">+ Registrar cambio</button>' : ''}</div>
     ${L.length ? `<div class="tw"><table><thead><tr><th>Factura</th><th>Sale en vez de…</th><th class="num">Cant.</th><th>Motivo</th><th>Estado</th><th></th></tr></thead><tbody>${L.map(c => { const e = EST[c.estado] || [c.estado, 'p-mut']; return `<tr><td class="code">${esc(c.factura || '')}<br><span class="mini">${esc((cli(c.cliente_id) || {}).nombre || '')}</span></td><td><b>${esc(c.articulo_sustituto || c.sku_sustituto)}</b> <span class="mini code">${esc(c.sku_sustituto)}</span><br><span class="mini">en vez de ${esc(c.articulo_original || c.sku_original)} (${esc(c.sku_original)})</span></td><td class="num">${c.cantidad}</td><td class="mini">${esc(c.motivo)}<br>${esc(c.registrado_por || '')}</td><td><span class="pill ${e[1]}">${e[0]}</span>${c.resuelto_por ? `<br><span class="mini">${esc(c.resuelto_por)}${c.nota_facturacion ? ' · ' + esc(c.nota_facturacion) : ''}</span>` : ''}</td><td style="white-space:nowrap">${fac && c.estado === 'pendiente' ? `<button class="btn xs" data-vfx-ok="${c.id}">Aplicado</button> <button class="btn sec xs" data-vfx-no="${c.id}">Rechazar</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Sin cambios de producto en esta ruta.</div>'}`;
@@ -575,7 +583,7 @@ async function pintarCambiosVerif(r) {
     try { if (DB.getMode() === 'supabase') await DB.rpc('resolver_cambio_producto', { cid: id, aplicado: ok, nota });
       else { await DB.update('cambios_producto', { id }, { estado: ok ? 'aplicado' : 'rechazado', resuelto_por: ACTOR, resuelto_at: new Date().toISOString(), nota_facturacion: nota }); await DB.audit('cambios_producto', ok ? 'cambio_aplicado' : 'cambio_rechazado', id, ACTOR, false, id); } }
     catch (e) { return toast('No se pudo: ' + (e.message || e)); }
-    toast(ok ? 'Cambio aplicado en la factura' : 'Cambio rechazado'); pintarCambiosVerif(r); };
+    VPEND.t = 0; toast(ok ? 'Cambio aplicado en la factura' : 'Cambio rechazado'); pintarCambiosVerif(r); };
   box.querySelectorAll('[data-vfx-ok]').forEach(b => b.onclick = () => resolver(b.dataset.vfxOk, true));
   box.querySelectorAll('[data-vfx-no]').forEach(b => b.onclick = () => resolver(b.dataset.vfxNo, false));
 }
@@ -611,7 +619,7 @@ function cambioProducto({ ruta, pedido, sku, volver }) {
     const fila = { id: DB.uuid(), created_at: new Date().toISOString(), ruta_id: ruta.id, paquete_id: qpk ? qpk.id : null, pedido_id: p.id, factura: p.numero_factura || p.numero_so, cliente_id: p.cliente_id, sku_original: so, articulo_original: ao.nombre || null, sku_sustituto: sus.sku, articulo_sustituto: sus.nombre || null, cantidad: q, motivo: mot, registrado_por: ACTOR, estado: 'pendiente' };
     $('cp-ok').disabled = true;
     try {
-      await DB.insert('cambios_producto', [fila]);
+      await DB.insert('cambios_producto', [fila]); VPEND.t = 0;
       const facN = (S.personas.find(x => x.rol === 'facturacion') || {}).nombre || 'Facturación';
       await DB.notificar('telegram', facN, 'facturacion', `Cambio de producto · ${fila.factura}`, `${ruta.codigo} · ${c.nombre || ''}: sale ${q} × ${sus.nombre || sus.sku} (${sus.sku}) en vez de ${ao.nombre || so} (${so}). Motivo: ${mot}. Cambiar en la factura de Zoho y marcar «Aplicado» en Verificación de salida.`, 'cambio de producto', ruta.id);
       await DB.alerta('cambio_producto', 'media', `${ruta.codigo} · ${fila.factura}: cambio de producto`, `${q} × ${sus.sku} en vez de ${so} · ${mot}`, 'ruta', 'Facturación');

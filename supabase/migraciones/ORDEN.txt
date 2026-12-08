@@ -35,3 +35,4 @@
 2026-12-07e_perfil_persona_bodega.sql
 2026-12-08_rutas_dia.sql
 2026-12-08b_revision_seguridad.sql
+2026-12-08c_rendimiento_fallas.sql

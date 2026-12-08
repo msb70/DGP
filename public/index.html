@@ -4,17 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DGP · Torre de Control</title>
-<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/favicon.png" type="image/png"><link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/app.css?v=3.12">
-<link rel="stylesheet" href="css/auth.css?v=3.0">
+<link rel="stylesheet" href="css/app.css?v=3.13">
+<link rel="stylesheet" href="css/auth.css?v=3.1">
+<link rel="stylesheet" href="css/asistente.css?v=1.0">
 </head>
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><div class="logo">DGP</div><div><b>Torre de Control</b><small>Bodegas · Despacho · Rutas</small></div></div>
+    <div class="brand brand-dgp"><img class="brand-img" src="img/dgp-logo.png" alt="DGP Express" width="200" height="41"><div><b>Torre de Control</b><small>Bodegas · Despacho · Rutas</small></div></div>
     <nav class="nav" id="nav">
       <button data-v="torre" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Torre de control</button>
       <button data-v="pedidos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/></svg>Pedidos <span class="n" id="n-exc">0</span></button>
@@ -209,8 +210,9 @@
       <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Catálogo de datos maestros</h2><div class="sub">En producción estos maestros se sincronizan desde Zoho CRM (clientes), Zoho Inventory (artículos, órdenes) y Zoho Books (facturas, crédito). Para el MVP se cargan por CSV con las plantillas de abajo, o se editan aquí. Las direcciones sin coordenadas se geocodifican con OpenStreetMap.</div></div><div class="row"><button class="btn info" id="b-ia-dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>Normalizar direcciones con IA</button><button class="btn sec" id="b-geocode">Geocodificar pendientes</button><button class="btn sec" id="b-export">Exportar CSV</button><label class="btn" for="csv-file">Importar CSV</label><input type="file" id="csv-file" accept=".csv" hidden></div></div>
         <div class="tabs" id="cat-tabs"><button data-t="clientes" class="on">Clientes</button><button data-t="articulos">Artículos</button><button data-t="rutas">Rutas</button><button data-t="causas">Causas de resolución</button><button data-t="causas_entrega">Causas de entrega</button><button data-t="tipos_incidente">Tipos de incidente</button><button data-t="causas_cobro">Causas de no cobro</button><button data-t="vehiculos">Vehículos</button><button data-t="personas">Personas</button><button data-t="pedidos">Pedidos importados</button></div>
         <div id="ia-dir-panel" class="stack" style="margin-bottom:12px"></div>
-        <div class="note" id="cat-note" style="margin-bottom:8px"></div>
+        <div class="row" id="cat-busca-row" style="margin-bottom:8px;gap:8px;align-items:center"><input id="cat-busca" type="search" placeholder="Buscar en la tabla (código, nombre, dirección…)" style="max-width:360px"><span class="note" id="cat-note"></span></div>
         <div class="tw"><table id="cat-table"><thead></thead><tbody></tbody></table></div>
+        <div id="cat-mas" style="margin-top:8px"></div>
       </div>
       <div class="card"><div class="hd"><h2>Plantillas CSV</h2><span class="note">Mismos encabezados que las tablas. Se importa por clave (código, SKU, placa, número de SO).</span></div><div class="row" id="templates"></div></div>
     </section>
@@ -266,30 +268,31 @@
 <script src="vendor/html5-qrcode-2.3.8.min.js"></script>
 <script src="js/camara.js?v=1.1"></script>
 <script src="js/config.js?v=3.0"></script>
-<script src="js/seguro.js?v=1.0-r1208"></script>
-<script src="js/auth.js?v=3.0-r1208"></script>
+<script src="js/seguro.js?v=1.0-r1208b"></script>
+<script src="js/auth.js?v=3.0-r1208b"></script>
 <script src="js/seed.js?v=3.0"></script>
-<script src="js/db.js?v=3.4-r1208"></script>
-<script src="js/geo.js?v=3.0"></script>
-<script src="js/ai.js?v=3.1-r1208"></script>
+<script src="js/db.js?v=3.4-r1208b"></script>
+<script src="js/geo.js?v=3.1"></script>
+<script src="js/ai.js?v=3.1-r1208b"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.55-r1208"></script>
-<script src="js/flota.js?v=3.10-r1208"></script>
-<script src="js/rutas.js?v=1.0-r1208"></script>
-<script src="js/salida.js?v=3.13-r1208"></script>
-<script src="js/manifdia.js?v=1.9-r1208"></script>
-<script src="js/excepciones.js?v=1.7.3-r1208"></script>
+<script src="js/app.js?v=3.55-r1208b"></script>
+<script src="js/flota.js?v=3.10-r1208b"></script>
+<script src="js/rutas.js?v=1.0-r1208b"></script>
+<script src="js/salida.js?v=3.13-r1208b"></script>
+<script src="js/manifdia.js?v=1.9-r1208b"></script>
+<script src="js/excepciones.js?v=1.7.3-r1208b"></script>
 <script src="js/viajes.js?v=1.0.1"></script>
-<script src="js/conductores.js?v=1.1.1-r1208"></script>
+<script src="js/conductores.js?v=1.1.1-r1208b"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
 <script src="js/catalogos-core.js?v=1.0"></script>
-<script src="js/catalogos.js?v=1.0-r1208"></script>
-<script src="js/cobros.js?v=1.1.1-r1208"></script>
-<script src="js/recepcion.js?v=1.5.1-r1208"></script>
-<script src="js/servicios.js?v=1.6-r1208"></script>
+<script src="js/catalogos.js?v=1.0-r1208b"></script>
+<script src="js/cobros.js?v=1.1.1-r1208b"></script>
+<script src="js/recepcion.js?v=1.5.1-r1208b"></script>
+<script src="js/servicios.js?v=1.6-r1208b"></script>
 <script src="js/incentivos.js?v=3.0"></script>
-<script src="js/usuarios.js?v=3.1.1-r1208"></script>
-<script src="js/integraciones.js?v=3.4.1-r1208"></script>
+<script src="js/usuarios.js?v=3.1.1-r1208b"></script>
+<script src="js/integraciones.js?v=3.4.1-r1208b"></script>
+<script src="js/asistente.js?v=1.0"></script>
 
 </body>
 </html>

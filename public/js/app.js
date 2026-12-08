@@ -33,7 +33,8 @@ function codigoIgual(a, v) {
   const x = codNorm(v); if (!x || !a) return false; const xn = codNum(x);
   return [a.sku, a.codigo_barras].some(c => { const k = codNorm(c); if (!k) return false; if (k === x) return true; const kn = codNum(k); return xn != null && kn != null && kn === xn && kn.length >= 6; });
 }
-const cli = id => S.clientes.find(c => c.id === id);
+/* P2 (8-dic-2026): índice por id (antes find lineal sobre ~5.000 clientes en cada fila de cada tabla). Se rehace si cambia el arreglo. */
+const cli = id => { const a = S.clientes, x = cli.ix; if (!x || x.arr !== a || x.len !== a.length) cli.ix = { arr: a, len: a.length, m: new Map(a.map(c => [c.id, c])) }; return cli.ix.m.get(id); };
 const veh = id => S.vehiculos.find(v => v.id === id);
 const zona = code => S.zonas.find(z => z.codigo === code) || { nombre: code || 'Sin ruta', color: '#64748B' }; // clientes de Zoho llegan sin zona
 // Ruta del pedido: la preestablecida que viene de Zoho (campo «Rutas»); si no hay, la zona del cliente
@@ -170,8 +171,14 @@ async function cargarOperacion(sinLineas) {   // sinLineas: el sondeo en vivo no
 }
 const hist = (t, o, n, gte) => PROD && DB.getMode() === 'supabase' ? DB.recent(t, o, n, gte) : DB.all(t, null, o);
 async function loadAll() {
-  const reglas = await DB.all('reglas'); await cargarRutasDia();
-  S.integraciones = DB.getMode() === 'supabase' ? await DB.all('integraciones').catch(() => []) : []; S.causas = await DB.all('causas_resolucion', null, 'orden').catch(() => []); S.compras = await DB.all('compras').catch(() => []); S.proveedores = await DB.all('proveedores').catch(() => []);   /* 3-dic: órdenes de compra */ S.causasCobro = await DB.all('causas_no_cobro', null, 'orden').catch(() => []); S.causasEntrega = await DB.all('causas_entrega', null, 'orden').catch(() => []); S.tiposIncidente = await DB.all('tipos_incidente', null, 'orden').catch(() => []); S.reglasRows = reglas; S.reglas = {}; reglas.forEach(r => S.reglas[r.clave] = r.valor);
+  // P5 (8-dic-2026): estas 10 lecturas iban una tras otra (≈10 viajes a la base antes de empezar las demás); ahora en paralelo.
+  const sb = DB.getMode() === 'supabase', vacio = () => [];
+  const [reglas, integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente] = await Promise.all([DB.all('reglas'),
+    sb ? DB.all('integraciones').catch(vacio) : [], DB.all('causas_resolucion', null, 'orden').catch(vacio), DB.all('compras').catch(vacio), DB.all('proveedores').catch(vacio),
+    DB.all('causas_no_cobro', null, 'orden').catch(vacio), DB.all('causas_entrega', null, 'orden').catch(vacio), DB.all('tipos_incidente', null, 'orden').catch(vacio)]);
+  S.reglasRows = reglas; S.reglas = {}; reglas.forEach(r => S.reglas[r.clave] = r.valor);
+  Object.assign(S, { integraciones: integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente });
+  await cargarRutasDia();
   const d = diasAtras(3);
   const [bod, zonas, clientes, articulos, vehiculos, personas, op, eventos, alertas, auditoria, posiciones, actas, incentivos, notificaciones] = await Promise.all([
     DB.all('bodegas'), DB.all('zonas'), DB.all('clientes', null, 'codigo'), DB.all('articulos', null, 'sku'), DB.all('vehiculos', null, 'placa'), DB.all('personas', null, 'nombre'), cargarOperacion(),
@@ -696,7 +703,9 @@ async function diferir(pedId) {
     try {
       const causa = `Diferida al ${fechaLarga(f)}${r ? ` desde ${r.codigo} (${fmtFecha(r.fecha)})` : ''} por ${ACTOR}${nota ? ' · ' + nota : ''}`;
       await DB.update('pedidos', { id: p.id }, { estado: 'diferido', ruta_id: null, fecha_programada: f, causa, updated_at: new Date().toISOString() });
-      if (r) { await loadAll(); const rr = S.rutas.find(x => x.id === r.id); if (rr) await rehacerRuta(rr, `factura ${fac} diferida al ${fmtFecha(f)}`);
+      // P3 (8-dic-2026): se aplica el cambio al estado local en vez de recargar todo (antes: 2 recargas completas + OSRM ≈ 10–20 s)
+      Object.assign(p, { estado: 'diferido', ruta_id: null, fecha_programada: f, causa });
+      if (r) { const rr = S.rutas.find(x => x.id === r.id); if (rr) await rehacerRuta(rr, `factura ${fac} diferida al ${fmtFecha(f)}`);
         if (r.estado !== 'simulada' && r.conductor) await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo}: sale ${fac}`, `${fac} (${c.nombre || ''}) ya no va en tu viaje ${r.codigo}: se entrega el ${fmtFecha(f)}. Retira su mercancía del área ${r.color_nombre || ''} y devuélvela a bodega.`, 'factura diferida', r.id); }
       await DB.audit('pedidos', 'diferido', `${fac} (${p.numero_so}) diferida al ${fmtFecha(f)}${r ? ' · sale de ' + r.codigo : ''}${nota ? ' · motivo: ' + nota : ''}`, ACTOR, false, p.id);
     } catch (e) { $('df-ok').disabled = false; return formError('df-err', 'No se pudo diferir: ' + (e.message || e)); }
@@ -730,11 +739,12 @@ async function diferirVarios(ids) {
     const nota = $('dv-nota').value.trim(); $('dv-ok').disabled = true;
     try {
       const porRuta = {};
-      for (const p of ok) { const r = rOf(p); const fac = p.numero_factura || p.numero_so;
-        await DB.update('pedidos', { id: p.id }, { estado: 'diferido', ruta_id: null, fecha_programada: f, causa: `Diferida al ${fechaLarga(f)} desde ${r.codigo} (${fmtFecha(r.fecha)}) por ${ACTOR}${nota ? ' · ' + nota : ''}`, updated_at: new Date().toISOString() });
+      // P3 (8-dic-2026): escrituras en paralelo y estado local; una sola recarga al final (antes: serie + 2 recargas completas)
+      await Promise.all(ok.map(async p => { const r = rOf(p); const fac = p.numero_factura || p.numero_so;
+        const causa = `Diferida al ${fechaLarga(f)} desde ${r.codigo} (${fmtFecha(r.fecha)}) por ${ACTOR}${nota ? ' · ' + nota : ''}`;
+        await DB.update('pedidos', { id: p.id }, { estado: 'diferido', ruta_id: null, fecha_programada: f, causa, updated_at: new Date().toISOString() });
         await DB.audit('pedidos', 'diferido', `${fac} (${p.numero_so}) diferida al ${fmtFecha(f)} · sale de ${r.codigo} · en bloque (${ok.length})${nota ? ' · motivo: ' + nota : ''}`, ACTOR, false, p.id);
-        (porRuta[r.id] = porRuta[r.id] || { r, facs: [] }).facs.push(fac); S.difSel.delete(p.id); }
-      await loadAll();
+        (porRuta[r.id] = porRuta[r.id] || { r, facs: [] }).facs.push(fac); S.difSel.delete(p.id); Object.assign(p, { estado: 'diferido', ruta_id: null, fecha_programada: f, causa }); }));
       for (const { r, facs } of Object.values(porRuta)) { const rr = S.rutas.find(x => x.id === r.id); if (rr) await rehacerRuta(rr, `${facs.length} factura(s) diferidas al ${fmtFecha(f)}`);
         if (r.estado !== 'simulada' && r.conductor) await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo}: salen ${facs.length} factura(s)`, `${facs.join(', ')} ya no van en tu viaje ${r.codigo}: se entregan el ${fmtFecha(f)}. Retira su mercancía del área ${r.color_nombre || ''} y devuélvela a bodega.`, 'factura diferida', r.id); }
     } catch (e) { $('dv-ok').disabled = false; return formError('dv-err', 'No se pudo diferir: ' + (e.message || e)); }
@@ -745,20 +755,23 @@ async function diferirVarios(ids) {
 async function generarDocsRuta(r, reimprimir = false) {
   const ped = S.pedidos.filter(p => p.ruta_id === r.id); const m = {}; ped.forEach(p => S.lineas.filter(l => l.pedido_id === p.id).forEach(l => { m[l.sku] = m[l.sku] || { sku: l.sku, requerido: 0 }; m[l.sku].requerido += +l.cantidad_cajas; }));
   let man = S.manifiestos.find(x => x.ruta_id === r.id);
-  if (!man) { man = { id: DB.uuid(), ruta_id: r.id, numero: `MF-${r.codigo.slice(2)}-${(r.fecha || hoy()).replace(/-/g, '').slice(4)}`, estado: 'pendiente', preparador: 'Marta Rojas', cargador: 'Diego Castillo', verificador: (S.personas.find(p => p.rol === 'verificador') || {}).nombre }; await DB.insert('manifiestos', [man]); }
+  if (!man) { man = { id: DB.uuid(), ruta_id: r.id, numero: `MF-${r.codigo.slice(2)}-${(r.fecha || hoy()).replace(/-/g, '').slice(4)}`, estado: 'pendiente', preparador: null, cargador: null, verificador: (S.personas.find(p => p.rol === 'verificador') || {}).nombre }; await DB.insert('manifiestos', [man]); }
   else { await DB.remove('manifiesto_lineas', { manifiesto_id: man.id }); await DB.update('manifiestos', { id: man.id }, { estado: 'pendiente' }); }
   await DB.insert('manifiesto_lineas', Object.values(m).map(x => ({ manifiesto_id: man.id, sku: x.sku, ubicacion: (S.articulos.find(a => a.sku === x.sku) || {}).ubicacion, requerido: x.requerido, cargado: 0 })));
   const exist = await DB.all('paquetes', { ruta_id: r.id }); const ids = new Set(ped.map(p => p.id));
-  for (const q of exist.filter(q => !ids.has(q.pedido_id))) await DB.remove('paquetes', { id: q.id });
+  await Promise.all(exist.filter(q => !ids.has(q.pedido_id)).map(q => DB.remove('paquetes', { id: q.id })));
+  // P4 (8-dic-2026): los paquetes que estaban en otra ruta se leen en UNA consulta (antes una por pedido) y se actualizan en paralelo
+  const faltan = ped.filter(p => !exist.some(x => x.pedido_id === p.id)).map(p => p.id);
+  const otros = faltan.length ? await DB.all('paquetes', { pedido_id: faltan }) : []; const upd = [];
   const stops = S.paradas.filter(s => s.ruta_id === r.id); const seqDe = pid => (stops.find(s => s.pedido_id === pid) || {}).secuencia || 0;
   const nuevos = [];
   for (const p of ped) {
-    const q = exist.find(x => x.pedido_id === p.id) || (await DB.all('paquetes', { pedido_id: p.id }))[0];
+    const q = exist.find(x => x.pedido_id === p.id) || otros.find(x => x.pedido_id === p.id);
     const base = { ruta_id: r.id, color: r.color, color_nombre: r.color_nombre };
-    if (q) { if (q.ruta_id !== r.id || reimprimir && q.color !== r.color) await DB.update('paquetes', { id: q.id }, Object.assign(base, { estado: 'pendiente', impreso_at: null, en_area_at: null, lineas: null, verificado_at: null, firma_conductor: null, firma_verificador: null, firmado_at: null, books_shipment_id: null, books_registrado_at: null, nota: `Reasignado a ${r.codigo}: reimprimir` })); }
+    if (q) { if (q.ruta_id !== r.id || reimprimir && q.color !== r.color) upd.push(DB.update('paquetes', { id: q.id }, Object.assign(base, { estado: 'pendiente', impreso_at: null, en_area_at: null, lineas: null, verificado_at: null, firma_conductor: null, firma_verificador: null, firmado_at: null, books_shipment_id: null, books_registrado_at: null, nota: `Reasignado a ${r.codigo}: reimprimir` }))); }
     else nuevos.push(Object.assign(base, { pedido_id: p.id, numero: `PQ-${r.codigo.slice(2)}-${p.numero_factura.replace(/\D/g, '')}`, estado: 'pendiente', diferencias: 0, faltante_cajas: 0 }));
   }
-  if (nuevos.length) await DB.insert('paquetes', nuevos);
+  await Promise.all(upd); if (nuevos.length) await DB.insert('paquetes', nuevos);
   void seqDe;
 }
 async function aprobar(confirmado = false) {   // confirmado === true solo desde la advertencia de mínimos
@@ -892,7 +905,7 @@ function renderIaDir() {
 }
 
 // ===================== RENDER =====================
-function nav(v) { if (!puede('ver.' + v)) { toast('Tu rol no tiene acceso a esta vista'); return; } S.view = v; document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
+function nav(v) { if (!puede('ver.' + v)) { toast('Tu rol no tiene acceso a esta vista'); return; } S.view = v; document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v)); render();   // P1: la vista que se abre se pinta con los datos actuales
   $('vtitle').textContent = { torre: 'Torre de control diaria', pedidos: 'Pedidos y elegibilidad', plan: 'Planificación y optimización', manif: 'Manifiesto maestro (picking)', seguimiento: 'Seguimiento en vivo', viajes: 'Viajes por conductor', conductores: 'Cambio de conductor', cobros: 'Cobros en ruta', recepcion: 'Recepción de camiones', picking: 'Picking masivo por ruta y paquetes', verif: 'Verificación de salida', gd: 'Gestión documental', incent: 'Programa de incentivos', avisos: 'Avisos y notificaciones', costos: 'Costos, combustible y flota', reglas: 'Reglas de negocio y auditoría', catalogo: 'Catálogo de datos maestros', config: PROD ? 'App móvil y sistema' : 'Conexión y app móvil', usuarios: 'Usuarios y permisos', integraciones: 'Integraciones · WhatsApp y Zoho' }[v];
   if (v === 'viajes' && typeof renderViajes === 'function') renderViajes(true); if (v === 'conductores' && typeof renderConductores === 'function') { CC.hist = null; renderConductores(); } if (v === 'cobros' && typeof renderCobros === 'function') renderCobros(true); if (v === 'recepcion' && typeof renderRecepcion === 'function') renderRecepcion(true); if (v === 'usuarios' && window.USR) USR.render(); if (v === 'integraciones' && window.INTEG) INTEG.render(); window.scrollTo({ top: 0 }); if (v === 'torre' && map) setTimeout(() => map.invalidateSize(), 50); }
 const EST = { entregado_zoho: ['Cerrado en Zoho', 'p-mut'], pendiente_validar: ['Pendiente de validar', 'p-mut'], elegible: ['Elegible', 'p-ok'], en_excepcion: ['En excepción', 'p-crit'], planificado: ['Planificado', 'p-info'], diferido: ['Diferido', 'p-warn'], pendiente_autorizacion: ['Pend. autorización', 'p-warn'], entregado: ['Entregado', 'p-ok'], parcial: ['Parcial', 'p-warn'], no_entregado: ['No entregado', 'p-crit'], cancelado: ['Cancelado', 'p-mut'] };
@@ -901,12 +914,14 @@ const rpill = e => { const m = { simulada: ['Simulada', 'p-mut'], publicada: ['P
 const spill = t => ({ entrega: '<span class="pill p-info">Entrega</span>', almuerzo: '<span class="pill p-mut">Almuerzo</span>', compra: '<span class="pill p-warn">Compra</span>', recogida: '<span class="pill p-vio">Recogida</span>' }[t] || t);
 const stpill = e => { const m = { pendiente: ['Pendiente', 'p-mut'], en_sitio: ['En sitio', 'p-info'], atendida: ['Atendida', 'p-ok'], parcial: ['Parcial', 'p-warn'], no_entregada: ['No entregada', 'p-crit'], reprogramada: ['Reprogramada', 'p-warn'] }; const x = m[e] || [e, 'p-mut']; return `<span class="pill ${x[1]}">${x[0]}</span>`; };
 function etapa() { const P = S.pedidos; if (S.rutas.some(r => r.estado === 'conciliada')) return 6; if (S.rutas.some(r => ['liberada', 'en_ruta', 'cerrada'].includes(r.estado))) return 5; if (S.rutas.some(r => ['publicada', 'en_cargue'].includes(r.estado))) return 4; if (S.rutas.length) return 3; if (P.some(p => p.estado !== 'pendiente_validar')) return 2; return 1; }
+const ver = v => S.view === v;
 function render() {
   const P = S.pedidos, ex = P.filter(p => p.estado === 'en_excepcion'), el = P.filter(p => ['elegible', 'planificado'].includes(p.estado));
   $('n-exc').textContent = ex.length; $('n-exc').className = 'n' + (ex.length ? ' hot' : '');
   const et = etapa(); $('stage').innerHTML = ['Importados', 'Validados', 'Propuesta', 'Publicadas', 'En ejecución', 'Conciliado'].map((s, i) => `<span class="${i + 1 < et ? 'done' : i + 1 === et ? 'cur' : ''}">${s}</span>`).join('');
   if (S.bodega) { $('ctx-bodega').textContent = S.bodega.nombre; $('ctx-corte').textContent = S.bodega.hora_corte || '15:00'; }
   const fecha = fechaLarga(hoy()); $('ctx-fecha').textContent = fecha; $('foot-fecha').textContent = fecha;
+  if (ver('torre')) {
   // KPIs torre · 8-dic (Miguel): la torre es por día (por defecto hoy)
   const FT = fechaFiltro('torre-fecha') || hoy(); if ($('torre-fecha-txt')) $('torre-fecha-txt').textContent = fechaLarga(FT) + (FT === hoy() ? ' · hoy' : '');
   const RT = S.rutas.filter(r => r.fecha === FT);
@@ -928,8 +943,10 @@ function render() {
   const al = S.alertas.filter(a => !a.cerrada); $('alertas').innerHTML = al.length ? al.slice(0, 10).map(a => `<div class="alert ${a.severidad === 'alta' ? 'crit' : a.severidad === 'media' ? 'warn' : 'info'}"><span class="dot"></span><div><b>${esc(a.titulo)}</b><small>${esc(a.detalle)}${a.destinatario ? ' · → ' + esc(a.destinatario) : ''}</small></div></div>`).join('') : `<div class="empty">Sin alertas. Al validar pedidos aparecerán aquí las excepciones con causa y responsable.</div>`;
   $('al-note').textContent = al.length ? `${al.length} activas · escalamiento a las ${R('escalamiento_excepcion').horas || 2} h` : '';
   drawMap();
+  }
   // pedidos
   // 4-dic-2026: el día (y las rutas elegidas) filtran la tabla Y los totales
+  if (ver('pedidos')) {
   const PF = planFecha(), delDia = S.pedTodosDias ? P : P.filter(p => pedDelDia(p, PF)), PB = typeof pedRutaSel === 'function' ? pedRutaSel(delDia) : delDia;
   // 5-dic-2026: cada total con su número de pedidos y su monto; planificados y elegibles sin camión por separado
   // 7-dic-2026 (Miguel): la medida son PAQUETES de Zoho y los recuadros son un reparto completo: En camión + Elegibles + Por validar
@@ -946,7 +963,9 @@ function render() {
   let rows = PB.slice().sort((a, b) => (+a.prioridad || 3) - (+b.prioridad || 3)); if (S.pedTab === 'planificado') rows = kPl; if (S.pedTab === 'elegible') rows = kEl; if (S.pedTab === 'pendiente_validar') rows = kVa; if (S.pedTab === 'en_excepcion') rows = kEx; if (S.pedTab === 'agrupados') rows = kAg; if (S.pedTab === 'diferido') rows = kDi;
   if (typeof renderPedFiltro === 'function') renderPedFiltro(delDia, PB.length);
   $('tb-ped').innerHTML = rows.map(p => { const c = cli(p.cliente_id) || {}; const z = zona(zonaPed(p)); const d = dst(p); const r = S.rutas.find(x => x.id === p.ruta_id); return `<tr><td class="code">${p.numero_so}${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}<br><span class="mini">${esc(p.numero_factura || 'sin factura')}${p.numero_envio ? ' · ' + esc(p.numero_envio) + (p.metodo_entrega ? ' (' + esc(p.metodo_entrega) + ')' : '') : p.zoho_package_id ? ' · sin envío' : ''}</span></td><td><b>${esc(c.nombre)}</b>${p.grupo ? ' <span class="pill p-info nodot">grupo</span>' : ''}<br><span class="mini">${esc((d.direccion || '').slice(0, 60))}${z.tipo === 'retiro' ? ' <span class="pill p-info nodot">retiro en bodega</span>' : p.direccion_id && d.lat == null ? ' <span class="pill p-warn nodot">sin coordenadas</span>' : d.geo_estado === 'validada' ? ' <span class="pill p-ok nodot">GPS</span>' : ''}${z.tipo !== 'retiro' && puede('planificar') ? ` <a href="#" data-ubic="${p.id}" title="Corregir la ubicación de esta dirección de entrega (pegar de Google Maps o WhatsApp)">📍</a>` : ''}${p.fecha_programada ? ` <span class="pill p-info nodot">entrega ${esc(fmtFecha(p.fecha_programada))}</span>` : ''}</span></td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}" title="${esc(p.ruta_zoho || z.nombre)}${z.dias ? ' · sale ' + diasTxt(z.dias) : ''}">${esc(z.nombre.split(' ·')[0])}</span></td><td>${esc(c.ejecutivo)}</td><td class="code">${c.ventana_inicio ? c.ventana_inicio + '–' + c.ventana_fin : '—'}</td><td class="num">${fmt(p.valor)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${(+p.volumen_m3).toFixed(2)}</td><td class="num">${p.cajas}</td><td>${pill(p.estado)}${r ? ` <span class="code" style="color:${r.color}">${r.codigo}</span>` : ''}</td><td class="note">${esc(p.causa || '')}${c.credito_bloqueado && p.estado === 'en_excepcion' ? ` <div class="row" style="margin-top:4px"><button class="btn xs" data-pp="${p.id}">Registrar promesa de pago</button></div>` : ''}${['elegible', 'diferido'].includes(p.estado) && !p.ruta_id && destinosDe(p).length ? ` <div class="row" style="margin-top:4px"><select class="xs" data-anexar="${p.id}" title="Solo camiones de su ruta del ${esc(planFecha())}"><option value="">Anexar a un camión de ${esc((z.nombre || 'su ruta').split(' ·')[0])}…</option>${destinosDe(p).map(x => optCamion(x, p)).join('')}</select></div>` : ''}${p.estado === 'en_excepcion' ? ` <div class="row" style="margin-top:4px"><button class="btn xs" data-resolver="${p.id}">Resolver: agregar a ruta / camión</button></div>` : ''}</td></tr>`; }).join('') || `<tr><td colspan="11" class="note">Nada en esta vista.</td></tr>`;
+  }
   // plan
+  if (ver('plan')) {
   const RD0 = rutasPlanDia(); renderPlanDia();
   // 7-dic (Miguel): filtro por cliente en Planificación (nombre, OV, paquete o factura): solo los viajes que lo llevan y, en la
   // secuencia, solo sus paradas.
@@ -989,6 +1008,7 @@ function render() {
     const porCli = {}; st.forEach(s => { const p = s.pedido_id && S.pedidos.find(x => x.id === s.pedido_id); if (!p || !s.cliente_id) return; const o = porCli[s.cliente_id] = porCli[s.cliente_id] || { n: 0, v: 0, primera: s.id }; o.n++; o.v += +p.valor || 0; });
     const fzIds = new Set(fueraDeZona(st, S.bodega || {}).flatMap(x => x.paradas.map(q => q.id)));
     const usd = v => '$' + fmt(v); return `<h3 style="margin:12px 0 8px;color:${r.color || v.color}"><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)} · ${v.placa} ${tipoVeh(v.tipo)} <span style="color:var(--ink,#0F172A);font-weight:600"> · ${esc(r.conductor || 'sin conductor')}${r.ayudante ? ' + ' + esc(r.ayudante) : ''} · ${usd(monto(r))}</span> <span class="mini" style="font-weight:400">(con ITBMS)</span></h3><div class="tw"><table><thead><tr>${editable(r) ? `<th style="width:26px"><input type="checkbox" data-difall="${r.id}" title="Marcar todos los paquetes de este viaje para diferir"></th>` : '<th></th>'}<th class="num">#</th><th>Parada</th><th>Tipo</th><th>Ventana</th><th class="num">ETA</th><th class="num">Km tramo</th><th class="num">Servicio</th><th>Estado</th><th>${editable(r) ? 'Cambio (B8)' : ''}</th></tr></thead><tbody>${st.map(s => { const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? S.pedidos.find(x => x.id === s.pedido_id) : null; return `<tr><td>${p && editable(r) ? `<input type="checkbox" data-difsel="${p.id}" data-difr="${r.id}" ${S.difSel.has(p.id) ? 'checked' : ''}>` : ''}</td><td class="num">${s.secuencia}</td><td>${c ? `<b>${esc(c.nombre)}</b>${porCli[s.cliente_id] && porCli[s.cliente_id].primera === s.id ? ` <span class="pill p-info nodot" title="Total del cliente en este viaje">${porCli[s.cliente_id].n} ${porCli[s.cliente_id].n === 1 ? 'paquete' : 'paquetes'} · ${usd(porCli[s.cliente_id].v)}</span>` : ''} <span class="mini">${p ? [paqDe(p), facDe(p)].filter(Boolean).map(esc).join(' · ') + ' · ' + p.cajas + ' cajas · ' + usd(p.valor) : ''}</span>${p && +p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}${fzIds.has(s.id) ? ' <span class="pill p-warn nodot" title="Quitarlo ahorra un desvío grande: revisa su coordenada o su ruta">fuera de zona</span>' : ''}` : esc(s.notas)}</td><td>${s.tipo === 'servicio' && typeof svEtiqueta === 'function' ? `<span class="pill p-info nodot">${esc(svEtiqueta(s))}</span>` : spill(s.tipo)}</td><td class="code">${s.ventana_inicio ? s.ventana_inicio + '–' + s.ventana_fin : '—'}</td><td class="num">${s.eta}${(s.notas || '').includes('FUERA') ? ' <span class="pill p-crit nodot">fuera</span>' : (s.notas || '').includes('Espera') ? ' <span class="pill p-info nodot">espera</span>' : ''}</td><td class="num">${f1(s.km_tramo)}</td><td class="num">${s.duracion_min}′</td><td>${stpill(s.estado)}</td><td>${p && editable(r) ? `<select class="xs" data-mover="${p.id}" title="Solo a otro camión de la misma ruta y el mismo día"><option value="">${otras.length ? 'Cambiar…' : 'Diferir…'}</option>${otras.length ? `<optgroup label="Otro camión de ${esc(((zona(r.zona_codigo) || {}).nombre || 'esta ruta').split(' ·')[0])}">${otras.map(o => `<option value="${o.id}">${o.codigo} · ${(veh(o.vehiculo_id) || {}).placa || ''} · B/. ${fmt(monto(o))} de ${fmt(maximoDe(veh(o.vehiculo_id) || {}))}</option>`).join('')}</optgroup>` : ''}<option value="__diferir">Diferir a otra fecha…</option></select>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`; }).join('')).join('') : `<div class="empty">Genera la propuesta para ver la secuencia de paradas.</div>`;
+  }
   document.querySelectorAll('[data-resolver]').forEach(b => b.onclick = () => resolverExcepcion(b.dataset.resolver)); document.querySelectorAll('[data-dif]').forEach(b => b.onclick = () => diferir(b.dataset.dif)); document.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => promesaPago(b.dataset.pp));
   document.querySelectorAll('[data-ubic]').forEach(a => a.onclick = e => { e.preventDefault(); corregirUbicacion(a.dataset.ubic); });
   document.querySelectorAll('[data-anexar]').forEach(x => x.onchange = () => x.value && anexarConsentido(x.dataset.anexar, x.value, 'anexo de pedido a ruta planificada'));
@@ -1001,8 +1021,15 @@ function render() {
   pintaDifBar();
   document.querySelectorAll('[data-saleigual]').forEach(b => b.onclick = () => aceptarBajoMinimo([b.dataset.saleigual]));
   document.querySelectorAll('[data-desacepta]').forEach(b => b.onclick = () => aceptarBajoMinimo([b.dataset.desacepta], true));
-  renderManif(); if (typeof renderManifDia === 'function') renderManifDia(); if (S.view === 'conductores' && typeof renderConductores === 'function') renderConductores(); renderSeguimiento(); renderCostos(); renderReglas(); renderCatalogo(); renderConfig(); renderUsuario();
-  renderPicking(); renderVerif(); renderGD(); renderIncentivos(); renderAvisos();
+  // P1 (8-dic-2026): cada vista se pinta solo si está a la vista; nav() repinta la que se abre. Antes render() pintaba las
+  // 19 vistas en cada cambio (el catálogo solo eran 54 mil nodos: 1,6 s por llamada con CPU media).
+  if (ver('manif')) { renderManif(); if (typeof renderManifDia === 'function') renderManifDia(); }
+  if (S.view === 'conductores' && typeof renderConductores === 'function') renderConductores();
+  if (ver('seguimiento')) renderSeguimiento(); if (ver('costos')) renderCostos(); if (ver('reglas')) renderReglas(); if (ver('catalogo')) renderCatalogo(); if (ver('config')) renderConfig(); renderUsuario();
+  if (ver('picking')) renderPicking(); if (ver('gd')) renderGD(); if (ver('incent')) renderIncentivos();
+  if (ver('verif')) renderVerif(); else { const pv = S.rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado)).length; $('n-verif').textContent = pv; $('n-verif').className = 'n' + (pv ? ' hot' : ''); }
+  if (ver('avisos')) renderAvisos(); else $('n-avisos').textContent = S.notificaciones.length;
+  S.pintada = S.view;
 }
 const consManif = (L, ped) => L.map(l => ({ l, a: S.articulos.find(x => x.sku === l.sku) || {}, facs: [...new Set(ped.filter(p => S.lineas.some(x => x.pedido_id === p.id && x.sku === l.sku)).map(p => p.numero_factura))] }));
 function imprimirManifiesto() {
@@ -1085,14 +1112,23 @@ function renderCatalogo() {
   if (S.catTab === 'causas') { $('ia-dir-panel').innerHTML = ''; return renderCausasCat(); }
   if (S.catTab === 'causas_cobro') { $('ia-dir-panel').innerHTML = ''; return renderCausasCobroCat(); }
   if (typeof CATX !== 'undefined' && CATX[S.catTab]) { $('ia-dir-panel').innerHTML = ''; return renderCatX(S.catTab); }
-  const t = S.catTab; const cols = CAT[t]; let rows = t === 'pedidos' ? S.pedidos.map(p => Object.assign({}, p, { cliente_codigo: (cli(p.cliente_id) || {}).codigo })) : S[t];
+  const t = S.catTab; const cols = CAT[t]; let todas = t === 'pedidos' ? S.pedidos.map(p => Object.assign({}, p, { cliente_codigo: (cli(p.cliente_id) || {}).codigo })) : S[t];
+  // P2 (8-dic-2026): búsqueda y pintado por páginas (200 filas + «Ver más»). Antes se pintaban todas las filas (≈54 mil nodos).
+  const bq = $('cat-busca'); if (bq && !bq.dataset.ok) { bq.dataset.ok = 1; let tq; bq.oninput = () => { clearTimeout(tq); tq = setTimeout(() => { S.catLim = 200; renderCatalogo(); }, 250); }; }
+  const qn = x => String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); const q = qn(bq && bq.value).trim();
+  if (q) todas = todas.filter(r => cols.some(c => qn(r[c]).includes(q)));
+  if (S.catTabPint !== t) { S.catTabPint = t; S.catLim = 200; }
+  const lim = S.catLim || 200; const rows = todas.slice(0, lim);
   $('cat-table').querySelector('thead').innerHTML = '<tr>' + cols.map(c => `<th>${c}</th>`).join('') + '</tr>';
+  $('cat-mas').innerHTML = todas.length > lim ? `<button class="btn sec sm" id="cat-mas-b">Ver ${Math.min(500, todas.length - lim)} más (${todas.length - lim} restantes)</button>` : '';
+  if ($('cat-mas-b')) $('cat-mas-b').onclick = () => { S.catLim = lim + 500; renderCatalogo(); };
   $('cat-table').querySelector('tbody').innerHTML = rows.map(r => '<tr>' + cols.map(c => `<td class="${typeof r[c] === 'number' ? 'num' : ''}">${t === 'clientes' && c === 'recibe_defecto' && puede('catalogo.editar') ? `<input data-rd="${r.id}" value="${esc(r[c] || '')}" maxlength="80" placeholder="Quién recibe" style="width:150px;font-size:12px">` : c === 'geo_estado' ? `<span class="badge-geo">${esc(r[c])}</span>` : c === 'color' ? `<i style="display:inline-block;width:14px;height:14px;border-radius:4px;background:${r[c]}"></i>` : esc(r[c] === true ? 'sí' : r[c] === false ? 'no' : r[c] ?? '')}</td>`).join('') + '</tr>').join('');
   const pend = S.clientes.filter(c => c.lat == null || ['pendiente', 'dudosa'].includes(c.geo_estado)).length;
-  $('cat-note').textContent = `${rows.length} registros` + (t === 'clientes' ? ` · ${pend} direcciones pendientes de geocodificar/validar · ${S.clientes.filter(c => c.geo_estado === 'aproximada').length} con coordenada aproximada` : '');
-  document.querySelectorAll('[data-rd]').forEach(i => i.onchange = async () => { const c = S.clientes.find(x => x.id === i.dataset.rd); const v = i.value.trim() || null; if (!c || (c.recibe_defecto || null) === v) return;
+  $('cat-note').textContent = (todas.length > rows.length ? `${rows.length} de ${todas.length} registros` : `${todas.length} registros`) + (q ? ' que coinciden' : '') + (t === 'clientes' ? ` · ${pend} direcciones pendientes de geocodificar/validar · ${S.clientes.filter(c => c.geo_estado === 'aproximada').length} con coordenada aproximada` : '');
+  const tb = $('cat-table').querySelector('tbody'); if (!tb.dataset.rd) { tb.dataset.rd = 1; tb.addEventListener('change', e => { const i = e.target.closest && e.target.closest('[data-rd]'); if (i) guardarRecibe(i); }); }   // P2: un solo manejador delegado
+  async function guardarRecibe(i) { const c = S.clientes.find(x => x.id === i.dataset.rd); const v = i.value.trim() || null; if (!c || (c.recibe_defecto || null) === v) return;
     try { const r = await DB.update('clientes', { id: c.id }, { recibe_defecto: v }); if (DB.getMode() === 'supabase' && (!r || !r.length)) throw new Error('la base no aceptó el cambio'); await DB.audit('clientes', 'recibe_defecto', `${c.codigo} ${c.nombre}: ${c.recibe_defecto || '—'} → ${v || '—'}`, ACTOR, false, c.id); c.recibe_defecto = v; toast(`Recibe por defecto en ${c.nombre}: ${v || '(vacío)'}`); }
-    catch (e) { i.value = c.recibe_defecto || ''; toast('No se pudo guardar: ' + (e.message || e)); } });
+    catch (e) { i.value = c.recibe_defecto || ''; toast('No se pudo guardar: ' + (e.message || e)); } }
   $('templates').innerHTML = Object.keys(CAT).map(k => `<button class="btn sec sm" data-tpl="${k}">${k}.csv</button>`).join('');
   document.querySelectorAll('[data-tpl]').forEach(b => b.onclick = () => download(`${b.dataset.tpl}.csv`, Papa.unparse({ fields: CAT[b.dataset.tpl], data: [] })));
   renderIaDir();

@@ -11,7 +11,7 @@ window.Auth = (function () {
   function overlay(html) {
     let o = document.getElementById('auth-overlay');
     if (!o) { o = document.createElement('div'); o.id = 'auth-overlay'; document.body.appendChild(o); }
-    o.innerHTML = `<div class="auth-card"><div class="auth-brand"><div class="logo">DGP</div><div><b>${esc(cfg().titulo || 'Torre de Control')}</b><small>Distribuidora General de Panamá</small></div></div>${html}</div>`;
+    o.innerHTML = `<div class="auth-card"><div class="auth-brand"><div class="logo"><img src="img/arbol-192.png" alt="DGP"></div><div><b>${esc(cfg().titulo || 'Torre de Control')}</b><small>Distribuidora General de Panamá</small></div></div>${html}</div>`;
     o.classList.add('on'); return o;
   }
   function closeOverlay() { const o = document.getElementById('auth-overlay'); if (o) o.classList.remove('on'); }

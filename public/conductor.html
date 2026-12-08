@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="DGP Conductor">
 <title>DGP Conductor</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
@@ -46,7 +46,7 @@ canvas.sig{width:100%;height:140px;border:1px dashed #94A3B8;border-radius:10px;
 .q{display:grid;grid-template-columns:1fr auto auto;gap:6px;align-items:center;font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)}.q:last-child{border:none}.q input{width:64px;margin:0;padding:6px;text-align:center;font-family:var(--mono)}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:999px;border:1px solid var(--line);background:#fff;font-weight:600;font-size:13px;cursor:pointer}.chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.login{padding:24px 12px}.login .logo{width:64px;height:64px;border-radius:18px;background:linear-gradient(135deg,#22C55E,#15803D);display:grid;place-items:center;color:#fff;font-weight:800;font-family:var(--mono);font-size:20px;margin:20px auto}
+.login{padding:24px 12px}.login .logo img{width:100%;height:100%;object-fit:contain}.login .logo{width:64px;height:64px;border-radius:18px;background:#fff;padding:4px;box-sizing:border-box;display:grid;place-items:center;color:#fff;font-weight:800;font-family:var(--mono);font-size:20px;margin:20px auto}
 .opt{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#fff;margin-bottom:8px;cursor:pointer}.opt b{display:block}.opt .av{width:40px;height:40px;border-radius:50%;background:var(--brand-soft);color:#15803D;display:grid;place-items:center;font-weight:800}
 .hidden{display:none!important}
 .fotos{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.fotos img{width:30%;border-radius:8px;border:1px solid var(--line)}
@@ -63,7 +63,7 @@ button.big.sel{outline:3px solid #0F172A;outline-offset:2px}
 #cam-ov video{flex:1;width:100%;object-fit:contain;background:#000}
 #cam-ov .cam-bar{display:flex;gap:10px;padding:12px;background:#0F172A}#cam-ov .cam-bar .big{margin:0}
 </style>
-<link rel="stylesheet" href="css/auth.css?v=3.0">
+<link rel="stylesheet" href="css/auth.css?v=3.1">
 </head>
 <body>
 <div class="bar"><div><b id="hd-title">DGP Conductor <span style="font-weight:500;opacity:.6;font-size:11px">v2.1</span></b><small id="hd-sub">Cargando…</small></div><span class="st" id="hd-st"><i></i>En línea</span></div>
@@ -72,15 +72,15 @@ button.big.sel{outline:3px solid #0F172A;outline-offset:2px}
 <div class="toast" id="toast" role="status"></div>
 <script src="vendor/supabase-2.117.3.min.js"></script>
 <script src="js/config.js?v=3.0"></script>
-<script src="js/seguro.js?v=1.0-r1208"></script>
-<script src="js/auth.js?v=3.0-r1208"></script>
+<script src="js/seguro.js?v=1.0-r1208b"></script>
+<script src="js/auth.js?v=3.0-r1208b"></script>
 <script src="js/seed.js?v=3.0"></script>
-<script src="js/db.js?v=3.3-r1208"></script>
-<script src="js/geo.js?v=3.0"></script>
+<script src="js/db.js?v=3.3-r1208b"></script>
+<script src="js/geo.js?v=3.1"></script>
 <script src="js/busy.js?v=3.0"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
 <script src="js/catalogos-core.js?v=1.0"></script>
-<script src="js/conductor.js?v=4.5-r1208"></script>
+<script src="js/conductor.js?v=4.5-r1208b"></script>
 
 </body>
 </html>

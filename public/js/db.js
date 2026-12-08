@@ -86,6 +86,12 @@ window.DB = (function () {
      (la base también lo impide con una restricción). */
   function limpiarColores(rows) { const ok = window.colorOk; if (!ok) return rows; for (const r of rows) for (const k of ['color']) if (r && r[k] != null && ok(r[k], null) === null) r[k] = null; return rows; }
   /* Últimos n registros en orden ascendente (historiales: auditoría, eventos, avisos, posiciones). */
+  /* F7 (8-dic-2026): contar sin traer filas (HEAD + count exact). */
+  async function count(table, match) {
+    if (mode === 'local') return (await all(table, match)).length;
+    let q = sb.from(table).select('*', { count: 'exact', head: true }); if (match) Object.keys(match).forEach(k => { q = Array.isArray(match[k]) ? q.in(k, match[k]) : q.eq(k, match[k]); });
+    const { count: n, error } = await q; if (error) throw error; return n || 0;
+  }
   async function recent(table, order, n, gte) { const rows = await all(table, null, order, { desc: true, limit: n, gte }); return rows.reverse(); }
   /* opts.idempotente (cola offline del conductor, FUN-06): las filas llegan con id estable generado antes del primer envío;
      si un reintento repite un id ya guardado (se perdió la respuesta), la clave primaria lo rechaza (23505) y se da por guardado: no se duplica. */
@@ -150,5 +156,5 @@ window.DB = (function () {
   }
   async function rpc(nombre, args) { if (mode !== 'supabase') throw new Error('Requiere conexión a Supabase'); const { data, error } = await sb.rpc(nombre, args || {}); if (error) throw error; return data; }
   function getMode() { return mode; } function getCfg() { return cfg; }
-  return { init, all, recent, insert, upsert, update, remove, audit, alerta, notificar, despachar, fn, rpc, resetOperacion, getMode, getCfg, saveCfg, uuid, TABLES, client: () => sb };
+  return { init, all, count, recent, insert, upsert, update, remove, audit, alerta, notificar, despachar, fn, rpc, resetOperacion, getMode, getCfg, saveCfg, uuid, TABLES, client: () => sb };
 })();
