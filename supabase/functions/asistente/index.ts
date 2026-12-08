@@ -1,7 +1,7 @@
 // DGP · Edge Function "asistente" (8-dic-2026): chatbot de la Torre de Control (Gemini; Claude como respaldo).
 // Solo responde sobre el sistema DGP y sus datos. Consulta la base con la SESIÓN del usuario (RLS: cada rol ve lo suyo) mediante
 // herramientas de solo lectura (herramientas.ts). No escribe nada.
-// 8-dic (Miguel): modelo Gemini de Google. Secretos: GEMINI_API_KEY · opcional ASISTENTE_MODEL (por defecto gemini-3.6-flash),
+// 8-dic (Miguel): modelo Gemini de Google. Secretos: GEMINI_API_KEY · opcional ASISTENTE_MODEL (por defecto gemini-3.1-flash-lite),
 //   IA_CUPO_DIARIO (cupo compartido con la función ia). Si no hay GEMINI_API_KEY y sí ANTHROPIC_API_KEY, usa Claude.
 // Despliegue: supabase functions deploy asistente   (con verify_jwt)
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
@@ -73,7 +73,8 @@ async function conGemini(key: string, db: any, system: string, hist: any[], usad
   // 503/429 = modelo saturado: se reintenta con espera y, si sigue, se pasa al modelo de respaldo (ASISTENTE_MODEL_RESPALDO)
   // 8-dic: gemini-3.8-flash se quedaba >20 s sin responder (saturado); 3.6-flash respondía en ~8 s. Principal 3.6-flash con
   // pensamiento mínimo; respaldo 3.1-flash-lite. Un modelo que falla en una pregunta no se vuelve a probar en esa misma pregunta.
-  const modelos = [Deno.env.get("ASISTENTE_MODEL") || "gemini-3.6-flash", Deno.env.get("ASISTENTE_MODEL_RESPALDO") || "gemini-3.1-flash-lite"];
+  // 8-dic 19:48: en producción flash-lite respondió en 0,7–1,6 s y 3.6-flash dio 503/15 s de espera: flash-lite pasa a principal.
+  const modelos = [Deno.env.get("ASISTENTE_MODEL") || "gemini-3.1-flash-lite", Deno.env.get("ASISTENTE_MODEL_RESPALDO") || "gemini-3.6-flash"];
   const caidos = new Set<string>();
   const pensar = (m: string) => (/3\.8|pro|argon|gemini-4/.test(m) ? "low" : "minimal");
   // Velocidad (8-dic): pensamiento mínimo, 15 s máximo por llamada y 50 s en total; ante saturación pasa al modelo de respaldo.
