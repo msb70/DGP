@@ -226,3 +226,14 @@ Deno.test("N4: errores sin detalles internos", () => {
     eq(errorPublico(new Error("Zoho no está conectado: pega el código"), "t"), "Zoho no está conectado: pega el código", "mensajes accionables se conservan");
   } finally { console.error = c; }
 });
+Deno.test("F5: líneas sin SKU ni artículo (texto libre) se omiten y no bloquean la orden", () => {
+  const m: any = mapPedido({ salesorder_id: 1, salesorder_number: "SO-1", total: 10, line_items: [{ sku: "A", item_id: "1", quantity: 2, rate: 5 }, { sku: "", name: "Flete", quantity: 1, rate: 3 }] }, "c1", { A: { sku: "A", peso_kg: 1 } });
+  eq([m.lineas.length, m.desconocidos, m.omitidas], [1, [], ["Flete"]], "flete omitido");
+});
+import { elegirViaje, diaIso, EDITABLE } from "../../supabase/functions/asistente/herramientas.ts";
+Deno.test("Asistente: elige el viaje con más espacio que no salió y donde cabe el envío", () => {
+  const v = (codigo: string, estado: string, valor: number, cap: number, peso = 0, capP = 0) => ({ codigo, estado, valor, peso_kg: peso, v: { cap_valor: cap, cap_peso_kg: capP } });
+  const e = elegirViaje([v("A", "publicada", 900, 1000), v("B", "simulada", 200, 1000), v("C", "en_ruta", 0, 5000), v("D", "publicada", 100, 1000, 950, 1000)], 150, 100);
+  eq([e.mejor?.r.codigo, e.alternativas.map((x: any) => x.r.codigo), e.descartados.map((x: any) => x.r.codigo).sort()], ["B", [], ["A", "C", "D"]], "B gana; A sin dinero, C salió, D sin peso");
+  eq([diaIso("2026-12-07"), diaIso("2026-12-13"), EDITABLE("liberada"), EDITABLE("publicada")], [1, 7, false, true], "lunes=1, domingo=7");
+});

@@ -115,9 +115,12 @@ export function netoSinItbms(so: any): number | null {
 
 // Pedido de venta → pedido DGP + líneas. arts: { [sku]: articulo local } para peso, volumen y cajas.
 export function mapPedido(so: any, clienteId: string, arts: Record<string, any>, cfg: any = {}) {
-  let peso = 0, vol = 0, cajas = 0; const lineas: any[] = [];
+  let peso = 0, vol = 0, cajas = 0; const lineas: any[] = []; const omitidas: string[] = [];
   for (const li of so.line_items || []) {
     const sku = limpio(li.sku) || (li.item_id ? `Z${li.item_id}` : "");
+    // F5 (8-dic-2026): una línea sin SKU ni artículo de Zoho es texto libre (flete, servicio, nota): no es mercancía. Antes bloqueaba
+    // toda la orden en cada sincronización («artículos sin sincronizar , , ,»). Se omite y queda anotada.
+    if (!sku) { omitidas.push(limpio(li.name || li.description || "línea sin nombre").slice(0, 60)); continue; }
     const a = arts[sku] || {}; const q = Number(li.quantity) || 0;
     const nCajas = cfg.unidad_zoho === "unidad" && a.unidades_por_caja ? Math.ceil(q / a.unidades_por_caja) : Math.ceil(q);
     peso += (Number(a.peso_kg) || 0) * nCajas; vol += (Number(a.volumen_m3) || 0) * nCajas; cajas += nCajas;
@@ -130,7 +133,7 @@ export function mapPedido(so: any, clienteId: string, arts: Record<string, any>,
       numero_factura: limpio((so.invoices || [])[0]?.invoice_number) || null, zoho_invoice_id: (so.invoices || [])[0]?.invoice_id ? String(so.invoices[0].invoice_id) : null,
       zoho_customer_id: so.customer_id ? String(so.customer_id) : null, origen: "zoho",
     },
-    lineas,
+    lineas, omitidas,
     desconocidos: lineas.filter((l) => !l.conocido).map((l) => l.sku),
   };
 }
@@ -166,7 +169,7 @@ export function mapPaquete(so: any, pk: any, clienteId: string, arts: Record<str
   const deSo = new Map<string, any>((so?.line_items || []).map((li: any) => [String(li.line_item_id), li]));
   const items = (pk?.line_items || []).map((li: any) => {
     const o = deSo.get(String(li.so_line_item_id)) || {};
-    return { sku: li.sku || o.sku, item_id: li.item_id || o.item_id, quantity: li.quantity, rate: o.rate ?? li.rate, line_item_id: o.line_item_id ?? li.so_line_item_id };
+    return { sku: li.sku || o.sku, item_id: li.item_id || o.item_id, name: li.name || o.name, quantity: li.quantity, rate: o.rate ?? li.rate, line_item_id: o.line_item_id ?? li.so_line_item_id };
   });
   const m = mapPedido({ ...so, line_items: items }, clienteId, arts, cfg);
   const neto = items.reduce((t: number, x: any) => t + (Number(x.rate) || 0) * (Number(x.quantity) || 0), 0);

@@ -93,6 +93,10 @@ export function iniciar({ port = 54321, db = 'dgp', funciones = {} } = {}) {
         return send(res, 200, r.rows[0].v === undefined ? null : r.rows[0].v);
       }
       const t = parts[0];
+      if (req.method === 'HEAD') {   // F7: conteo sin filas (select head + count exact)
+        const params = []; const r = await conRol(claims, c => c.query(`select count(*)::int n from public.${qi(t)}${where(q, params)}`, params));
+        res.writeHead(200, { 'content-range': `*/${r.rows[0].n}`, 'access-control-allow-origin': '*', 'access-control-expose-headers': 'Content-Range' }); return res.end();
+      }
       if (req.method === 'GET') {
         const params = []; let sql = `select ${sel(q)} from public.${qi(t)}${where(q, params)}${orderBy(q)}`;
         if (q.get('limit')) sql += ` limit ${+q.get('limit')}`; if (q.get('offset')) sql += ` offset ${+q.get('offset')}`;
@@ -271,6 +275,8 @@ export function iniciar({ port = 54321, db = 'dgp', funciones = {} } = {}) {
     if (p === '/inventory/v1/salesorders/5006') return send(res, 200, { code: 0, salesorder: { ...SO_5001, salesorder_id: '5006', salesorder_number: 'SO-Z-PAGADA', status: 'shipped', paid_status: 'paid' } });
     if (p === '/inventory/v1/packages' && req.method === 'GET') { const so = url.searchParams.get('salesorder_id'); return send(res, 200, { code: 0, packages: zoho.paquetes.map((x, i) => ({ ...x, package_id: 'PKG' + (i + 1) })).map(x => ({ salesorder_id: x.so, package_id: x.package_id, package_number: x.body.package_number, shipment_id: (zoho.envios.find(e => e.pkg === x.package_id) ? 'SHP' + (zoho.envios.findIndex(e => e.pkg === x.package_id) + 1) : '') })) }); }
     if (p === '/inventory/v1/packages' && req.method === 'POST') { zoho.paquetes.push({ so: url.searchParams.get('salesorder_id'), body }); return send(res, 201, { code: 0, package: { package_id: 'PKG' + zoho.paquetes.length } }); }
+    // F1 (8-dic): como la organización de DGP, numeración automática de envíos activa: un número propio se rechaza
+    if (p === '/inventory/v1/shipmentorders' && req.method === 'POST' && body?.shipment_number && url.searchParams.get('ignore_auto_number_generation') !== 'true') return send(res, 400, { code: 4092, message: 'El número introducido no coincide con el número generado automáticamente. Para continuar, deshabilite la generación automática y continúe.' });
     if (p === '/inventory/v1/shipmentorders' && req.method === 'POST') { zoho.envios.push({ pkg: url.searchParams.get('package_ids'), body }); return send(res, 201, { code: 0, shipmentorder: { shipment_id: 'SHP' + zoho.envios.length } }); }
     send(res, 404, { code: 1, message: 'no simulado ' + p });
   }

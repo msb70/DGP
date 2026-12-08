@@ -10,7 +10,7 @@ window.GEO = (function () {
     if (points.length < 2) return null;
     try {
       const c = points.map(p => `${p.lng},${p.lat}`).join(';');
-      const r = await fetch(`${OSRM}/route/v1/driving/${c}?overview=full&geometries=geojson&steps=false`, { signal: AbortSignal.timeout(12000) });
+      const r = await fetch(`${OSRM}/route/v1/driving/${c}?overview=full&geometries=geojson&steps=false`, { signal: AbortSignal.timeout(4000) });
       const j = await r.json(); if (j.code !== 'Ok') return null;
       const rt = j.routes[0];
       return { coords: rt.geometry.coordinates.map(([x, y]) => [y, x]), legs: rt.legs.map(l => ({ km: l.distance / 1000, min: l.duration / 60 })), km: rt.distance / 1000, min: rt.duration / 60 };

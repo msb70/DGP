@@ -156,7 +156,8 @@ async function todos(db: any, tabla: string, cols: string, filtro?: (q: any) => 
 const igual = (local: any, m: any) => Object.keys(m).every((k) => String(local?.[k] ?? "") === String(m[k] ?? ""));
 async function enParalelo<T>(xs: T[], n: number, f: (x: T) => Promise<void>) { for (let i = 0; i < xs.length; i += n) await Promise.all(xs.slice(i, i + n).map(f)); }
 const PAGS_POR_LLAMADA = Number(Deno.env.get("ZOHO_PAGS_POR_LLAMADA")) || 4;   // 800 registros por invocación: cabe holgado en el límite de CPU/tiempo de la Edge Function
-const ORDENES_POR_LLAMADA = Number(Deno.env.get("ZOHO_ORDENES_POR_LLAMADA")) || 25;   // detalle de cada orden + dirección + coordenadas
+const ORDENES_POR_LLAMADA = Number(Deno.env.get("ZOHO_ORDENES_POR_LLAMADA")) || 25;
+const PRESUPUESTO_MS = Number(Deno.env.get("ZOHO_PRESUPUESTO_MS")) || 45_000;   // F4: tiempo máximo de trabajo por llamada   // detalle de cada orden + dirección + coordenadas
 
 // Sincronización por tramos de páginas de Zoho. Solo escribe lo nuevo (inserción en bloque) y lo que cambió (en paralelo);
 // lo idéntico no se toca. Devuelve `siguiente` (página por la que seguir) hasta que no queda nada: la pantalla repite la llamada.
@@ -267,6 +268,7 @@ async function cerrarEntregadas(db: any, log: any) {
    Común a órdenes (unidad «orden») y paquetes (unidad «paquete»). det = detalle de la orden de venta. */
 async function guardarPedidoZoho(db: any, det: any, m: any, cid: string, c: { zonas: any[]; nomCli: Map<string, string>; cfgR: any; geo: any; log: any }, fuenteRuta: any = null) {
   const { zonas, nomCli, cfgR, geo, log } = c;
+  if (m.omitidas?.length) log.detalle.push(`${m.pedido.numero_so}: ${m.omitidas.length} línea(s) sin artículo en Zoho omitidas (${m.omitidas.join(", ")})`);
   // Ruta preestablecida. 7-dic (Miguel, CD-PQT-55802): el paquete tiene su propio campo «Rutas» y manda sobre el de la orden
   // (la orden puede decir Ruta 1 y el paquete salir por Ruta 2). Si el paquete no trae ruta reconocible, se usa la de la orden.
   const rp = fuenteRuta ? rutaDeOrden(fuenteRuta, zonas, cfgR) : null;
@@ -299,6 +301,23 @@ async function guardarPedidoZoho(db: any, det: any, m: any, cid: string, c: { zo
   const { data: g, error: ge } = await db.rpc("zoho_guardar_pedido", { pedido: m.pedido, lineas: m.lineas.map(({ conocido: _c, ...l }: any) => l) });
   if (ge) { log.errores++; log.detalle.push(`${m.pedido.numero_so}: ${ge.message} (no se modificó nada)`); return; }
   g?.nuevo ? log.creados++ : log.actualizados++;
+}
+/* F6 (8-dic-2026): un cliente nuevo en Zoho (p. ej. creado hoy) no estaba en la plataforma hasta la próxima sincronización de
+   clientes y su orden/paquete fallaba («cliente no sincronizado»). Ahora se trae su ficha en ese momento y se crea. */
+async function clienteBajoDemanda(db: any, customerId: string, cli: Map<string, string>, nomCli: Map<string, string>, log: any): Promise<string | null> {
+  if (!customerId) return null;
+  try {
+    const c = (await zoho(db, "books", `/contacts/${customerId}`))?.contact; if (!c || String(c.contact_id) !== String(customerId) || !(c.contact_name || c.company_name)) return null;
+    const m: any = mapCliente(c, await cfgDe(db, "zoho_books")); const dir = direccionDeContacto(c); if (dir) m.direccion = dir;
+    // Puede existir ya por código (cargado a mano o de otra corrida): se enlaza en vez de duplicar.
+    const { data: ya } = await db.from("clientes").select("id,nombre").or(`zoho_contact_id.eq.${m.zoho_contact_id},codigo.eq.${String(m.codigo).replace(/[,()]/g, "")}`).limit(1).maybeSingle();
+    const { data, error } = ya
+      ? await db.from("clientes").update({ ...m, updated_at: new Date().toISOString() }).eq("id", ya.id).select("id,nombre").single()
+      : await db.from("clientes").insert({ ...m, geo_estado: "pendiente" }).select("id,nombre").single();
+    if (error || !data) { log.detalle.push(`cliente ${customerId}: no se pudo crear (${error?.message || "sin respuesta"})`); return null; }
+    cli.set(String(customerId), String(data.id)); nomCli.set(String(data.id), String(data.nombre || "")); log.detalle.push(`cliente ${data.nombre} traído de Zoho al importar su orden`);
+    return String(data.id);
+  } catch (e) { log.detalle.push(`cliente ${customerId}: ${(e as any)?.message || e}`); return null; }
 }
 async function syncPedidos(db: any, actor: string, desde?: string, pagina = 1) {
   const cfg = await cfgDe(db, SIS());
@@ -345,7 +364,7 @@ async function syncPedidos(db: any, actor: string, desde?: string, pagina = 1) {
     for (const s of tramo) {
       const prev: any = ex.get(String(s.salesorder_id));
       if (prev && !ACTUALIZABLE.has(prev.estado)) continue;              // ya planificado o en ruta: manda la operación
-      const cid = cli.get(String(s.customer_id));
+      const cid = cli.get(String(s.customer_id)) || await clienteBajoDemanda(db, String(s.customer_id || ""), cli, nomCli, log);
       if (!cid) { log.errores++; log.detalle.push(`${s.salesorder_number}: cliente ${s.customer_name} no sincronizado (ejecuta clientes primero)`); continue; }
       const det = (await zoho(db, PROD(), `/salesorders/${s.salesorder_id}`)).salesorder;
       const fuera = ordenDevuelta(det) || ordenEntregada(det);               // 7-dic: devuelta, nota de crédito o enviada y pagada
@@ -429,9 +448,14 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
     const cfgR = { ...cfgB, ...cfg }; const geo = { cupo: Math.min(Number(cfgR.geo_por_sync ?? 15), 15), hechas: 0, corte: "" };
     log.sin_ruta = 0; log.sin_direccion = 0; log.direcciones_nuevas = 0; log.geocodificadas = 0;
     const ordenes = new Map<string, any>();
+    // F4 (8-dic-2026): presupuesto de tiempo. Una Edge Function se corta a los ~150 s (546) y en promedio la llamada tardaba 15 s
+    // con picos de 67–84 s. Al pasar PRESUPUESTO_MS se deja el resto del tramo para la siguiente llamada (misma página: los ya
+    // guardados quedan al día y se saltan). Si en esta llamada no avanzó ninguno, se pasa de página para no quedar en bucle.
+    const t0 = Date.now(); let hechos = 0;
     for (const x of tramo) {
+      if (Date.now() - t0 > PRESUPUESTO_MS) { log.siguiente = hechos ? pagina : log.siguiente; log.detalle.push(`tiempo agotado tras ${hechos} paquete(s): el resto sigue en la próxima llamada`); break; }
       const etq = `${x.salesorder_number} · ${x.package_number}`;
-      const cid = cli.get(String(x.customer_id));
+      const cid = cli.get(String(x.customer_id)) || await clienteBajoDemanda(db, String(x.customer_id || ""), cli, nomCli, log);
       if (!cid) { log.errores++; log.detalle.push(`${etq}: cliente ${x.customer_name} no sincronizado (ejecuta clientes primero)`); continue; }
       try {
         if (!ordenes.has(String(x.salesorder_id))) ordenes.set(String(x.salesorder_id), (await zoho(db, "inventory", `/salesorders/${x.salesorder_id}`)).salesorder);
@@ -442,7 +466,7 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
         const m = mapPaquete(det, { ...x, ...pk, last_modified_time: x.last_modified_time }, cid, art, cfg);
         if (m.desconocidos.length) { log.errores++; log.detalle.push(`${etq}: artículos sin sincronizar ${m.desconocidos.join(", ")}`); continue; }
         if (!m.lineas.length) { log.errores++; log.detalle.push(`${etq}: el paquete no trae líneas`); continue; }
-        await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log }, { ...pk, ...x });
+        await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log }, { ...pk, ...x }); hechos++;
       } catch (e) { log.errores++; log.detalle.push(`${etq}: ${(e as any)?.message || e}`); }
     }
   });
@@ -470,7 +494,7 @@ async function importarEntregados(db: any, actor: string, fecha: string) {
     const ordenes = new Map<string, any>(); let omitidos = 0;
     for (const x of nuevos.slice(0, 60)) {
       const etq = `${x.salesorder_number} · ${x.package_number}`;
-      const cid = cli.get(String(x.customer_id));
+      const cid = cli.get(String(x.customer_id)) || await clienteBajoDemanda(db, String(x.customer_id || ""), cli, nomCli, log);
       if (!cid) { log.errores++; log.detalle.push(`${etq}: cliente ${x.customer_name} no sincronizado`); continue; }
       try {
         const pk = (await zoho(db, "inventory", `/packages/${x.package_id}`)).package || {};
@@ -686,6 +710,35 @@ async function marcarEntregados(db: any, actor: string, limite = 40) {
     }
   });
 }
+/* F1 (8-dic-2026): DGP tiene la numeración automática de envíos activada en Zoho (SHP-…). Mandar un número propio (ENV-…) hacía
+   que Zoho rechazara TODOS los envíos («El número introducido no coincide con el número generado automáticamente»).
+   Ahora: 1) sin shipment_number → Zoho asigna el siguiente SHP; nuestro número viaja en tracking_number (trazabilidad).
+   2) Plan B, si esa organización exige el número: se manda ENV-… pidiendo a Zoho que no aplique su numeración automática. */
+const ERR_NUMERO = /shipment.?number|n[uú]mero (de env[ií]o|introducido)|auto.?generat|generado autom/i;
+async function crearEnvio(db: any, q: any, packageIds: string, salesorderId: string, log: any) {
+  const base = { date: hoyPanama(), delivery_method: "Flota DGP", tracking_number: q.numero, notes: `Ruta ${q.color_nombre || ""} · paquete DGP ${q.numero}` };
+  const params = { package_ids: packageIds, salesorder_id: salesorderId };
+  try { return await zoho(db, "inventory", "/shipmentorders", { method: "POST", body: JSON.stringify(base) }, params); }
+  catch (e) {
+    const m = (e as any)?.message || String(e);
+    if (!ERR_NUMERO.test(m)) throw e;
+    log.detalle.push(`${q.numero}: Zoho pide número de envío (${m.slice(0, 120)}); se reintenta con ENV-${q.numero}`);
+    return await zoho(db, "inventory", "/shipmentorders", { method: "POST", body: JSON.stringify({ ...base, shipment_number: `ENV-${q.numero}` }) }, { ...params, ignore_auto_number_generation: "true" });
+  }
+}
+/* F1: reintenta los envíos que fallaron (books_error y sin envío). Cron o integraciones.gestionar; {paquete_id} para uno solo. */
+async function reintentarEnvios(db: any, actor: string, paqueteId?: string, limite = 10) {
+  let q = db.from("paquetes").select("id,numero,books_shipment_id,books_error").not("books_error", "is", null).limit(Math.min(Math.max(limite, 1), 25));
+  if (paqueteId) q = db.from("paquetes").select("id,numero,books_shipment_id,books_error").eq("id", paqueteId);
+  const { data, error } = await q; if (error) throw new Error(error.message);
+  const pend = (data || []).filter((x: any) => !x.books_shipment_id || String(x.books_shipment_id).startsWith("SIM-"));
+  const res: any[] = [];
+  for (const x of pend) {
+    try { const r: any = await registrarEnvio(db, actor, x.id); res.push({ numero: x.numero, ok: r?.ok !== false, shipment_id: r?.shipment_id || null, detalle: (r?.detalle || []).slice(0, 3) }); }
+    catch (e) { const m = (e as any)?.message || String(e); await db.from("paquetes").update({ books_error: m.slice(0, 500) }).eq("id", x.id); res.push({ numero: x.numero, ok: false, error: m.slice(0, 300) }); }
+  }
+  return { ok: true, revisados: pend.length, resultados: res };
+}
 async function registrarEnvio(db: any, actor: string, paqueteId: string) {
   const { data: q } = await db.from("paquetes").select("*").eq("id", paqueteId).single();
   if (!q) throw new Error("Paquete no encontrado");
@@ -734,7 +787,7 @@ async function registrarEnvioReclamado(db: any, actor: string, q: any, p: any) {
       let sid = String(pk.shipment_id || pk.shipment_order?.shipment_id || "");
       if (sid) log.detalle.push(`${q.numero}: paquete ${pk.package_number} ya tiene envío ${pk.shipment_number || pk.shipment_order?.shipment_number || sid} en Zoho, se vincula`);
       else {
-        const sh = await zoho(db, "inventory", "/shipmentorders", { method: "POST", body: JSON.stringify({ shipment_number: `ENV-${q.numero}`, date: hoyPanama(), delivery_method: "Flota DGP", tracking_number: q.numero, notes: `Ruta ${q.color_nombre || ""}` }) }, { package_ids: String(p.zoho_package_id), salesorder_id: String(p.zoho_salesorder_id) });
+        const sh = await crearEnvio(db, q, String(p.zoho_package_id), String(p.zoho_salesorder_id), log);
         sid = String(sh.shipmentorder?.shipment_id || sh.shipment_order?.shipment_id || "");
         log.creados = 1; log.detalle.push(`${q.numero} → envío ${sid} del paquete ${pk.package_number}`);
       }
@@ -773,7 +826,7 @@ async function registrarEnvioReclamado(db: any, actor: string, q: any, p: any) {
       catch (e) { throw new Error(`${(e as any).message} · Orden ${so.salesorder_number}: ${diagnosticoLineas(so, q)} · DGP intentó empacar ${cuerpo.line_items.map((x: any) => x.quantity).join("+")}`); }
       pkgId = String(pk.package.package_id); await guardarLocal(db.from("paquetes").update({ zoho_package_id: pkgId }).eq("id", q.id), `el paquete ${pkgId}`); }
     if (!sid) {
-      const sh = await zoho(db, "inventory", "/shipmentorders", { method: "POST", body: JSON.stringify({ shipment_number: `ENV-${q.numero}`, date: hoyPanama(), delivery_method: "Flota DGP", tracking_number: q.numero, notes: `Ruta ${q.color_nombre || ""}` }) }, { package_ids: pkgId, salesorder_id: String(p.zoho_salesorder_id) });
+      const sh = await crearEnvio(db, q, String(pkgId), String(p.zoho_salesorder_id), log);
       sid = String(sh.shipmentorder?.shipment_id || sh.shipment_order?.shipment_id || "");
     }
     await guardarLocal(db.from("paquetes").update({ books_shipment_id: sid, books_registrado_at: new Date().toISOString(), books_registrado_por: actor, books_error: null }).eq("id", q.id), `el envío ${sid}`);
@@ -791,8 +844,9 @@ Deno.serve(async (req) => {
     const db = admin(); const { data: valido } = await db.rpc("zoho_cron_valido", { t: xc });
     if (!valido) return json({ error: "Cron no autorizado" }, 401);
     let b: any = {}; try { b = await req.json(); } catch { /* cuerpo vacío */ }
-    if (!["cron_pedidos", "cron_entregados", "importar_entregados"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
+    if (!["cron_pedidos", "cron_entregados", "importar_entregados", "reintentar_envios"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
     const c = await conexion(db); if (faltan(c).length) return json({ error: `Zoho no está listo: falta ${faltan(c).join(", ")}` }, 400);
+    if (b.accion === "reintentar_envios") { try { return json(await reintentarEnvios(db, "Reintento de envíos", b.paquete_id ? String(b.paquete_id) : undefined, Number(b.limite) || 10)); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     if (b.accion === "importar_entregados") { try { return json(await importarEntregados(db, "Importación de entregados", /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha)) ? String(b.fecha) : hoyPanama())); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     if (b.accion === "cron_entregados") { try { return json(await marcarEntregados(db, "Entregas automáticas")); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     const paso = ["clientes", "articulos", "pedidos", "compras", "coordenadas"].includes(b.paso) ? b.paso : "pedidos"; const pagina = Math.max(1, Number(b.pagina) || 1);
@@ -852,6 +906,7 @@ Deno.serve(async (req) => {
     if (b.accion === "crear_devoluciones") return json(await crearDevoluciones(db, actor, String(b.recepcion_id || "")));
     if (b.accion === "marcar_entregados") return json(await marcarEntregados(db, actor, Number(b.limite) || 40));
     if (b.accion === "sync_compras") return json(await syncCompras(db, actor, Math.max(1, Number(b.pagina) || 1)));
+    if (b.accion === "reintentar_envios") return json(await reintentarEnvios(db, actor, b.paquete_id ? String(b.paquete_id) : undefined, Number(b.limite) || 10));
     if (b.accion === "sync_coordenadas") return json(await syncCoordenadas(db, actor, Math.max(1, Math.min(Number(b.lote) || 20, 60))));
     return json({ error: "Acción desconocida" }, 400);
   } catch (e) {

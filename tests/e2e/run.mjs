@@ -238,7 +238,7 @@ await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adic
   await admin.evaluate(async ([pid, dest]) => { await loadAll(); const p = S.pedidos.find(x => x.id === pid); const rid = p.ruta_id;
     await DB.update('pedidos', { id: pid }, { ruta_id: null, estado: 'elegible' }); await loadAll(); const r = S.rutas.find(x => x.id === rid); if (r) await rehacerRuta(r, 'prueba: factura sin camión');
     await loadAll(); await moverPedido(pid, dest, 'factura de última hora (prueba)', true); }, [pid, dest]);
-  await hasta(() => sql(`select count(*) from alertas where titulo like '%${fac}%armado ya empezado%'`) !== '0', 15000, 'no avisó a bodega que hace falta manifiesto adicional');
+  await hasta(() => sql(`select count(*) from alertas where titulo like '%${fac}%armado ya empezado%'`) !== '0', 15000, 'no avisó a bodega que hace falta manifiesto adicional · diag: ' + sql(`select string_agg(numero||':'||estado, ',') from armados where vehiculo_id='${vid}'`) + ' · pedido en ' + sql(`select coalesce(r.codigo,'-')||'/'||p.estado from pedidos p left join rutas r on r.id=p.ruta_id where p.id='${pid}'`) + ' · dest ' + sql(`select codigo||'/'||estado||'/'||fecha from rutas where id='${dest}'`) + ' · alertas ' + sql(`select string_agg(titulo, ' | ') from (select titulo from alertas order by created_at desc limit 4) x`));
   assert(+sql(`select cardinality(pedidos) from armados where vehiculo_id='${vid}' and numero=1`) === nPed, 'la factura nueva se coló en el manifiesto ya en armado');
   await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=manif]');
   await admin.waitForSelector(`[data-mdnuevoadic="${vid}"]`, { timeout: 15000 }); await admin.click(`[data-mdnuevoadic="${vid}"]`);
@@ -428,7 +428,7 @@ await prueba('Zoho: sincroniza clientes, artículos y órdenes de venta', async 
   assert(sql(`select zona_codigo||'|'||ruta_zoho||'|'||direccion_entrega||'|'||(entrega_lat is not null)||'|'||entrega_geo_estado from pedidos where zoho_salesorder_id='5001'`) === 'R8|Ruta 8 Viernes Penonomé Antón Rio Hato|Vía Interamericana, Penonomé, Coclé|true|automatica', 'ruta o dirección de la orden: ' + sql(`select zona_codigo||'|'||coalesce(ruta_zoho,'')||'|'||coalesce(direccion_entrega,'')||'|'||coalesce(entrega_geo_estado,'') from pedidos where zoho_salesorder_id='5001'`));
   assert(sql(`select count(*)||'|'||min(clave)||'|'||min(atencion) from cliente_direcciones d join clientes c on c.id=d.cliente_id where c.zoho_contact_id='9001'`) === '1|z:A77|Supermercado Zoho Uno Sucursal Penonomé', 'dirección del cliente no guardada');
   await hasta(() => sql(`select coalesce(estado,'') from sync_log where entidad='pedidos' order by id desc limit 1`) !== '', 30000, 'la sincronización de pedidos no terminó');
-  assert(sql(`select estado from sync_log where entidad='pedidos' order by id desc limit 1`) === 'parcial', 'el pedido con cliente desconocido debe dejar el lote como parcial');
+  assert(sql(`select estado from sync_log where entidad='pedidos' order by id desc limit 1`) === 'parcial', 'el pedido con cliente desconocido debe dejar el lote como parcial: ' + sql(`select estado||' '||coalesce(detalle::text,'') from sync_log where entidad='pedidos' order by id desc limit 1`).slice(0, 900));
   // repetir la sincronización no duplica
   await admin.click('[data-sync=sync_pedidos]'); await espera(3000); assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5001'`) === '1', 'duplicó el pedido');
   assert(sql(`select count(*) from cliente_direcciones`) === '1', 'duplicó la dirección de entrega');
@@ -884,6 +884,10 @@ await prueba('A3: los scripts de demo no se ejecutan sobre una base con el esque
 
 await hermes({ prueba, sql, admin, cond, fn, tokenDe, mock, assert, conductorNombre, API, WA_APP_SECRET, crypto, OUT, fs, path });
 
+await prueba('F1: los envíos a Zoho se crean sin número propio (numeración automática de Zoho) y con el paquete DGP en seguimiento', async () => {
+  assert(mock.zoho.envios.length > 0, 'no se probó ningún envío');
+  assert(mock.zoho.envios.every(e => !e.body?.shipment_number && e.body?.tracking_number), 'algún envío llevó número propio o le faltó el seguimiento: ' + JSON.stringify(mock.zoho.envios.slice(0, 2)));
+});
 await prueba('A2: Zoho nunca recibe secretos de OAuth en la URL', async () => {
   assert(!mock.zoho.secretosEnUrl, `${mock.zoho.secretosEnUrl} llamadas con secretos en la URL`);
   assert(mock.zoho.llamadas.some(l => l === 'POST /oauth/v2/token'), 'no se probó el OAuth de Zoho');
