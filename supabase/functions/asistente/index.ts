@@ -64,14 +64,24 @@ async function ejecutar(db: any, nombre: string, args: any, usadas: string[]) {
 }
 /* Gemini (generateContent + function calling). Cada functionResponse lleva el id y el nombre de su functionCall. */
 async function conGemini(key: string, db: any, system: string, hist: any[], usadas: string[]): Promise<Res> {
-  const modelo = Deno.env.get("ASISTENTE_MODEL") || "gemini-3.8-flash";
+  // 503/429 = modelo saturado: se reintenta con espera y, si sigue, se pasa al modelo de respaldo (ASISTENTE_MODEL_RESPALDO)
+  const modelos = [Deno.env.get("ASISTENTE_MODEL") || "gemini-3.8-flash", Deno.env.get("ASISTENTE_MODEL_RESPALDO") || "gemini-3.6-flash"];
+  const llamar = async (body: string) => {
+    let ultimo = 0;
+    for (const modelo of modelos) for (let k = 0; k < 2; k++) {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body });
+      if (r.ok) return { r };
+      ultimo = r.status; const t = await r.text(); console.error("gemini", modelo, r.status, t.slice(0, 300));
+      if (![429, 500, 503].includes(r.status)) return { status: r.status };
+      await new Promise((ok) => setTimeout(ok, 800 * (k + 1)));
+    }
+    return { status: ultimo };
+  };
   const tools = [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: t.input_schema })) }];
   const contents: any[] = hist.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
   for (let i = 0; i < MAX_VUELTAS; i++) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, { method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, tools, generationConfig: { maxOutputTokens: 2048 } }) });
-    if (!r.ok) { const t = await r.text(); console.error("gemini", r.status, t.slice(0, 500)); return { error: `El asistente no respondió (${r.status})` }; }
+    const { r, status } = await llamar(JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, tools, generationConfig: { maxOutputTokens: 2048 } }));
+    if (!r) return { error: status === 503 || status === 429 ? "Gemini está saturado en este momento. Intenta de nuevo en un minuto." : `El asistente no respondió (${status})` };
     const j: any = await r.json();
     const parts: any[] = j.candidates?.[0]?.content?.parts || [];
     const llamadas = parts.filter((p) => p.functionCall);
