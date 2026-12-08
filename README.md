@@ -78,7 +78,7 @@ La ruta solo se libera al conductor cuando todos sus paquetes están firmados y 
 | E1 | EAN-13 | Escaneo EAN-13 en la verificación |
 | E4 | Se imprime cada paquete por color de ruta | Paquete impreso por factura con el color de la ruta |
 
-**Actualizar la base de Supabase:** ejecuta de nuevo `supabase/dgp_mvp_completo.sql` en el SQL Editor (idempotente; agrega tablas `paquetes`, `actas_gd`, `incentivos`, `notificaciones` y recarga la semilla v2). Si la base no tiene el esquema v2, la app avisa y trabaja en modo local.
+**Actualizar la base de Supabase (solo bases de demo; en producción se aplican las migraciones de `supabase/migraciones` en el orden de `ORDEN.txt`):** ejecuta de nuevo `supabase/dgp_mvp_completo.sql` en el SQL Editor (idempotente; agrega tablas `paquetes`, `actas_gd`, `incentivos`, `notificaciones` y recarga la semilla v2). Si la base no tiene el esquema v2, la app avisa y trabaja en modo local.
 Los datos semilla se generan con `python3 tools/gen_seed.py`.
 
 **Pendiente para producción:** API real de Zoho (Books, CRM, Inventory), WhatsApp Business API y bot de Telegram (hoy los avisos quedan como *simulados*), Supabase Auth con Google y políticas RLS por rol y por cliente, motor VROOM + OSRM propio, planificación desde las sucursales.

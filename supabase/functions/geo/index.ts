@@ -11,10 +11,11 @@
 //            APPS_SCRIPT_GEO_URL + APPS_SCRIPT_GEO_CLAVE (aplicación web gratuita de tools/apps-script-geo).
 // Despliegue: supabase functions deploy geo   (verify_jwt activado)
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
+import { corsFijo } from "../_shared/http.ts";
 import { esCorte, patchGeo, probar, proveedor, resolver } from "./google.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
-const CORS = { "Access-Control-Allow-Origin": env("ALLOWED_ORIGINS", "*").split(",")[0].trim(), "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const CORS = corsFijo("", "POST, OPTIONS");   // B3: nunca "*"
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "content-type": "application/json" } });
 const PEND = "geo_estado.is.null,geo_estado.not.in.(sin_direccion,no_encontrada)";
 

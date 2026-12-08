@@ -4,7 +4,7 @@
    Expone window.Auth: init(), perfil, puede(permiso), logout(), cambiarClave(), sb (cliente Supabase). */
 window.Auth = (function () {
   const st = { sb: null, session: null, perfil: null, activo: false, recovery: false };
-  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const esc = s => String(s ?? '').replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));   // C1: también comillas simples
   function cfg() { return Object.assign({}, window.DGP_CONFIG || {}); }
   const prod = () => !!cfg().produccion;
 

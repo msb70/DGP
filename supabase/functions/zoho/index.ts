@@ -24,11 +24,13 @@
 //           organización se obtienen con "conectar" (scopes ZohoBooks.fullaccess.all,ZohoInventory.fullaccess.all) y viven en la base.
 //           Respaldo opcional por secretos: ZOHO_REFRESH_TOKEN, ZOHO_ORG_ID, ZOHO_DC (com|eu|in|com.au|jp|ca|sa|uk), ZOHO_INVENTORY_ORG_ID.
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
+import { corsFijo } from "../_shared/http.ts";
+import { oauthToken } from "../_shared/zoho_oauth.ts";
 import { ordenEntregada, ordenDevuelta, mapPaquete, paqueteFuera, compraAbierta, coordenadaGuardada, direccionConCoordenadas, mapCompra, mapProveedor, ACTUALIZABLE, buscarComentarioDespacho, buscarPaquete, comentarioEnvio, diagnosticoLineas, direccionDeContacto, direccionEntrega, dominios, mapArticulo, mapCliente, mapPedido, paqueteZoho, rutaDeOrden } from "./mapeo.ts";
 import { esCorte, patchGeo, proveedor as geoProveedor, resolver } from "../geo/google.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
-const CORS = { "Access-Control-Allow-Origin": env("ALLOWED_ORIGINS", "*").split(",")[0].trim(), "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const CORS = corsFijo("", "POST, OPTIONS");   // B3: nunca "*"
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "content-type": "application/json" } });
 const admin = () => createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
 const D = (dc?: string) => { const d = dominios(dc || env("ZOHO_DC", "com")); return { accounts: env("ZOHO_ACCOUNTS_URL", d.accounts), api: env("ZOHO_API_URL", d.api) }; };  // *_URL solo para pruebas
@@ -48,9 +50,8 @@ async function token(db: any): Promise<{ t: string; api: string; org: string }> 
   const c = await conexion(db);
   if (c.access_token && new Date(c.expira).getTime() > Date.now() + 60_000) return { t: c.access_token, api: c.api_domain || D(c.dc).api, org: c.org };
   if (!c.rt) throw new Error("Zoho no está conectado: pega el código del Self Client en Integraciones → Conectar con Zoho.");
-  const q = new URLSearchParams({ refresh_token: c.rt, client_id: env("ZOHO_CLIENT_ID"), client_secret: env("ZOHO_CLIENT_SECRET"), grant_type: "refresh_token" });
-  const r = await fetch(`${D(c.dc).accounts}/oauth/v2/token?${q}`, { method: "POST" });
-  const j = await r.json().catch(() => ({}));
+  // A2: secretos en el cuerpo del POST, no en la URL
+  const { r, j } = await oauthToken(D(c.dc).accounts, { refresh_token: c.rt, client_id: env("ZOHO_CLIENT_ID"), client_secret: env("ZOHO_CLIENT_SECRET"), grant_type: "refresh_token" });
   if (!r.ok || !j.access_token) throw new Error(`Zoho OAuth: ${j.error || r.status}. La conexión ya no es válida (token revocado, usuario desactivado o client cambiado): vuelve a conectar con un código nuevo.`);
   const api = j.api_domain || D(c.dc).api;
   await db.rpc("zoho_token_set", { tok: j.access_token, exp: new Date(Date.now() + (Number(j.expires_in) || 3600) * 1000).toISOString(), dom: api });
@@ -70,9 +71,7 @@ async function conectar(db: any, actor: string, entrada: unknown) {
   const dcs = env("ZOHO_DC") ? [env("ZOHO_DC")] : DCS;
   let res: any = null, dc = "", err = "";
   for (const d of dcs) {
-    const q = new URLSearchParams({ grant_type: "authorization_code", client_id: env("ZOHO_CLIENT_ID"), client_secret: env("ZOHO_CLIENT_SECRET"), code });
-    const r = await fetch(`${D(d).accounts}/oauth/v2/token?${q}`, { method: "POST" });
-    const j = await r.json().catch(() => ({}));
+    const { r, j } = await oauthToken(D(d).accounts, { grant_type: "authorization_code", client_id: env("ZOHO_CLIENT_ID"), client_secret: env("ZOHO_CLIENT_SECRET"), code });   // A2
     if (j.access_token) { res = j; dc = d; break; }
     err = j.error || String(r.status);
     if (err !== "invalid_client") break;                       // invalid_client = el client no existe en ese centro de datos: probar el siguiente

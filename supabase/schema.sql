@@ -1,3 +1,10 @@
+-- A3 (8-dic-2026): GUARDA. Este archivo es solo para demo/pruebas. Si la base ya tiene el esquema de producción (v3: tabla
+-- perfiles), se detiene ANTES de tocar nada. Para forzarlo en una base de pruebas: set dgp.permitir_demo = 'on'; antes de ejecutarlo.
+do $guarda$ begin
+  if to_regclass('public.perfiles') is not null and coalesce(current_setting('dgp.permitir_demo', true), '') <> 'on' then
+    raise exception 'DGP: % es solo para demo y esta base tiene el esquema de producción (v3). No se ejecutó nada.', 'schema.sql';
+  end if;
+end $guarda$;
 -- =====================================================================
 -- ⚠️  SOLO PARA DEMO / ENTORNO DE PRUEBAS. NUNCA EJECUTAR EN PRODUCCIÓN NI COMO "REVERSIÓN".
 --     Crea políticas demo_all (lectura y escritura ANÓNIMA de todas las tablas). En producción la seguridad

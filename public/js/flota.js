@@ -78,7 +78,7 @@ function editarCapacidad(id) {
   const f = (k, l, step) => `<label class="mini" style="display:block">${l}<input id="fc-${k}" type="number" min="0" step="${step}" value="${v[k] ?? ''}" style="width:100%"></label>`;
   modal(`<h2 style="margin-bottom:4px">Capacidad de ${esc(v.placa)}</h2><p class="mini" style="margin-top:0">${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))}. La capacidad se mide en <b>monto de las órdenes (B/.)</b>: el motor llena el vehículo hasta el máximo; el mínimo es la venta que justifica la ruta (solo avisa). Cajas, peso y volumen son referencia y no limitan.</p>
     <div class="grid g2" style="gap:10px">${f('cap_valor', 'Monto máximo de órdenes (B/.) · vacío = regla general', 1)}${f('min_valor', 'Venta mínima de la ruta (B/.) · vacío = regla general', 1)}${f('cap_cajas', 'Cajas (referencia)', 1)}${f('cap_peso_kg', 'Peso (kg, referencia)', 1)}${f('cap_volumen_m3', 'Volumen (m³, referencia)', 0.1)}</div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="fc-ok">Guardar</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="fc-ok">Guardar</button></div>`);
   $('fc-ok').onclick = async () => {
     const val = k => { const x = $('fc-' + k).value; return x === '' ? null : +x; };
     const nv = { cap_valor: val('cap_valor'), min_valor: val('min_valor'), cap_cajas: val('cap_cajas'), cap_peso_kg: val('cap_peso_kg'), cap_volumen_m3: val('cap_volumen_m3') };

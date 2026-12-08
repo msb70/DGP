@@ -80,8 +80,11 @@ window.DB = (function () {
       const { data, error } = await q; if (error) throw error; out = out.concat(data || []);
       if (!data || data.length < page) break;
     }
-    return out;
+    return limpiarColores(out);
   }
+  /* A1 (8-dic-2026): los colores se pintan dentro de atributos style; uno que no sea hexadecimal se descarta al leer
+     (la base también lo impide con una restricción). */
+  function limpiarColores(rows) { const ok = window.colorOk; if (!ok) return rows; for (const r of rows) for (const k of ['color']) if (r && r[k] != null && ok(r[k], null) === null) r[k] = null; return rows; }
   /* Últimos n registros en orden ascendente (historiales: auditoría, eventos, avisos, posiciones). */
   async function recent(table, order, n, gte) { const rows = await all(table, null, order, { desc: true, limit: n, gte }); return rows.reverse(); }
   /* opts.idempotente (cola offline del conductor, FUN-06): las filas llegan con id estable generado antes del primer envío;

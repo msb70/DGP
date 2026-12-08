@@ -90,11 +90,11 @@ async function rcRecibir(rid) {
       <div><label class="mini">Recibe en bodega * <a href="#" id="rc-l2" style="float:right">Limpiar</a><input id="rc-rec" maxlength="80" value="${esc(ACTOR)}" style="width:100%;margin:2px 0 4px"></label><canvas id="rc-f2" style="width:100%;height:130px;border:1px dashed #94A3B8;border-radius:10px;background:#fff;display:block"></canvas></div>
     </div>
     <div class="form-err" id="rc-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="rc-ok">Firmar recepción e imprimir acta</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="rc-ok">Firmar recepción e imprimir acta</button></div>`);
   $('modal-body').classList.add('wide');
   const f1 = cbFirma($('rc-f1')), f2 = cbFirma($('rc-f2'));
   $('rc-l1').onclick = e => { e.preventDefault(); f1.limpiar(); }; $('rc-l2').onclick = e => { e.preventDefault(); f2.limpiar(); };
-  document.querySelectorAll('[data-rc-foto]').forEach(a => a.onclick = e => { e.preventDefault(); const i = D.fotosInc.find(x => x.id === a.dataset.rcFoto); if (i) window.open().document.write(`<img src="${i.foto}" style="max-width:100%">`); });
+  document.querySelectorAll('[data-rc-foto]').forEach(a => a.onclick = e => { e.preventDefault(); const i = D.fotosInc.find(x => x.id === a.dataset.rcFoto); if (i) window.open().document.write(`<img src="${esc(urlFoto(i.foto))}" style="max-width:100%">`); });
   document.querySelectorAll('[data-rc-dev]').forEach(i => i.oninput = () => { const d = D.devoluciones[+i.dataset.rcDev]; i.style.background = +i.value !== d.esperado ? '#FEF2F2' : ''; });
   $('rc-ok').onclick = async () => {
     document.querySelectorAll('.campo-error').forEach(x => x.classList.remove('campo-error'));
@@ -140,7 +140,7 @@ async function rcImprimirActa(id) {
     <b>Resumen</b><span>${t.paradas ?? 0} entregas: ${t.entregadas ?? 0} completas, ${t.parciales ?? 0} parciales, ${t.no_entregadas ?? 0} no entregadas · ${t.incidentes ?? 0} incidentes · ${t.cobros ?? 0} cobros (recibido B/. ${fmt(t.cobrado || 0)})</span></div>
     ${rcSecciones(R, devHtml).replace(/class="tw"/g, '').replace(/<a href="#" data-rc-foto="[^"]*">📷 ver<\/a>/g, '📷')}
     ${a.observaciones ? `<p><b>Observaciones:</b> ${esc(a.observaciones)}</p>` : ''}
-    <div class="firmas"><div><img src="${a.firma_conductor}" style="height:70px;display:block;margin:0 auto">Entrega (conductor): ${esc(a.conductor || '')}</div><div><img src="${a.firma_recibe}" style="height:70px;display:block;margin:0 auto">Recibe (bodega): ${esc(a.recibe)}</div></div></div>`);
+    <div class="firmas"><div><img src="${esc(urlFoto(a.firma_conductor))}" style="height:70px;display:block;margin:0 auto">Entrega (conductor): ${esc(a.conductor || '')}</div><div><img src="${esc(urlFoto(a.firma_recibe))}" style="height:70px;display:block;margin:0 auto">Recibe (bodega): ${esc(a.recibe)}</div></div></div>`);
 }
 
 /* ===================== DEVOLUCIÓN DE VENTA EN ZOHO (F2, 20-nov) =====================

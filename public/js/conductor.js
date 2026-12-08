@@ -1,6 +1,6 @@
 /* DGP · App del conductor (PWA, offline-first) */
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s ?? '').replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));   // C1: también comillas simples
 const hhmm = m => { const t = ((Math.round(m) % 1440) + 1440) % 1440; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; }; // TIME-001: se redondea el total antes de separar (nunca minuto 60); pasada la medianoche vuelve a 00:00
 const tmin = s => { if (!s) return 0; const [a, b] = s.split(':').map(Number); return a * 60 + b; };
 // Minutos del día en hora de Panamá (los avisos al cliente nunca usan la hora del teléfono si está en otra zona)
@@ -18,13 +18,30 @@ const Q = {
   get key() { return 'dgp_queue' + (window.Auth && Auth.activo ? '_' + Auth.perfil.id : ''); },
   dead() { try { return JSON.parse(localStorage.getItem(this.key + '_err') || '[]'); } catch (e) { return []; } },
   bury(op, e) { const d = this.dead(); d.push(Object.assign({ error: (window.Auth ? Auth.errorTexto(e) : e.message) }, op)); localStorage.setItem(this.key + '_err', JSON.stringify(d.slice(-200))); },
-  list() { try { return JSON.parse(localStorage.getItem(this.key) || '[]'); } catch (e) { return []; } }, save(l) { localStorage.setItem(this.key, JSON.stringify(l)); },
+  /* A4 (8-dic-2026): cola con candado y a prueba de memoria llena.
+     · Todas las escrituras de la cola pasan por lock(): un flush y un push simultáneos ya no se pisan (antes el flush guardaba su
+       copia de la lista y borraba los eventos que el conductor había añadido mientras tanto).
+     · Cada evento lleva qid: el flush quita de la cola exactamente el que se guardó.
+     · Si el almacenamiento está lleno (QuotaExceededError) se liberan las copias de trabajo (dgp_snap_*) y se reintenta; si aun
+       así no cabe, la cola sigue en memoria y se avisa al conductor de que no cierre la app hasta tener señal. */
+  mem: null, _cad: Promise.resolve(),
+  lock(fn) { const p = this._cad.then(fn, fn); this._cad = p.catch(() => { }); return p; },
+  list() { if (this.mem) return this.mem.slice(); try { return JSON.parse(localStorage.getItem(this.key) || '[]'); } catch (e) { return []; } },
+  save(l) {
+    const txt = JSON.stringify(l);
+    try { localStorage.setItem(this.key, txt); this.mem = null; return true; } catch (e) {
+      try { Object.keys(localStorage).filter(k => k.startsWith('dgp_snap_')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(this.key, txt); this.mem = null; return true; }
+      catch (e2) { this.mem = l.slice(); toast('Memoria del teléfono llena: NO cierres la app hasta tener señal (los eventos están pendientes de enviar).'); return false; }
+    }
+  },
+  quitar(qid) { const l = this.list().filter(o => o.qid !== qid); this.save(l); },
   online() { return navigator.onLine && !S.simOffline; },
   async run(op) { if (op.fn === 'rpc') return DB.rpc(op.name, op.args); if (op.fn === 'insert') { const r = await DB.insert(op.table, op.rows, { idempotente: true }); if (op.table === 'notificaciones') DB.despachar(r); return r; } if (op.fn === 'update') return DB.update(op.table, op.match, op.patch); },
   /* FUN-06: cada fila recibe su id ANTES del primer intento; si se pierde la respuesta tras guardar, el reintento reutiliza el id y no duplica. */
   conId(op) { if (op.fn === 'insert' && !['auditoria', 'posiciones', 'sync_log'].includes(op.table)) op.rows = (Array.isArray(op.rows) ? op.rows : [op.rows]).map(r => r.id ? r : Object.assign({ id: DB.uuid() }, r)); return op; },
-  async push(op) { this.conId(op); if (this.online()) { try { await this.run(op); return 'ok'; } catch (e) { if (permanente(e)) { this.bury(op, e); toast('No se pudo guardar: ' + (window.Auth ? Auth.errorTexto(e) : e.message)); header(); return 'rechazado'; } console.warn('fallo, a cola', e); } } const l = this.list(); l.push(Object.assign({ ts: new Date().toISOString() }, op)); this.save(l); header(); return 'cola'; },
-  async flush() { if (!this.online()) return; let l = this.list(); if (!l.length) return; const n = l.length; for (const op of l) { try { if (op.fn === 'insert') op.rows = (Array.isArray(op.rows) ? op.rows : [op.rows]).map(r => Object.assign({}, r, r.offline !== undefined ? { offline: true } : {})); await this.run(op); l = l.slice(1); this.save(l); } catch (e) { if (permanente(e)) { this.bury(op, e); l = l.slice(1); this.save(l); continue; } console.warn('flush error', e); break; } } if (!this.list().length) { toast(`${n} eventos sincronizados al recuperar señal`); await load(); render(); } header(); }
+  async push(op) { this.conId(op); if (this.online()) { try { await this.run(op); return 'ok'; } catch (e) { if (permanente(e)) { this.bury(op, e); toast('No se pudo guardar: ' + (window.Auth ? Auth.errorTexto(e) : e.message)); header(); return 'rechazado'; } console.warn('fallo, a cola', e); } } await this.lock(() => { const l = this.list(); l.push(Object.assign({ ts: new Date().toISOString(), qid: op.qid || DB.uuid() }, op)); this.save(l); }); header(); return 'cola'; },
+  flush() { return this.lock(() => this._flush()); },
+  async _flush() { if (!this.online()) return; let l = this.list(); if (!l.length) return; if (l.some(o => !o.qid)) { l = l.map(o => o.qid ? o : Object.assign({ qid: DB.uuid() }, o)); this.save(l); } const n = l.length; for (const op of l) { try { if (op.fn === 'insert') op.rows = (Array.isArray(op.rows) ? op.rows : [op.rows]).map(r => Object.assign({}, r, r.offline !== undefined ? { offline: true } : {})); await this.run(op); this.quitar(op.qid); } catch (e) { if (permanente(e)) { this.bury(op, e); this.quitar(op.qid); continue; } console.warn('flush error', e); break; } } if (!this.list().length) { toast(`${n} eventos sincronizados al recuperar señal`); await load(); render(); } header(); }
 };
 /* DATA-001: un paso de una acción del conductor. "ok" = guardado, "cola" = sin señal (se sincroniza después),
    "rechazado" = la base lo rechazó: se detiene la acción (no se ejecutan los pasos siguientes ni se anuncia éxito). */
@@ -368,7 +385,7 @@ function agregarFoto(dataUrl, destino) {
   if (destino === 'inc') { S.inc = S.inc || {}; S.inc.foto = dataUrl; const el = $('i-foto'); if (el) { el.src = dataUrl; el.style.display = 'block'; } toast('Foto adjuntada'); return; }
   S.form.foto = dataUrl; const el = document.querySelector('.foto:not(#i-foto)'); if (el) { el.src = dataUrl; el.style.display = 'block'; }
   const max = (S.reglas.fotos_entrega || {}).maximo || 3; const box = $('fotos');
-  if (box) { S.form.fotos = (S.form.fotos || []).concat([dataUrl]).slice(-max); box.innerHTML = S.form.fotos.map(x => `<img src="${x}" alt="">`).join(''); }
+  if (box) { S.form.fotos = (S.form.fotos || []).concat([dataUrl]).slice(-max); box.innerHTML = S.form.fotos.map(x => `<img src="${esc(urlFoto(x))}" alt="">`).join(''); }
   toast(`Foto adjuntada${box ? ' (' + S.form.fotos.length + '/' + max + ')' : ''}`);
 }
 function foto(input, destino = '') { const f = input.files[0]; if (!f) return; const u = URL.createObjectURL(f); fotoComprimir(u, d => { URL.revokeObjectURL(u); agregarFoto(d, destino); }); input.value = ''; }
@@ -413,7 +430,7 @@ function render() {
       <div class="card"><h2>Mis incidencias</h2>${incHtml(S.incidencias)}</div>
       <button class="big sec" id="b-reload">Actualizar</button>${btnTorre()}<button class="big sec" id="b-logout">${PROD ? 'Cerrar sesión' : 'Cambiar usuario'}</button>`;
     $('f-fechaF').onchange = e => { S.fechaF = e.target.value; render(); };
-    $('b-reload').onclick = async () => { await load(); render(); }; $('b-logout').onclick = () => { if (Auth.activo) { const n = Q.list().length; if (n && !confirm(`Hay ${n} eventos sin sincronizar en este teléfono. Si cierras sesión se enviarán cuando vuelvas a entrar con tu usuario. ¿Cerrar sesión?`)) return; return Auth.logout(); } localStorage.removeItem('dgp_conductor'); S.conductor = null; S.ruta = null; S.screen = 'home'; render(); };
+    $('b-reload').onclick = async () => { await load(); render(); }; $('b-logout').onclick = () => { if (Auth.activo) { const n = Q.list().length; if (n && !confirm(`Hay ${n} eventos sin sincronizar en este teléfono. Si cierras sesión se enviarán cuando vuelvas a entrar con tu usuario. ¿Cerrar sesión?`)) return; try { localStorage.removeItem(snapKey()); } catch (e) { } return Auth.logout(); }   /* B10: la copia de trabajo (clientes y paradas) no queda en un teléfono compartido */ localStorage.removeItem('dgp_conductor'); S.conductor = null; S.ruta = null; S.screen = 'home'; render(); };
     document.querySelectorAll('[data-area]').forEach(b => b.onclick = () => prepArea(S.todas.find(r => r.id === b.dataset.area)));
     document.querySelectorAll('[data-llamar]').forEach(b => b.onclick = () => prepLlamar(S.todas.find(r => r.id === b.dataset.llamar)));
     document.querySelectorAll('[data-open]').forEach(b => b.onclick = async () => { S.ruta = S.rutas.find(r => r.id === b.dataset.open); S.screen = 'ruta'; await load(); render(); if (S.ruta && S.ruta.estado === 'en_ruta') startPing(); });
@@ -445,7 +462,7 @@ function render() {
       body += `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · ${new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' })}</div>
       <label>Recibe (nombre) *</label><input id="f-rec" placeholder="Nombre de quien recibe" autocomplete="off" value="${esc(S.form.rec ?? c.recibe_defecto ?? '')}">
       <label id="f-firma-lbl">Firma de quien recibe *${gi && S.form.firma ? ' <span class="mini">· la misma de la factura anterior (bórrala si firma otra persona)</span>' : ''}</label><canvas class="sig"></canvas><button type="button" class="big sec" data-firma-borrar style="padding:6px;margin-top:4px">Borrar firma</button>
-      <label>Fotos de evidencia (hasta ${(S.reglas.fotos_entrega || {}).maximo || 3})</label>${fotoBotones()}<div class="fotos" id="fotos">${(S.form.fotos || []).map(f => `<img src="${f}" alt="">`).join('')}</div>
+      <label>Fotos de evidencia (hasta ${(S.reglas.fotos_entrega || {}).maximo || 3})</label>${fotoBotones()}<div class="fotos" id="fotos">${(S.form.fotos || []).map(f => `<img src="${esc(urlFoto(f))}" alt="">`).join('')}</div>
       <button class="big" data-ent="total" data-s="${s.id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg>Entrega total</button><div class="row"><button class="big warn" data-modo="p">Parcial</button><button class="big crit" data-modo="n">No entregada</button></div>
       <div id="pan-p" class="panel-ent" hidden><h2 style="margin:10px 0 2px">Entrega parcial</h2><label>Artículos (cajas entregadas / requeridas)</label>${ls.map(l => { const a = S.articulos.find(x => x.sku === l.sku) || {}; return `<div class="q"><span>${esc(a.nombre || l.sku)}<br><span class="mini">${l.sku}</span></span><span class="mini">/ ${l.cantidad_cajas}</span><input type="number" inputmode="numeric" min="0" max="${l.cantidad_cajas}" step="1" data-q="${l.sku}" data-req="${l.cantidad_cajas}" value="${l.cantidad_cajas}"></div>`; }).join('')}
       <label>Causa de la entrega parcial *</label><select id="f-causa-p"><option value="">— Elegir causa —</option>${causasEntregaPara(S.causasEntrega, 'parcial').map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}</option>`).join('')}</select><label>Nota</label><input id="f-nota-p" maxlength="200" placeholder="Obligatoria en algunas causas">
@@ -459,7 +476,7 @@ function render() {
       ${k !== 'servicio' && esp.length ? `<label>${k === 'recogida' ? 'Lo que recoges' : 'Lo que retiras'} (cantidad real / esperada)</label>${esp.map((a, i) => `<div class="q"><span>${esc(a.articulo)}</span><span class="mini">${a.cantidad != null ? '/ ' + a.cantidad : ''}</span><input type="number" inputmode="decimal" min="0" step="any" data-sq="${i}" value="${a.cantidad ?? ''}"></div>`).join('')}` : ''}
       <label>${T.quien} *</label><input id="f-srec" autocomplete="off" placeholder="Nombre" value="${esc(S.form.srec ?? (k === 'recogida' ? '' : c.recibe_defecto) ?? '')}">
       <label>Firma</label><canvas class="sig"></canvas>
-      <label>${k === 'recogida' ? 'Foto de la factura o nota de entrega del proveedor' : k === 'retiro' ? 'Fotos de la mercancía retirada' : 'Fotos del trabajo'} (hasta ${(S.reglas.fotos_entrega || {}).maximo || 3})</label>${fotoBotones()}<div class="fotos" id="fotos">${(S.form.fotos || []).map(f => `<img src="${f}" alt="">`).join('')}</div>
+      <label>${k === 'recogida' ? 'Foto de la factura o nota de entrega del proveedor' : k === 'retiro' ? 'Fotos de la mercancía retirada' : 'Fotos del trabajo'} (hasta ${(S.reglas.fotos_entrega || {}).maximo || 3})</label>${fotoBotones()}<div class="fotos" id="fotos">${(S.form.fotos || []).map(f => `<img src="${esc(urlFoto(f))}" alt="">`).join('')}</div>
       <label>Nota</label><input id="f-snota" maxlength="250" placeholder="${k === 'servicio' ? 'Ej.: se instalaron 2 dispensadores' : 'Obligatoria si algo no cuadra'} · obligatoria si no se pudo">
       <button class="big" data-srv="ok" data-s="${s.id}">${T.btnOk}</button><button class="big crit" data-srv="no" data-s="${s.id}">${T.btnNo}</button>`; }
     if (isCur && s.estado === 'en_sitio' && s.tipo !== 'entrega' && s.tipo !== 'servicio') body += `${s.tipo === 'compra' ? `<label>Foto de la factura del proveedor</label>${fotoBotones()}<img class="foto" alt="">` : ''}<button class="big" data-fin="${s.id}">${s.tipo === 'almuerzo' ? 'Terminar almuerzo' : 'Registrar compra'}</button>`;
@@ -494,7 +511,7 @@ const btnTorre = () => verTorre() ? `<a class="big info" href="index.html">‹ V
 // -------- inicio --------
 (async function () {
   try { await Auth.init({ requiere: 'app.conductor', offline: true, textoSinAcceso: 'Esta aplicación es para conductores. Usa la Torre de Control desde el computador.' }); } catch (e) { return; }
-  try { await DB.init({ offline: true }); } catch (e) { $('main').innerHTML = `<div class="card"><h2>Sin conexión con la base</h2><p class="mini">${esc(e.message || e)}</p><button class="big" onclick="location.reload()">Reintentar</button></div>`; return; }
+  try { await DB.init({ offline: true }); } catch (e) { $('main').innerHTML = `<div class="card"><h2>Sin conexión con la base</h2><p class="mini">${esc(e.message || e)}</p><button class="big" data-accion="recargar">Reintentar</button></div>`; return; }
   if (Auth.activo) {
     if (!Auth.perfil.persona_id) { $('main').innerHTML = `<div class="card"><h2>Usuario sin conductor vinculado</h2><p class="mini">Tu usuario (${esc(Auth.perfil.email)}) no está vinculado a una persona del maestro. Pide a Administración que lo vincule en Usuarios y permisos.</p>${btnTorre()}<button class="big sec" id="b-out">Cerrar sesión</button></div>`; $('b-out').onclick = () => Auth.logout(); return; }
     S.conductor = { id: Auth.perfil.persona_id, nombre: Auth.perfil.persona_nombre }; S.personas = [S.conductor];
@@ -503,7 +520,7 @@ const btnTorre = () => verTorre() ? `<a class="big info" href="index.html">‹ V
     try { S.conductor = JSON.parse(localStorage.getItem('dgp_conductor') || 'null'); } catch (e) { }
     if (S.conductor && !S.personas.some(p => p.id === S.conductor.id)) S.conductor = S.personas.find(p => p.nombre === S.conductor.nombre) || null;
   }
-  if (S.conductor) { try { await load(); } catch (e) { $('main').innerHTML = `<div class="card"><h2>No se pudieron cargar tus rutas</h2><p class="mini">${esc(e.message || e)}</p><button class="big" onclick="location.reload()">Reintentar</button></div>`; return; } } S.screen = S.ruta && S.ruta.estado === 'en_ruta' ? 'ruta' : 'home'; render();
+  if (S.conductor) { try { await load(); } catch (e) { $('main').innerHTML = `<div class="card"><h2>No se pudieron cargar tus rutas</h2><p class="mini">${esc(e.message || e)}</p><button class="big" data-accion="recargar">Reintentar</button></div>`; return; } } S.screen = S.ruta && S.ruta.estado === 'en_ruta' ? 'ruta' : 'home'; render();
   if (S.ruta && S.ruta.estado === 'en_ruta') startPing();
   window.addEventListener('online', async () => { header(); if (Auth.offline && !(await Auth.revalidar({ requiere: 'app.conductor' }))) return; if (DB.offline && !Auth.offline) { DB.offline = false; await Q.flush(); try { await load(); render(); } catch (e) { } return; } Q.flush(); }); window.addEventListener('offline', header);
   setInterval(async () => { if (!S.conductor || document.hidden || !Q.online()) return;

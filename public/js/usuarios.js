@@ -65,7 +65,7 @@ window.USR = (function () {
         <label class="f">Bodega<select id="u-bodega">${opcionesBodega(p.bodega_codigo)}</select></label>
         ${nuevo ? `<label class="f">Acceso inicial<select id="u-metodo"><option value="temporal">Contraseña temporal (se la entregas tú; la cambia al entrar)</option><option value="invitacion">Invitación por correo (requiere SMTP configurado en Supabase)</option></select></label>` : `<label class="row"><input type="checkbox" id="u-activo" ${p.activo ? 'checked' : ''} ${p.id === Auth.perfil.id ? 'disabled' : ''}> Activo</label>`}
         <div class="note" id="u-msg"></div>
-        <div class="row"><button class="btn" id="u-ok">${nuevo ? 'Crear usuario' : 'Guardar'}</button><button class="btn sec" onclick="closeModal()">Cancelar</button></div>
+        <div class="row"><button class="btn" id="u-ok">${nuevo ? 'Crear usuario' : 'Guardar'}</button><button class="btn sec" data-accion="cerrar">Cancelar</button></div>
       </div>`);
     $('u-rol').onchange = () => { if ($('u-rol').value === 'conductor' && !$('u-persona').value) $('u-msg').textContent = 'Vincula la persona del conductor: sin eso no verá ninguna ruta.'; };
     $('u-ok').onclick = async () => {
@@ -90,7 +90,7 @@ window.USR = (function () {
   function mostrarClave(email, clave) {
     modal(`<h2>Usuario creado</h2><p class="note">Entrega estos datos a la persona por un canal privado. La contraseña solo se muestra ahora; al entrar por primera vez se le pedirá cambiarla.</p>
       <dl class="kv" style="margin:14px 0"><dt>Dirección</dt><dd>${esc(location.origin + location.pathname.replace(/[^/]*$/, ''))}</dd><dt>Correo</dt><dd>${esc(email)}</dd><dt>Contraseña temporal</dt><dd class="code" style="font-size:16px">${esc(clave)}</dd></dl>
-      <div class="row"><button class="btn" id="u-copy">Copiar</button><button class="btn sec" onclick="closeModal()">Listo</button></div>`);
+      <div class="row"><button class="btn" id="u-copy">Copiar</button><button class="btn sec" data-accion="cerrar">Listo</button></div>`);
     $('u-copy').onclick = () => { navigator.clipboard.writeText(`Torre de Control DGP\n${location.origin}${location.pathname.replace(/[^/]*$/, '')}\nCorreo: ${email}\nContraseña temporal: ${clave}`).then(() => toast('Copiado')); };
   }
   async function resetClave(p) {
@@ -123,7 +123,7 @@ window.USR = (function () {
       } catch (e) { i.checked = !i.checked; toast(Auth.errorTexto(e)); }
     });
     $('rol-new').onclick = () => {
-      modal(`<h2>Nuevo rol</h2><div class="stack" style="margin-top:12px"><label class="f">Nombre<input id="r-nom" placeholder="Supervisor de despacho"></label><label class="f">Descripción<input id="r-desc"></label><label class="f">Copiar permisos de<select id="r-base"><option value="">— Ninguno —</option>${roles.filter(r => r.codigo !== 'admin').map(r => `<option value="${r.codigo}">${esc(r.nombre)}</option>`).join('')}</select></label><div class="note" id="r-msg"></div><div class="row"><button class="btn" id="r-ok">Crear rol</button><button class="btn sec" onclick="closeModal()">Cancelar</button></div></div>`);
+      modal(`<h2>Nuevo rol</h2><div class="stack" style="margin-top:12px"><label class="f">Nombre<input id="r-nom" placeholder="Supervisor de despacho"></label><label class="f">Descripción<input id="r-desc"></label><label class="f">Copiar permisos de<select id="r-base"><option value="">— Ninguno —</option>${roles.filter(r => r.codigo !== 'admin').map(r => `<option value="${r.codigo}">${esc(r.nombre)}</option>`).join('')}</select></label><div class="note" id="r-msg"></div><div class="row"><button class="btn" id="r-ok">Crear rol</button><button class="btn sec" data-accion="cerrar">Cancelar</button></div></div>`);
       $('r-ok').onclick = async () => {
         const nombre = $('r-nom').value.trim(); if (!nombre) return $('r-msg').textContent = 'Escribe el nombre.';
         const codigo = nombre.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40);

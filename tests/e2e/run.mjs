@@ -61,7 +61,7 @@ sql(`update perfiles set debe_cambiar_clave = true where email = 'admin@dgp.test
 
 // ---------- 2. Edge Functions reales (Deno) + emulador ----------
 const WA_APP_SECRET = META_APP.secreto;   // la misma app de Meta antes (secretos) y después (conexión desde la plataforma)
-const envBase = { SUPABASE_URL: API, SUPABASE_ANON_KEY: ANON, SUPABASE_SERVICE_ROLE_KEY: SERVICE, ALLOWED_ORIGINS: '*',
+const envBase = { SUPABASE_URL: API, SUPABASE_ANON_KEY: ANON, SUPABASE_SERVICE_ROLE_KEY: SERVICE, ALLOWED_ORIGINS: WEB,
   WA_TOKEN: 'WA_TOKEN_PRUEBA', WA_PHONE_NUMBER_ID: 'PHONE_ID_PRUEBA', WA_VERIFY_TOKEN: 'verifica-123', WA_APP_SECRET, WA_CRON_SECRET: 'cron-123', WA_WABA_ID: 'WABA1', WA_GRAPH_BASE: `${API}/mock/meta`,
   ZOHO_CLIENT_ID: 'cid', ZOHO_CLIENT_SECRET: 'csec', ZOHO_REFRESH_TOKEN: 'RT_PRUEBA', ZOHO_ORG_ID: 'ORG1', ZOHO_PAGS_POR_LLAMADA: '1', ZOHO_ACCOUNTS_URL: `${API}/mock/zoho`, ZOHO_API_URL: `${API}/mock/zoho`,
   GOOGLE_MAPS_API_KEY: 'GKEY_PRUEBA', GOOGLE_PLACES_URL: `${API}/mock/google/places`, GOOGLE_GEOCODE_URL: `${API}/mock/google/geocode` };
@@ -76,12 +76,17 @@ for (const [n, f] of Object.entries(funciones)) {
   procs.push(p);
 }
 const mock = await iniciar({ port: 54321, db: DB, funciones });
+// C1 (8-dic-2026): la web de pruebas se sirve con la CSP REAL de vercel.json (sin 'unsafe-inline' en scripts), cambiando solo el
+// dominio de Supabase por el emulador. Cualquier violación de CSP en el navegador cuenta como fallo (prueba al final).
+const CSP_E2E = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8')).headers.flatMap(h => h.headers).find(h => h.key === 'Content-Security-Policy').value
+  .replace(/https:\/\/zeejqutxvpmbozlkkfpe\.supabase\.co/g, API).replace(/wss:\/\/zeejqutxvpmbozlkkfpe\.supabase\.co/g, API.replace('http', 'ws'));
+const violacionesCSP = [];
 // Web estática (lo mismo que publica Vercel) con config.js apuntando al emulador
 const web = http.createServer((req, res) => {
   const u = new URL(req.url, WEB); let f = decodeURIComponent(u.pathname); if (f.endsWith('/')) f += 'index.html';
   if (f === '/js/config.js') { res.writeHead(200, { 'content-type': 'application/javascript' }); return res.end(`window.DGP_CONFIG = { produccion: true, version: '3.0-e2e', url: '${API}', key: '${ANON}', ai: { activa: true } };`); }
   const fp = path.join(ROOT, 'public', f); if (!fp.startsWith(path.join(ROOT, 'public')) || !fs.existsSync(fp)) { res.writeHead(404); return res.end(); }
-  const ext = path.extname(fp); res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }[ext] || 'application/octet-stream' }); fs.createReadStream(fp).pipe(res);
+  const ext = path.extname(fp); res.writeHead(200, { 'content-security-policy': CSP_E2E, 'content-type': { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }[ext] || 'application/octet-stream' }); fs.createReadStream(fp).pipe(res);
 }).listen(8080, '127.0.0.1');
 await hasta(async () => { for (const f of Object.values(funciones)) { const r = await fetch(`http://127.0.0.1:${f.port}/`, { method: 'OPTIONS' }); if (!r.ok) return false; } return true; }, 120000, 'las Edge Functions no arrancaron');
 
@@ -91,6 +96,7 @@ async function nuevaPagina() {
   await ctx.route(/(openstreetmap|project-osrm|fonts\.g)/, r => r.abort());
   const page = await ctx.newPage(); page.on('dialog', d => d.accept(d.defaultValue() || undefined));
   page.on('pageerror', e => { fallos++; resultados.push({ nombre: 'Error inesperado de navegador', ok: false, error: e.message }); console.log('     [pageerror]', e.message); });
+  page.on('console', m => { if (/Content Security Policy|Content-Security-Policy/i.test(m.text())) violacionesCSP.push(m.text().slice(0, 300)); });
   page.on('console', m => { if ((m.type() === 'error' || m.type() === 'warning') && !/net::ERR_FAILED|Service Worker registration blocked/.test(m.text())) console.log(`     [console.${m.type()}]`, m.text().slice(0, 300)); });
   return page;
 }
@@ -813,9 +819,105 @@ await prueba('Zoho por paquete: un pedido por paquete sin entregar, sin duplicar
   }
 });
 
+// ===== Revisión 8-dic-2026 (code review): N1, M4, B2, N2, A3 =====
+await prueba('N1: dos cobros simultáneos en el mismo viaje crean UNA parada de cobro y sin secuencias repetidas', async () => {
+  const { Client } = require('pg');
+  const rid = sql(`select r.id from rutas r where r.estado in ('simulada','aprobada','publicada','en_cargue','liberada','en_ruta') and exists (select 1 from paradas p where p.ruta_id = r.id and p.estado = 'pendiente') order by r.codigo limit 1`);
+  assert(rid, 'sin ruta abierta');
+  const cid = sql(`select c.id from clientes c where c.lat is not null and not exists (select 1 from paradas p where p.ruta_id = '${rid}' and p.cliente_id = c.id) order by c.codigo desc limit 1`);
+  const conf = { host: process.env.PGHOST || '127.0.0.1', port: +(process.env.PGPORT || 5432), user: process.env.PGUSER || 'postgres', password: process.env.PGPASSWORD, database: DB };
+  const a = new Client(conf), b = new Client(conf); await a.connect(); await b.connect();
+  const ida = crypto.randomUUID(), idb = crypto.randomUUID();
+  try {
+    await a.query('begin'); await b.query('begin');
+    await a.query(`insert into cobros (id, ruta_id, cliente_id, monto, forma, documento, estado, creado_por) values ('${ida}', '${rid}', '${cid}', 10, 'efectivo', 'CONC-A', 'pendiente', 'e2e')`);
+    const pb = b.query(`insert into cobros (id, ruta_id, cliente_id, monto, forma, documento, estado, creado_por) values ('${idb}', '${rid}', '${cid}', 20, 'efectivo', 'CONC-B', 'pendiente', 'e2e')`);
+    await new Promise(r => setTimeout(r, 600)); await a.query('commit'); await pb; await b.query('commit');
+    assert(sql(`select count(*) from paradas where ruta_id = '${rid}' and subtipo = 'cobro' and cliente_id = '${cid}'`) === '1', 'parada de cobro duplicada con cobros simultáneos');
+    assert(sql(`select (count(distinct secuencia) = count(*))::text from paradas where ruta_id = '${rid}'`) === 'true', 'secuencias repetidas');
+  } finally {
+    await a.end().catch(() => {}); await b.end().catch(() => {});
+    sql(`update cobros set estado = 'anulado', anulado_motivo = 'prueba e2e' where id in ('${ida}', '${idb}')`);
+  }
+});
+await prueba('M4: quien autoriza un cambio de conductor es el usuario de la sesión, no el nombre que manda el navegador', async () => {
+  const u = sql(`select f.id||'|'||coalesce(nullif(trim(f.nombre),''), f.email) from perfiles f join rol_permisos rp on rp.rol = f.rol and rp.permiso = 'conductor.cambiar' where f.activo limit 1`);
+  assert(u, 'sin usuario con conductor.cambiar');
+  const [uid, nom] = u.split('|');
+  const v = sql(`select v.id from vehiculos v where v.conductor is not null and not exists (select 1 from rutas x where x.vehiculo_id = v.id and x.estado in ('liberada','en_ruta')) order by v.placa limit 1`);
+  const otro = sql(`select p.nombre from personas p where p.rol = 'conductor' and coalesce(p.activo, true) and p.nombre <> coalesce((select conductor from vehiculos where id = '${v}'), '') and not exists (select 1 from rutas x where x.conductor = p.nombre and x.estado = 'liberada') order by p.nombre limit 1`);
+  const ant = sql(`select conductor from vehiculos where id = '${v}'`);
+  const claims = JSON.stringify({ sub: uid, role: 'authenticated' }).replace(/'/g, "''");
+  const r = sql(`begin; set local role authenticated; select set_config('request.jwt.claims', '${claims}', true); select public.asignar_conductor_vehiculo('${v}', '${otro.replace(/'/g, "''")}', 'prueba de autorización', 'Alguien Inventado')::text; commit;`);
+  assert(/"cambio": ?true/.test(r), 'no hizo el cambio: ' + r);
+  assert(sql(`select autorizado_por from conductor_cambios where vehiculo_id = '${v}' order by created_at desc limit 1`) === nom, 'el autorizador no es el usuario de la sesión');
+  sql(`begin; set local role authenticated; select set_config('request.jwt.claims', '${claims}', true); select public.asignar_conductor_vehiculo('${v}', '${ant.replace(/'/g, "''")}', 'revertir prueba', null); commit;`);
+});
+await prueba('B2: cupo diario de la IA (ia_consumir) atómico y solo para service_role', async () => {
+  const uid = crypto.randomUUID();
+  const r = [1, 2, 3].map(() => sql(`select public.ia_consumir('${uid}', 2)::text`));
+  assert(r.join(',') === 'true,true,false', 'cupo: ' + r.join(','));
+  assert(sql(`select has_function_privilege('authenticated', 'public.ia_consumir(uuid,int)', 'execute')::text`) === 'false', 'authenticated puede consumir cupo ajeno');
+  assert(sql(`select has_function_privilege('anon', 'public.ia_consumir(uuid,int)', 'execute')::text`) === 'false', 'anon puede consumir cupo');
+});
+await prueba('N2: un usuario de bodega con nombre ambiguo no toma una persona al azar ni convierte a un conductor', async () => {
+  const n = 'Homónimo E2E ' + Date.now();
+  // mismas letras con distinta capitalización: antes se tomaba una cualquiera (limit 1)
+  sql(`insert into personas (nombre, rol, activo) values ('${n}', 'bodega', true), ('${n.toUpperCase()}', 'bodega', true), ('${n.toLowerCase()} ', 'conductor', true)`);
+  const id = crypto.randomUUID(), em = `homonimo${Date.now()}@e2e.test`;
+  const alta = (uid, mail, nom) => { sql(`insert into auth.users (id, email) values ('${uid}', '${mail}') on conflict do nothing`); sql(`insert into perfiles (id, email, nombre, rol, activo) values ('${uid}', '${mail}', '${nom}', 'bodega', true) on conflict (id) do update set nombre = excluded.nombre, rol = excluded.rol, activo = true`); };
+  alta(id, em, n);
+  assert(sql(`select (persona_id = (select id from personas where nombre = '${n}' and rol = 'bodega'))::text from perfiles where id = '${id}'`) === 'true', 'no eligió la persona de nombre exacto');
+  // sin coincidencia exacta y dos candidatas: se avisa en lugar de adivinar
+  let err = ''; try { alta(crypto.randomUUID(), 'b' + em, n.toLowerCase()); } catch (e) { err = String(e.stderr || e.message); }
+  assert(/Hay 2 personas de bodega|ya está vinculada/.test(err) || sql(`select count(*) from perfiles where email = 'b${em}'`) === '1', 'con dos candidatas debía avisar: ' + err.slice(0, 200));
+  assert(sql(`select rol from personas where nombre = '${n.toLowerCase()} '`) === 'conductor', 'convirtió a un conductor en bodega');
+  sql(`update perfiles set activo = false where id = '${id}'`); sql(`delete from perfiles where email = 'b${em}'`);
+});
+await prueba('A3: los scripts de demo no se ejecutan sobre una base con el esquema de producción', async () => {
+  for (const f of ['dgp_mvp_completo.sql', 'schema.sql', 'seed.sql']) {
+    let err = ''; try { psql(['-f', `${ROOT}/supabase/${f}`]); } catch (e) { err = String(e.stderr || e.message); }
+    assert(/solo para demo/.test(err), `${f} no se detuvo: ${err.slice(0, 200)}`);
+  }
+  assert(sql(`select count(*) from pg_policies where policyname = 'demo_all'`) === '0', 'quedó una política demo_all');
+});
+
 await hermes({ prueba, sql, admin, cond, fn, tokenDe, mock, assert, conductorNombre, API, WA_APP_SECRET, crypto, OUT, fs, path });
+
+await prueba('A2: Zoho nunca recibe secretos de OAuth en la URL', async () => {
+  assert(!mock.zoho.secretosEnUrl, `${mock.zoho.secretosEnUrl} llamadas con secretos en la URL`);
+  assert(mock.zoho.llamadas.some(l => l === 'POST /oauth/v2/token'), 'no se probó el OAuth de Zoho');
+});
 const { extended } = await import('../qa/extended-e2e.mjs');
 await extended({ prueba, sql, admin, cond, browser, rest, fn, tokenDe, mock, WEB, OUT, login, assert });
+await prueba('C1/A1: datos maliciosos (nombres, direcciones, notas) se ven como texto en todas las vistas de la torre', async () => {
+  const P = `<img src=x onerror="window.__xss=1">'"`;
+  const q = P.replace(/'/g, "''");
+  const cid = sql(`select cliente_id from pedidos where cliente_id is not null order by created_at desc limit 1`);
+  const z = sql(`select codigo from zonas order by codigo limit 1`);
+  const v = sql(`select id from vehiculos order by placa limit 1`);
+  const antes = sql(`select nombre||'\x01'||coalesce(direccion,'')||'\x01'||coalesce(contacto,'') from clientes where id='${cid}'`).split('\x01');
+  const zAntes = sql(`select nombre from zonas where codigo='${z}'`), vAntes = sql(`select nombre from vehiculos where id='${v}'`);
+  try {
+    sql(`update clientes set nombre='${q}', direccion='${q}', contacto='${q}' where id='${cid}'`);
+    sql(`update zonas set nombre='${q}' where codigo='${z}'`); sql(`update vehiculos set nombre='${q}' where id='${v}'`);
+    let rechazado = ''; try { sql(`update zonas set color='red;background:url(//x)' where codigo='${z}'`); } catch (e) { rechazado = String(e.stderr || e.message); }
+    assert(/ck_zonas_color_hex/.test(rechazado), 'la base aceptó un color que no es hexadecimal');
+    await admin.reload(); await torreLista(admin);
+    for (const vista of ['torre', 'pedidos', 'plan', 'manif', 'picking', 'verif', 'seguimiento', 'viajes', 'conductores', 'recepcion', 'cobros', 'catalogo']) {
+      if (!(await admin.isVisible(`.nav button[data-v=${vista}]`))) continue;
+      await admin.click(`.nav button[data-v=${vista}]`); await admin.waitForTimeout(400);
+    }
+    assert(!(await admin.evaluate(() => window.__xss)), 'se ejecutó JavaScript inyectado en los datos');
+  } finally {
+    sql(`update clientes set nombre='${antes[0].replace(/'/g, "''")}', direccion=nullif('${(antes[1] || '').replace(/'/g, "''")}',''), contacto=nullif('${(antes[2] || '').replace(/'/g, "''")}','') where id='${cid}'`);
+    sql(`update zonas set nombre='${zAntes.replace(/'/g, "''")}' where codigo='${z}'`); sql(`update vehiculos set nombre='${vAntes.replace(/'/g, "''")}' where id='${v}'`);
+  }
+});
+await prueba('C1: ninguna violación de la CSP real (sin JavaScript en línea) en todas las pantallas probadas', async () => {
+  assert(!/script-src[^;]*'unsafe-inline'/.test(CSP_E2E), 'la CSP de vercel.json todavía permite scripts en línea');
+  assert(violacionesCSP.length === 0, `${violacionesCSP.length} violaciones de CSP: ${violacionesCSP.slice(0, 3).join(' | ')}`);
+});
 
 // ---------- cierre ----------
 await browser.close(); mock.close(); web.close(); procs.forEach(p => p.kill());

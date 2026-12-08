@@ -94,7 +94,7 @@ function cbEditar(id, ridPreset) {
       <label class="mini cb-ch">Número de cheque *<input id="cb-n" maxlength="30" style="width:100%;font-family:var(--mono)"></label>
       <label class="mini" style="grid-column:1/-1">Notas para el conductor<input id="cb-no" maxlength="200" placeholder="Ej.: pedir a la Sra. Pérez en administración" style="width:100%"></label>
     </div><div class="form-err" id="cb-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cb-ok">${c ? 'Guardar' : 'Asignar cobro'}</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cb-ok">${c ? 'Guardar' : 'Asignar cobro'}</button></div>`);
   const clientesDe = rid => { const ids = [...new Set(S.pedidos.filter(p => p.ruta_id === rid).map(p => p.cliente_id))]; return ids.map(cli).filter(Boolean); };
   const pintarClientes = () => { const rid = $('cb-r').value; const delViaje = clientesDe(rid); const set = new Set(delViaje.map(k => k.id));
     $('cb-cli-l').innerHTML = delViaje.map(k => `<option value="${esc(cliTxt(k))}">★ en este viaje</option>`).join('') + S.clientes.filter(k => !set.has(k.id)).slice(0, 4000).map(k => `<option value="${esc(cliTxt(k))}">`).join(''); };
@@ -131,7 +131,7 @@ function cbAnular(id) {
   if (!exige('cobros.gestionar')) return; const c = CB.rows.find(x => x.id === id); if (!c) return;
   modal(`<h2>Anular cobro</h2><p class="mini">${esc((cli(c.cliente_id) || {}).nombre || '')} · ${esc(c.documento || '')} · B/. ${fmt(c.monto)} ${esc(cbForma(c))}</p>
     <label class="mini">Motivo *<input id="cb-am" maxlength="200" placeholder="Ej.: el cliente pagó por transferencia" style="width:100%"></label><div class="form-err" id="cb-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn crit" id="cb-ok">Anular cobro</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn crit" id="cb-ok">Anular cobro</button></div>`);
   $('cb-ok').onclick = async () => { const mo = $('cb-am').value.trim(); if (mo.length < 3) return formError('cb-err', 'Escribe el motivo de la anulación.', 'cb-am');
     try { const r = await DB.update('cobros', { id }, { estado: 'anulado', anulado_motivo: mo }); if (DB.getMode() === 'supabase' && (!r || !r.length)) throw new Error('la base no aceptó el cambio'); await DB.audit('cobros', 'cobro_anulado', `B/. ${fmt(c.monto)} · motivo: ${mo}`, ACTOR, false, id); }
     catch (e) { return formError('cb-err', 'No se pudo anular: ' + (e.message || e)); }
@@ -148,7 +148,7 @@ function cbResultado(id) {
     <div id="cb-rs-no" hidden><label class="mini">Causa *<select id="cb-ca" style="width:100%"><option value="">— Elegir —</option>${causas.map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}${x.requiere_nota ? ' (requiere nota)' : ''}</option>`).join('')}</select></label></div>
     <label class="mini">Nota<input id="cb-nt" maxlength="200" style="width:100%" placeholder="Obligatoria si el monto difiere o la causa la pide"></label>
     <p class="mini">Queda registrado que lo hizo ${esc(ACTOR)} en nombre del conductor.</p><div class="form-err" id="cb-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cb-ok">Guardar</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cb-ok">Guardar</button></div>`);
   document.querySelectorAll('[name=cb-rs]').forEach(x => x.onchange = () => { const si = document.querySelector('[name=cb-rs]:checked').value === '1'; $('cb-rs-si').hidden = !si; $('cb-rs-no').hidden = si; });
   $('cb-ok').onclick = async () => {
     const si = document.querySelector('[name=cb-rs]:checked').value === '1'; const nota = $('cb-nt').value.trim();
@@ -171,7 +171,7 @@ function cbLiquidar(rid) {
     <canvas id="cb-fi" style="width:100%;height:150px;border:1px dashed #94A3B8;border-radius:10px;background:#fff;display:block"></canvas>
     <p class="mini">Confirma que contaste el efectivo y revisaste los cheques (banco, número, monto, fecha y beneficiario) antes de firmar.</p>
     <div class="form-err" id="cb-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cb-ok">Confirmar entrega e imprimir acta</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cb-ok">Confirmar entrega e imprimir acta</button></div>`);
   $('modal-body').classList.add('wide');
   const fir = cbFirma($('cb-fi')); $('cb-fl').onclick = e => { e.preventDefault(); fir.limpiar(); };
   const sel = () => cs.filter(c => document.querySelector(`[data-cb-x="${c.id}"]`).checked);
@@ -197,7 +197,7 @@ async function cbImprimirActa(aid, firmaLocal) {
     <div class="meta"><b>Viaje</b><span>${esc(a.ruta_codigo || r.codigo || '')} · ${esc(fmtFecha(a.ruta_fecha || r.fecha || ''))} · ${esc((veh(r.vehiculo_id) || {}).placa || '')}</span><b>Fecha y hora</b><span>${fmtFechaHora(a.created_at)}</span><b>Entrega (conductor)</b><span>${esc(a.conductor || '')}</span><b>Recibe</b><span>${esc(a.recibe)}</span><b>Registró</b><span>${esc(a.liquidado_por || '')}</span></div>
     <table><thead><tr><th>Cliente</th><th>Documento</th><th>Forma</th><th>Banco</th><th>Nº cheque</th><th class="num">A cobrar</th><th class="num">Recibido</th></tr></thead><tbody>${cs.map(c => `<tr><td>${esc((cli(c.cliente_id) || {}).nombre || '')}</td><td>${esc(c.documento || '')}</td><td>${esc(CB_FORMA[c.forma])}</td><td>${esc(c.banco || '')}</td><td>${esc(c.numero_cheque || '')}</td><td class="num">${fmt(c.monto)}</td><td class="num">${fmt(c.monto_recibido)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="6"><b>Efectivo</b></td><td class="num"><b>${fmt(a.total_efectivo)}</b></td></tr><tr><td colspan="6"><b>Cheques (${a.n_cheques})</b></td><td class="num"><b>${fmt(a.total_cheques)}</b></td></tr><tr><td colspan="6"><b>Total entregado</b></td><td class="num"><b>B/. ${fmt(a.total)}</b></td></tr></tfoot></table>
-    <div class="firmas"><div>Entrega: ${esc(a.conductor || '')}</div><div>${firma ? `<img src="${firma}" style="height:70px;display:block;margin:0 auto">` : ''}Recibe: ${esc(a.recibe)}</div></div></div>`);
+    <div class="firmas"><div>Entrega: ${esc(a.conductor || '')}</div><div>${firma ? `<img src="${esc(urlFoto(firma))}" style="height:70px;display:block;margin:0 auto">` : ''}Recibe: ${esc(a.recibe)}</div></div></div>`);
 }
 
 // ===================== CATÁLOGO → CAUSAS DE NO COBRO =====================
@@ -224,7 +224,7 @@ function editarCausaCobro(codigo) {
     <label class="mini"><input type="checkbox" id="cn-nota" ${c.requiere_nota ? 'checked' : ''}> Requiere nota del conductor</label>
     <label class="mini">Estado<select id="cn-activa" style="width:100%"><option value="1" ${c.activa !== false ? 'selected' : ''}>Activa</option><option value="0" ${c.activa === false ? 'selected' : ''}>Inactiva</option></select></label>
    </div><div class="form-err" id="cn-err" hidden></div>
-   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cn-ok">Guardar</button></div>`);
+   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cn-ok">Guardar</button></div>`);
   $('cn-ok').onclick = async () => {
     const nombre = $('cn-nombre').value.trim(); if (nombre.length < 3) return formError('cn-err', 'Escribe la causa (mínimo 3 caracteres).', 'cn-nombre');
     const slug = t => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30);

@@ -49,7 +49,7 @@ function editarCatX(t, codigo) {
     <label class="mini">Orden en la lista<input id="cx-orden" type="number" min="0" step="1" value="${c.orden ?? ''}" style="width:100%"></label>
     <label class="mini"><input type="checkbox" id="cx-nota" ${c.requiere_nota ? 'checked' : ''}> El conductor debe escribir una nota</label>
    </div><div class="form-err" id="cx-err" hidden></div>
-   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="cx-ok">Guardar</button></div>`);
+   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cx-ok">Guardar</button></div>`);
   $('cx-ok').onclick = async () => {
     const nombre = $('cx-nombre').value.trim(); if (nombre.length < 3) return formError('cx-err', 'Escribe el nombre (mínimo 3 caracteres).', 'cx-nombre');
     const slug = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30);

@@ -47,7 +47,7 @@ function editarRuta(codigo) {
     <label class="mini">Tipo<select id="rz-tipo" style="width:100%"><option value="entrega" ${z.tipo !== 'retiro' ? 'selected' : ''}>Entrega (va en camión)</option><option value="retiro" ${z.tipo === 'retiro' ? 'selected' : ''}>Retiro en bodega (no va en camión)</option></select></label>
     <label class="mini">Estado<select id="rz-activa" style="width:100%"><option value="1" ${z.activa !== false ? 'selected' : ''}>Activa</option><option value="0" ${z.activa === false ? 'selected' : ''}>Inactiva (no se planifica)</option></select></label>
    </div>
-   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="rz-ok">Guardar</button></div>`);
+   <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="rz-ok">Guardar</button></div>`);
   document.querySelectorAll('[data-col]').forEach(b => b.onclick = () => { $('rz-color').value = b.dataset.col; });
   $('rz-ok').onclick = async () => {
     const cod = $('rz-codigo').value.trim().toUpperCase(); const nombre = $('rz-nombre').value.trim();

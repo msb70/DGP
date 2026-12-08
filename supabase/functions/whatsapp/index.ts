@@ -15,10 +15,11 @@
 // 2026-12-01: si el token no trae la cuenta en granular_scopes ("Applies to all objects", tokens de usuario del sistema con la
 //   estructura nueva de cuentas de Meta), se usa waba_id del cuerpo o el secreto WA_WABA_ID; Meta valida el acceso al leer sus números.
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
-import { analizarToken, payload, validarEntrada } from "./lib.ts";
+import { corsFijo } from "../_shared/http.ts";
+import { analizarToken, patronTelefono, payload, validarEntrada } from "./lib.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
-const CORS = { "Access-Control-Allow-Origin": env("ALLOWED_ORIGINS", "*").split(",")[0].trim(), "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-dgp-cron", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
+const CORS = corsFijo("x-dgp-cron", "GET, POST, OPTIONS");   // B3: nunca "*"
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "content-type": "application/json" } });
 const GRAPH = () => `${env("WA_GRAPH_BASE", "https://graph.facebook.com")}/${env("WA_API_VERSION", "v25.0")}`;  // WA_GRAPH_BASE solo para pruebas
 const admin = () => createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
@@ -182,9 +183,9 @@ async function webhook(raw: string) {
     }
     const contactos = new Map((v.contacts || []).map((c: any) => [c.wa_id, c.profile?.name]));
     for (const m of v.messages || []) {
-      const tel = String(m.from || "");
+      const tel = String(m.from || "").replace(/\D/g, "");   // B5: solo dígitos (nada que interpretar en el filtro)
       const local = tel.startsWith("507") ? tel.slice(3) : tel;
-      const { data: cli } = await db.from("clientes").select("id,telefono").or(`telefono.ilike.%${local.slice(-8, -4)}%${local.slice(-4)}%`).limit(5);
+      const { data: cli } = local.length >= 7 ? await db.from("clientes").select("id,telefono").ilike("telefono", patronTelefono(local)).limit(5) : { data: [] };
       const match = (cli || []).find((c: any) => String(c.telefono || "").replace(/\D/g, "").endsWith(local.slice(-8)));
       const { error: ee } = await db.from("wa_entrantes").upsert({ wa_message_id: m.id, telefono: tel, nombre: contactos.get(tel) || null, tipo: m.type, texto: m.text?.body || m.button?.text || m.interactive?.button_reply?.title || null, payload: m, cliente_id: match?.id || null }, { onConflict: "wa_message_id" }); if (ee) throw ee;
     }
@@ -272,5 +273,5 @@ Deno.serve(async (req) => {
       return json({ plantillas: j.data || [] });
     }
     return json({ error: "Acción desconocida" }, 400);
-  } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); }
+  } catch (e) { console.error("whatsapp", e); return json({ error: (e as any)?.message || String(e) }, 500); }
 });

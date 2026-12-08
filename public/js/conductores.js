@@ -59,8 +59,8 @@ async function ccModal(tipo, id, preset) {
     <label class="f">Nuevo conductor<select id="cc-n"><option value="">${tipo === 'camion' && ant ? '— Quitar el conductor del camión —' : '— Elegir conductor —'}</option>${lista.filter(p => p.nombre !== ant).map(p => { const en = S.vehiculos.find(x => x.conductor === p.nombre); return `<option value="${esc(p.nombre)}" ${preset === p.nombre ? 'selected' : ''}>${esc(p.nombre)}${en ? ` · hoy en ${esc(en.placa)}` : ' · libre'}</option>`; }).join('')}</select></label>
     <div class="mini" id="cc-imp" style="margin-top:6px"></div>
     ${ant ? `<label class="f" style="margin-top:10px">Motivo del cambio *<input id="cc-mot" maxlength="200" placeholder="Ej.: conductor enfermo, cambio de turno, vacaciones"></label>
-    <label class="f" style="margin-top:8px">Autorizado por *<select id="cc-aut"><option value="">— Quién lo autorizó —</option>${auts.map(a => `<option ${a === ACTOR ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></label>
-    <div class="mini" style="margin-top:4px">Solo pueden autorizar usuarios con el permiso «Cambiar o quitar el conductor». Queda en el historial quién autorizó y quién lo hizo (${esc(ACTOR)}).</div>` : '<div class="mini" style="margin-top:8px">Primera asignación: queda registrada en el historial.</div>'}
+    <input type="hidden" id="cc-aut" value="${esc(ACTOR)}">
+    <div class="mini" style="margin-top:4px">Autoriza quien hace el cambio (tú: ${esc(ACTOR)}, con el permiso «Cambiar o quitar el conductor»). Queda en el historial.</div>` : '<div class="mini" style="margin-top:8px">Primera asignación: queda registrada en el historial.</div>'}
     <div class="form-err" id="cc-err" hidden></div>
     <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn sec" id="cc-x">Cancelar</button><button class="btn" id="cc-ok">${ant ? 'Guardar cambio' : 'Asignar'}</button></div>`);
   const impacto = () => { const n = $('cc-n').value; const en = n && S.vehiculos.find(x => x.conductor === n && x.id !== v.id);

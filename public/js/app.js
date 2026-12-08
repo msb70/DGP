@@ -6,7 +6,7 @@ const hhmm = m => { const t = ((Math.round(m) % 1440) + 1440) % 1440; return `${
 const tmin = s => { if (!s) return null; const [a, b] = s.split(':').map(Number); return a * 60 + b; };
 const hoy = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama' }).format(new Date()); // COD-06: fecha operativa en Panamá (UTC-5 todo el año), no la del dispositivo ni UTC
 const fechaPA = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama' }).format(d);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s ?? '').replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));   // C1: también comillas simples
 /* Usuario actual y permisos por rol (A2/A5). En producción: inicio de sesión con Google Workspace de DGP (I1) vía Supabase Auth. */
 let ACTOR = (() => { try { return localStorage.getItem('dgp_user') || 'Lorena Ábrego'; } catch (e) { return 'Lorena Ábrego'; } })();
 const ROL_N = { admin: 'Administración', planificador: 'Planificación', verificador: 'Verificador', encargado_bodega: 'Encargado de bodega', bodega: 'Bodega', gestion_documental: 'Gestión documental', ejecutivo: 'Ejecutivo de cuenta', gerente_comercial: 'Gerente comercial', facturacion: 'Facturación', cxc: 'Cuentas por cobrar', mantenimiento: 'Mantenimiento', gerente_operaciones: 'Gerente de operaciones', conductor: 'Conductor', ayudante: 'Ayudante' };
@@ -277,7 +277,7 @@ async function conciliarReal() {
   }
   if (ok.length) await DB.audit('rutas', 'conciliacion', `Conciliación con datos reales: ${ok.join(', ')}${pend.length ? ` · pendientes: ${pend.join('; ')}` : ''}`, ACTOR, false);
   toast([ok.length ? `${ok.length} conciliadas` : '', pend.length ? `${pend.length} pendientes de datos` : '', err.length ? `${err.length} con error` : ''].filter(Boolean).join(' · ') || 'Nada que conciliar');
-  if (pend.length || err.length) modal(`<div class="hd"><h2>Conciliación incompleta</h2></div><ul class="mini">${pend.concat(err).map(x => `<li>${esc(x)}</li>`).join('')}</ul><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" onclick="closeModal()">Entendido</button></div>`);
+  if (pend.length || err.length) modal(`<div class="hd"><h2>Conciliación incompleta</h2></div><ul class="mini">${pend.concat(err).map(x => `<li>${esc(x)}</li>`).join('')}</ul><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-accion="cerrar">Entendido</button></div>`);
   await loadAll(); render();
 }
 // ===================== PLANIFICACIÓN =====================
@@ -399,7 +399,7 @@ async function planificar(confirmado) {
           <li>Las facturas diferidas con fecha posterior no entran; las diferidas sin fecha sí pueden volver a entrar.</li>
           ${pub.length ? `<li>Los ${pub.length} viajes ya publicados de ese día no se tocan.</li>` : ''}
         </ul>
-        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="pl-rehacer">${peds.length ? 'Rehacer la propuesta' : 'Planificar'}</button></div>`);
+        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="pl-rehacer">${peds.length ? 'Rehacer la propuesta' : 'Planificar'}</button></div>`);
       $('pl-rehacer').onclick = () => { closeModal(); planificar(true); };
       return;
     }
@@ -625,7 +625,7 @@ async function anexarConsentido(pedId, destId, motivo) {
     <label class="f">Motivo *<input id="cs-nota" maxlength="200" placeholder="Ej.: es material liviano, cabe en el camión"></label>
     <label class="mini" style="display:block;margin-top:8px"><input type="checkbox" id="cs-ok"> Autorizo cargar ${esc(w.placa || 'el camión')} por encima de su monto máximo (queda a mi nombre en la auditoría)</label>
     <div class="form-err" id="cs-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal(); render()">Cancelar</button><button class="btn" id="cs-go">${orig ? 'Cambiar' : 'Agregar'}</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar-render">Cancelar</button><button class="btn" id="cs-go">${orig ? 'Cambiar' : 'Agregar'}</button></div>`);
   $('cs-go').onclick = async () => {
     const nota = $('cs-nota').value.trim(); if (nota.length < 3) return formError('cs-err', 'Escribe el motivo.', 'cs-nota');
     if (!$('cs-ok').checked) return formError('cs-err', 'Marca la autorización para cargar por encima del máximo.', 'cs-ok');
@@ -647,7 +647,7 @@ async function anexarRuta(origId, destId, nota = null) {
       <label class="f">Motivo *<input id="cs-nota" maxlength="200" placeholder="Ej.: carga liviana, cabe en el camión"></label>
       <label class="mini" style="display:block;margin-top:8px"><input type="checkbox" id="cs-ok"> Autorizo cargar ${esc(w.placa || 'el camión')} por encima de su monto máximo (queda a mi nombre en la auditoría)</label>
       <div class="form-err" id="cs-err" hidden></div>
-      <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal(); render()">Cancelar</button><button class="btn" id="cs-go">Agregar</button></div>`);
+      <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar-render">Cancelar</button><button class="btn" id="cs-go">Agregar</button></div>`);
     $('cs-go').onclick = async () => {
       const n = $('cs-nota').value.trim(); if (n.length < 3) return formError('cs-err', 'Escribe el motivo.', 'cs-nota');
       if (!$('cs-ok').checked) return formError('cs-err', 'Marca la autorización para cargar por encima del máximo.', 'cs-ok');
@@ -685,7 +685,7 @@ async function diferir(pedId) {
     <label class="f">Entregar el<input type="date" id="df-fecha" value="${prop}" min="${sumarDias(base, 1)}"></label><div id="df-hint" class="mini" style="margin-top:4px"></div>
     <label class="f" style="margin-top:8px">Motivo <span class="mini">(queda en la auditoría)</span><input id="df-nota" maxlength="200" placeholder="Ej.: el cliente pidió recibir el jueves"></label>
     <div class="form-err" id="df-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="df-ok">Diferir</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="df-ok">Diferir</button></div>`);
   const pista = () => { const f = $('df-fecha').value; if (!f) { $('df-hint').textContent = ''; return; }
     const sale = R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(f));
     $('df-hint').innerHTML = sale ? `${esc(nomZ)} sale el ${esc(fechaLarga(f))}: entra en la planificación de ese día.` : `<b style="color:#B45309">${esc(nomZ)} no sale el ${esc(fechaLarga(f))}</b>: entrará el ${esc(fechaLarga(proximaSalida(zc, sumarDias(f, -1))))}, su siguiente salida.`; };
@@ -720,7 +720,7 @@ async function diferirVarios(ids) {
     <label class="f">Entregar el<input type="date" id="dv-fecha" value="${prop}" min="${sumarDias(base, 1)}"></label><div id="dv-hint" class="mini" style="margin-top:4px"></div>
     <label class="f" style="margin-top:8px">Motivo <span class="mini">(queda en la auditoría)</span><input id="dv-nota" maxlength="200" placeholder="Ej.: el cliente pidió recibir el jueves"></label>
     <div class="form-err" id="dv-err" hidden></div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal()">Cancelar</button><button class="btn" id="dv-ok">Diferir ${ok.length}</button></div>`);
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="dv-ok">Diferir ${ok.length}</button></div>`);
   const pista = () => { const f = $('dv-fecha').value; if (!f) { $('dv-hint').textContent = ''; return; }
     const no = zonasM.filter(zc => { const z = zona(zc) || {}; return !(R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(f))); });
     $('dv-hint').innerHTML = no.length ? `<b style="color:#B45309">${no.map(zc => esc(((zona(zc) || {}).nombre || zc).split(' ·')[0])).join(', ')} no ${no.length > 1 ? 'salen' : 'sale'} el ${esc(fechaLarga(f))}</b>: sus paquetes entran en su siguiente salida.` : `Entran en la planificación del ${esc(fechaLarga(f))}.`; };
@@ -769,7 +769,7 @@ async function aprobar(confirmado = false) {   // confirmado === true solo desde
     modal(`<div class="hd"><h2>${pend.length === 1 ? 'Un viaje no llega' : pend.length + ' viajes no llegan'} al mínimo</h2></div>
       <ul class="mini">${pend.map(r => { const v = veh(r.vehiculo_id) || {}; const mn = +r.minimo || minimoDe(v); return `<li><b>${esc(r.codigo)}</b> · ${esc(v.placa || '')}: B/. ${fmt(monto(r))} de B/. ${fmt(mn)} (faltan B/. ${fmt(mn - monto(r))})</li>`; }).join('')}</ul>
       <p class="mini">Puedes cerrar y agregarlos a otro camión desde su tarjeta, o publicar ahora y que salgan igualmente (queda registrado que lo aceptaste y se avisa a los ejecutivos y al gerente comercial).</p>
-      <div class="row" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn sec" onclick="closeModal()">Revisar antes</button><button class="btn" id="ap-igual">Publicar y que salgan igualmente</button></div>`);
+      <div class="row" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn sec" data-accion="cerrar">Revisar antes</button><button class="btn" id="ap-igual">Publicar y que salgan igualmente</button></div>`);
     $('ap-igual').onclick = async () => { closeModal(); await aceptarBajoMinimo(pend.map(r => r.id)); await aprobar(true); };
     return;
   }
@@ -1049,7 +1049,7 @@ function renderSeguimiento() {
   // incidencias
   $('tb-inc').innerHTML = inc.length ? inc.map(i => { const r = S.rutas.find(x => x.id === i.ruta_id) || {}; const pa = S.paradas.find(x => x.id === i.parada_id); const c = pa && pa.cliente_id ? cli(pa.cliente_id) : null; const st = IEST[i.estado] || [i.estado, 'p-mut']; return `<tr><td class="code">${new Date(i.created_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' })}</td><td class="code"><b style="color:${(veh(r.vehiculo_id) || {}).color}">${r.codigo || ''}</b></td><td>${esc(i.actor || r.conductor || '')}</td><td><span class="pill ${i.tipo === 'demora' ? 'p-warn' : (catxBuscar('tipos_incidente', i.tipo) || {}).severidad === 'alta' || i.tipo === 'accidente' ? 'p-crit' : 'p-info'} nodot">${esc((catxBuscar('tipos_incidente', i.tipo) || {}).nombre || i.tipo)}</span>${i.foto ? ` <a href="#" data-inc-foto="${i.id}" title="Ver foto">📷</a>` : ''}</td><td>${esc(i.descripcion || '')}</td><td class="num">${i.demora_min ? i.demora_min + '′' : '—'}</td><td class="mini">${c ? esc(c.nombre) : pa ? esc(pa.tipo) : '—'}</td><td><span class="pill ${st[1]}">${st[0]}</span></td><td>${i.estado !== 'cerrada' ? `<button class="btn sec xs" data-inc-close="${i.id}">Cerrar</button>` : ''}</td></tr>`; }).join('') : `<tr><td colspan="9" class="note">Sin incidencias${SEG.inc || SEG.chofer || SEG.ruta ? ' con estos filtros' : ''}.</td></tr>`;
   $('inc-note').textContent = `${inc.length} de ${incAll.length}`;
-  document.querySelectorAll('[data-inc-foto]').forEach(a => a.onclick = e => { e.preventDefault(); const i = S.incidencias.find(x => x.id === a.dataset.incFoto); if (i && i.foto) modal(`<h2>Foto del incidente</h2><img src="${i.foto}" style="max-width:100%;border-radius:8px"><div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn sec" onclick="closeModal()">Cerrar</button></div>`); });
+  document.querySelectorAll('[data-inc-foto]').forEach(a => a.onclick = e => { e.preventDefault(); const i = S.incidencias.find(x => x.id === a.dataset.incFoto); if (i && i.foto) modal(`<h2>Foto del incidente</h2><img src="${esc(urlFoto(i.foto))}" style="max-width:100%;border-radius:8px"><div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn sec" data-accion="cerrar">Cerrar</button></div>`); });
   document.querySelectorAll('[data-inc-close]').forEach(b => b.onclick = async () => { if (!exige('seguimiento.incidencias')) return; const i = S.incidencias.find(x => x.id === b.dataset.incClose); await DB.update('incidencias', { id: i.id }, { estado: 'cerrada', cerrada_at: new Date().toISOString() }); await DB.audit('incidencias', 'cierre', `${i.tipo}: ${i.descripcion || ''} · cerrada por torre de control`, ACTOR, false, i.id); toast('Incidencia cerrada'); await refreshLive(); });
   // paradas por ruta
   $('seg-rutas').innerHTML = rutas.length ? rutas.map(r => { const v = veh(r.vehiculo_id) || {}; const st = S.paradas.filter(p => p.ruta_id === r.id && (!SEG.estado || p.estado === SEG.estado)).sort((a, b) => a.secuencia - b.secuencia); const done = S.paradas.filter(p => p.ruta_id === r.id && !['pendiente', 'en_sitio'].includes(p.estado)).length, tot = S.paradas.filter(p => p.ruta_id === r.id).length; return `<div class="card flat veh" style="--vc:${v.color};padding:12px 14px"><div class="hd" style="margin-bottom:6px"><div><b>${r.codigo}</b> · ${v.placa} · ${esc(r.conductor)}${r.ayudante ? ' + ' + esc(r.ayudante) : ''}<div class="mini">${done}/${tot} paradas · salida ${r.salida_at ? new Date(r.salida_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' }) : r.hora_salida || '—'} · regreso previsto ${r.hora_fin_prevista || '—'}${r.km_real ? ' · ' + f1(r.km_real) + ' km reales' : ''}</div></div><div>${rpill(r.estado)}${r.version > 1 ? ` <span class="pill p-info nodot">v${r.version}</span>` : ''}</div></div><div class="bar" style="margin-bottom:8px"><i style="width:${tot ? done / tot * 100 : 0}%"></i></div><div class="tw"><table><tbody>${st.map(s => { const c = s.cliente_id ? cli(s.cliente_id) : null; return `<tr><td class="num" style="width:30px">${s.secuencia}</td><td>${c ? esc(c.nombre) : esc(s.notas)}${s.checkin_at ? `<div class="mini">check-in ${new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' })}${s.distancia_checkin_m != null ? ' · ' + Math.round(s.distancia_checkin_m) + ' m' : ''}${s.receptor ? ' · recibe ' + esc(s.receptor) : ''}</div>` : ''}</td><td class="code">${s.eta}</td><td>${stpill(s.estado)}${s.resultado ? ` <div class="mini">${esc(s.resultado)}</div>` : ''}</td></tr>`; }).join('') || '<tr><td class="note">Sin paradas con este estado.</td></tr>'}</tbody></table></div></div>`; }).join('') : '<div class="empty">Ninguna ruta publicada con estos filtros. Aprueba rutas en Planificación y libéralas desde Manifiesto.</div>';
@@ -1190,7 +1190,7 @@ $('b-reset').onclick = async () => { if (!exige('sistema.reset')) return; if (!c
 window.addEventListener('DOMContentLoaded', async function () { // espera a salida.js e incentivos.js
   try { await Auth.init({ valida: f => f.permisos.some(x => x.startsWith('ver.')), textoSinAcceso: 'Tu rol solo usa la app del conductor. Ábrela desde el teléfono: …/conductor.html' }); } catch (e) { return; } // sin sesión: queda la pantalla de inicio de sesión
   if (Auth.activo) ACTOR = Auth.perfil.nombre || Auth.perfil.email;
-  try { await DB.init(); } catch (e) { $('mode-txt').textContent = 'Sin conexión con la base'; document.querySelector('.main').innerHTML = `<div class="card" style="margin:40px auto;max-width:560px"><h2>No hay conexión con la base de datos</h2><p class="note">${esc(e.message || e)}</p><p class="note">En producción la torre no trabaja sin base de datos para no perder información. Reintenta en unos minutos.</p><button class="btn pri" onclick="location.reload()">Reintentar</button></div>`; return; }
+  try { await DB.init(); } catch (e) { $('mode-txt').textContent = 'Sin conexión con la base'; document.querySelector('.main').innerHTML = `<div class="card" style="margin:40px auto;max-width:560px"><h2>No hay conexión con la base de datos</h2><p class="note">${esc(e.message || e)}</p><p class="note">En producción la torre no trabaja sin base de datos para no perder información. Reintenta en unos minutos.</p><button class="btn pri" data-accion="recargar">Reintentar</button></div>`; return; }
   initMap(); await loadAll(); aplicarPermisosUI(); render();
   $('ctx-sync').textContent = DB.getMode() === 'supabase' ? 'Sincronizado con Supabase' : 'Modo local';
   setInterval(() => { if (['torre', 'seguimiento', 'verif', 'avisos'].includes(S.view) && !document.hidden) refreshLive().catch(console.warn); }, DB.getMode() === 'supabase' ? 10000 : 4000);
