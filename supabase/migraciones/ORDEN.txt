@@ -34,3 +34,4 @@
 2026-12-07d_pedido_por_paquete.sql
 2026-12-07e_perfil_persona_bodega.sql
 2026-12-08_rutas_dia.sql
+2026-12-08b_revision_seguridad.sql
