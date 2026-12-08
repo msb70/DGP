@@ -1,7 +1,7 @@
 // DGP · Edge Function "asistente" (8-dic-2026): chatbot de la Torre de Control (Gemini; Claude como respaldo).
 // Solo responde sobre el sistema DGP y sus datos. Consulta la base con la SESIÓN del usuario (RLS: cada rol ve lo suyo) mediante
 // herramientas de solo lectura (herramientas.ts). No escribe nada.
-// 8-dic (Miguel): modelo Gemini de Google. Secretos: GEMINI_API_KEY · opcional ASISTENTE_MODEL (por defecto gemini-3.8-flash),
+// 8-dic (Miguel): modelo Gemini de Google. Secretos: GEMINI_API_KEY · opcional ASISTENTE_MODEL (por defecto gemini-3.6-flash),
 //   IA_CUPO_DIARIO (cupo compartido con la función ia). Si no hay GEMINI_API_KEY y sí ANTHROPIC_API_KEY, usa Claude.
 // Despliegue: supabase functions deploy asistente   (con verify_jwt)
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
@@ -67,28 +67,34 @@ async function ejecutar(db: any, nombre: string, args: any, usadas: string[]) {
 /* Gemini (generateContent + function calling). Cada functionResponse lleva el id y el nombre de su functionCall. */
 async function conGemini(key: string, db: any, system: string, hist: any[], usadas: string[]): Promise<Res> {
   // 503/429 = modelo saturado: se reintenta con espera y, si sigue, se pasa al modelo de respaldo (ASISTENTE_MODEL_RESPALDO)
-  const modelos = [Deno.env.get("ASISTENTE_MODEL") || "gemini-3.8-flash", Deno.env.get("ASISTENTE_MODEL_RESPALDO") || "gemini-3.6-flash"];
-  // Velocidad (8-dic): pensamiento «low», 20 s máximo por llamada y 50 s en total; ante saturación pasa al modelo de respaldo.
+  // 8-dic: gemini-3.8-flash se quedaba >20 s sin responder (saturado); 3.6-flash respondía en ~8 s. Principal 3.6-flash con
+  // pensamiento mínimo; respaldo 3.1-flash-lite. Un modelo que falla en una pregunta no se vuelve a probar en esa misma pregunta.
+  const modelos = [Deno.env.get("ASISTENTE_MODEL") || "gemini-3.6-flash", Deno.env.get("ASISTENTE_MODEL_RESPALDO") || "gemini-3.1-flash-lite"];
+  const caidos = new Set<string>();
+  const pensar = (m: string) => (/3\.8|pro|argon|gemini-4/.test(m) ? "low" : "minimal");
+  // Velocidad (8-dic): pensamiento mínimo, 15 s máximo por llamada y 50 s en total; ante saturación pasa al modelo de respaldo.
   const t0 = Date.now();
-  const llamar = async (body: string) => {
-    let ultimo = 0;
-    for (const modelo of modelos) {
+  const llamar = async (req: any) => {
+    let ultimo = 504;
+    for (const modelo of modelos.filter((m) => !caidos.has(m))) {
+      const body = JSON.stringify({ ...req, generationConfig: { ...req.generationConfig, thinkingConfig: { thinkingLevel: pensar(modelo) } } });
       const quedan = 50_000 - (Date.now() - t0); if (quedan < 3000) return { status: 504 };
       const t1 = Date.now();
       try {
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body, signal: AbortSignal.timeout(Math.min(20_000, quedan)) });
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body, signal: AbortSignal.timeout(Math.min(15_000, quedan)) });
         console.log("asistente gemini", modelo, r.status, `${Date.now() - t1} ms`);
         if (r.ok) return { r };
         ultimo = r.status; const t = await r.text(); console.error("gemini", modelo, r.status, t.slice(0, 300));
-        if (![429, 500, 503].includes(r.status)) return { status: r.status };
-      } catch (e) { ultimo = 504; console.error("gemini", modelo, "sin respuesta", `${Date.now() - t1} ms`, String(e).slice(0, 120)); }
+        if (![404, 429, 500, 503].includes(r.status)) return { status: r.status };
+        caidos.add(modelo);
+      } catch (e) { ultimo = 504; caidos.add(modelo); console.error("gemini", modelo, "sin respuesta", `${Date.now() - t1} ms`, String(e).slice(0, 120)); }
     }
     return { status: ultimo };
   };
   const tools = [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: t.input_schema })) }];
   const contents: any[] = hist.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
   for (let i = 0; i < MAX_VUELTAS; i++) {
-    const { r, status } = await llamar(JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, tools, generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } } }));
+    const { r, status } = await llamar({ system_instruction: { parts: [{ text: system }] }, contents, tools, generationConfig: { maxOutputTokens: 2048 } });
     if (!r) return { error: status === 503 || status === 429 ? "Gemini está saturado en este momento. Intenta de nuevo en un minuto." : status === 504 ? "Gemini tardó demasiado en responder. Intenta de nuevo o haz una pregunta más concreta." : `El asistente no respondió (${status})` };
     const j: any = await r.json();
     const parts: any[] = j.candidates?.[0]?.content?.parts || [];
