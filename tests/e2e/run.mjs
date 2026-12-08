@@ -360,6 +360,12 @@ await prueba('Pedidos: filtro por día y anexar o resolver excepciones solo a su
   // 8-dic: tarjeta del camión en Planificación: ruta y camión i/N, placa, conductor, mínimo y máximo, paquetes, $, facturas, horas
   const tj = await admin.evaluate(() => { const c = document.querySelector('#plan-veh .card.veh'); if (!c) return null; const t = c.textContent; return ['Camión 1/', 'Placa', 'Conductor:', 'Capacidad mínima', 'Capacidad máxima', 'Paquetes', 'Facturas', 'Monto (con ITBMS)', 'Km a recorrer', 'Salida', 'Regreso', 'Cobros', 'Órdenes de compra', 'Paradas adicionales'].filter(x => !t.includes(x)); });
   if (tj) assert(!tj.length, 'a la tarjeta del camión le falta: ' + tj.join(', '));
+  // 8-dic: «Añadir parada»: la recogida exige una orden de compra de la lista y el retiro una nota de crédito de Zoho
+  const ap = await admin.evaluate(async () => { if (!S.rutas.some(r => SV_ABIERTAS.includes(r.estado))) return null; agregarServicio(null, 'recogida'); const o = {}; o.sel = !!document.getElementById('sv-ocsel') && document.getElementById('sv-prov').readOnly;
+    document.getElementById('sv-ok').click(); await new Promise(r => setTimeout(r, 300)); o.e1 = document.getElementById('sv-err').textContent;
+    const k = S.clientes[0]; document.getElementById('sv-sub').value = 'retiro'; document.getElementById('sv-sub').dispatchEvent(new Event('change')); const i = document.getElementById('sv-cli'); i.value = `${k.codigo} · ${k.nombre}`; i.dispatchEvent(new Event('input'));
+    await new Promise(r => setTimeout(r, 1500)); document.getElementById('sv-ok').click(); await new Promise(r => setTimeout(r, 300)); o.e2 = document.getElementById('sv-err').textContent; closeModal(); return o; });
+  if (ap) { assert(ap.sel, 'la recogida no ofrece la lista de órdenes de compra'); assert(/orden de compra/i.test(ap.e1), 'la recogida no exige elegir la orden de compra: ' + ap.e1); assert(/nota de crédito/i.test(ap.e2), 'el retiro no exige la nota de crédito: ' + ap.e2); }
   // 8-dic: fechas dd/mm/aaaa
   assert(await admin.evaluate(() => fmtFecha('2026-12-08') === '08/12/2026' && /08\/12\/2026/.test(fechaLarga('2026-12-08'))), 'fmtFecha/fechaLarga no dan dd/mm/aaaa');
   // 8-dic: diferir varios paquetes marcados con una misma fecha

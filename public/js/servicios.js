@@ -30,10 +30,13 @@ function agregarServicio(ridPreset, subPreset) {
       <label class="mini" style="grid-column:1/-1">Viaje *<select id="sv-r" style="width:100%">${rutas.map(r => `<option value="${r.id}">${esc(r.codigo)} · ${esc(fmtFecha(r.fecha || ''))} · ${esc((veh(r.vehiculo_id) || {}).placa || '')} · ${esc(r.conductor || 'sin conductor')} · ${esc(r.estado)}</option>`).join('')}</select></label>
       <div id="sv-aviso" class="mini" style="grid-column:1/-1"></div>
       <div data-sv="servicio retiro" style="grid-column:1/-1"><label class="mini">Cliente * <span id="sv-cn"></span><input id="sv-cli" list="sv-cli-l" placeholder="Código o nombre" autocomplete="off" style="width:100%"><datalist id="sv-cli-l">${S.clientes.slice(0, 4000).map(k => `<option value="${esc(cliTxt(k))}">`).join('')}</datalist></label></div>
+      <label class="mini" data-sv="recogida" style="grid-column:1/-1">Orden de compra por recoger * <span class="note">(pendientes en Zoho cuyo proveedor tiene ubicación)</span><select id="sv-ocsel" style="width:100%"></select></label>
       <label class="mini" data-sv="recogida">Proveedor *<input id="sv-prov" maxlength="100" style="width:100%" placeholder="Ej.: Importadora Wong (fiambreras)"></label>
       <label class="mini" data-sv="recogida">Orden de compra *<input id="sv-oc" maxlength="40" style="width:100%;font-family:var(--mono)" placeholder="PO-00123"></label>
-      <label class="mini" data-sv="retiro" style="grid-column:1/-1">Factura original del pedido *<input id="sv-fac" list="sv-fac-l" maxlength="40" style="width:100%;font-family:var(--mono)" placeholder="Factura que se entregó y ahora se retira"><datalist id="sv-fac-l"></datalist></label>
-      <label class="mini" style="grid-column:1/-1"><span id="sv-dir-l">Dirección *</span><input id="sv-dir" maxlength="250" style="width:100%"></label>
+      <label class="mini" data-sv="retiro" style="grid-column:1/-1">Nota de crédito * <span class="note">(creada en Zoho para este cliente)</span><select id="sv-nc" style="width:100%"><option value="">Elige primero el cliente</option></select><span id="sv-nc-msg" class="mini"></span></label>
+      <label class="mini" data-sv="retiro" style="grid-column:1/-1">Factura original del pedido<input id="sv-fac" list="sv-fac-l" maxlength="40" style="width:100%;font-family:var(--mono)" placeholder="Se llena con la nota de crédito"><datalist id="sv-fac-l"></datalist></label>
+      <label class="mini" data-sv="servicio retiro" style="grid-column:1/-1" id="sv-dirs-w" hidden>Direcciones conocidas del cliente<select id="sv-dirs" style="width:100%"></select></label>
+      <label class="mini" style="grid-column:1/-1"><span id="sv-dir-l">Dirección *</span> <span class="note">(o pega la ubicación de Google Maps: latitud, longitud o enlace)</span><input id="sv-dir" maxlength="250" style="width:100%"></label>
       <label class="mini" data-sv="recogida retiro" style="grid-column:1/-1"><span id="sv-art-l">Qué se recoge</span> * <span class="note">(una línea por artículo; la cantidad primero: «20 Fiambrera 32 oz»)</span><textarea id="sv-art" rows="3" maxlength="1500" style="width:100%"></textarea></label>
       <label class="mini" data-sv="servicio">Servicio *<select id="sv-tipo" style="width:100%">${SV_TIPOS.map(t => `<option>${t}</option>`).join('')}</select></label>
       <label class="mini">Tiempo estimado (min) *<input id="sv-min" type="number" min="5" max="480" step="5" value="30" style="width:100%"></label>
@@ -56,30 +59,68 @@ function agregarServicio(ridPreset, subPreset) {
   $('sv-cli').oninput = () => { const k = cliSel(); $('sv-cn').innerHTML = k ? `<span class="pill p-ok nodot">${esc(k.nombre)}</span>${k.lat == null ? ' <span class="pill p-warn nodot">sin coordenadas</span>' : ''}` : '';
     if (k && !$('sv-dir').value.trim()) $('sv-dir').value = k.direccion || '';
     $('sv-fac-l').innerHTML = k ? S.pedidos.filter(p => p.cliente_id === k.id && p.numero_factura).sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || ''))).slice(0, 30).map(p => `<option value="${esc(p.numero_factura)}">${esc(fmtFecha(p.fecha || ''))} · B/. ${fmt(p.valor)}</option>`).join('') : ''; };
+  /* 8-dic-2026 (Miguel): a) direcciones de entrega conocidas del cliente (con sus coordenadas); b) recogida = orden de compra
+     pendiente de Zoho cuyo proveedor tiene ubicación; c) retiro = nota de crédito creada en Zoho para ese cliente. */
+  let fijo = null;                                   // {dir, lat, lng}: coordenadas ya conocidas para la dirección elegida
+  let compraSel = null, ncSel = null, ncCli = null, dirsCli = null;
+  const cargaDirs = async k => { if (!k || dirsCli === k.id) return; dirsCli = k.id; $('sv-dirs-w').hidden = true;
+    let L = []; try { L = (await DB.all('cliente_direcciones', { cliente_id: k.id })).filter(d => d.direccion); } catch (e) { }
+    if (dirsCli !== k.id || !L.length) return;
+    $('sv-dirs').innerHTML = '<option value="">Elegir una dirección conocida…</option>' + L.map((d, i) => `<option value="${i}">${esc(String(d.direccion).slice(0, 110))}${d.lat == null ? ' · sin coordenadas' : ''}</option>`).join('');
+    $('sv-dirs-w').hidden = !['servicio', 'retiro'].includes(sub()); $('sv-dirs-w').style.display = $('sv-dirs-w').hidden ? 'none' : '';
+    $('sv-dirs').onchange = () => { const d = L[+$('sv-dirs').value]; if (!d) return; $('sv-dir').value = d.direccion; fijo = d.lat != null ? { dir: d.direccion, lat: +d.lat, lng: +d.lng } : null; };
+    if (!$('sv-dir').value.trim() && L.length === 1) { $('sv-dirs').value = '0'; $('sv-dirs').onchange(); } };
+  const cargaNC = async k => { if (!k || sub() !== 'retiro' || ncCli === k.id) return; ncCli = k.id; ncSel = null; $('sv-nc').innerHTML = '<option value="">Buscando en Zoho…</option>'; $('sv-nc-msg').textContent = '';
+    try { const r = await DB.fn('consulta', { accion: 'notas_credito', cliente_id: k.id }); if (ncCli !== k.id) return; const N = r.notas || [];
+      $('sv-nc').innerHTML = N.length ? '<option value="">Elige la nota de crédito…</option>' + N.map(n => `<option value="${esc(n.id)}">${esc(n.numero)} · ${esc(fmtFecha(n.fecha || ''))} · $${fmt(n.total)}${n.factura ? ' · factura ' + esc(n.factura) : ''}</option>`).join('') : '<option value="">Este cliente no tiene notas de crédito en Zoho</option>';
+      $('sv-nc-msg').textContent = N.length ? '' : (r.aviso || 'Crea primero la nota de crédito en Zoho: sin ella no se puede programar el retiro.');
+    } catch (e) { ncCli = null; $('sv-nc').innerHTML = '<option value="">No se pudo consultar Zoho</option>'; $('sv-nc-msg').textContent = 'Zoho no respondió: ' + (e.message || e); } };
+  $('sv-nc').onchange = async () => { ncSel = null; const id = $('sv-nc').value; if (!id) return; $('sv-nc-msg').textContent = 'Leyendo la nota de crédito…';
+    try { const n = await DB.fn('consulta', { accion: 'nota_credito', id }); if ($('sv-nc').value !== id) return; ncSel = n; if (n.factura) $('sv-fac').value = n.factura;
+      $('sv-art').value = (n.lineas || []).map(l => `${l.cantidad} ${l.sku ? l.sku + ' ' : ''}${l.articulo}`).join('\n'); $('sv-nc-msg').textContent = `${n.numero} · ${(n.lineas || []).length} artículo(s)`;
+    } catch (e) { $('sv-nc-msg').textContent = 'No se pudo leer la nota de crédito: ' + (e.message || e); } };
+  { const pv = id => (S.proveedores || []).find(x => x.id === id) || {}; const C = (S.compras || []).filter(c => c.estado === 'pendiente' && pv(c.proveedor_id).lat != null).sort((a, b) => String(a.fecha_entrega || '').localeCompare(String(b.fecha_entrega || '')) || String(a.numero).localeCompare(String(b.numero)));
+    const sinU = (S.compras || []).filter(c => c.estado === 'pendiente' && pv(c.proveedor_id).lat == null).length;
+    $('sv-ocsel').innerHTML = `<option value="">${C.length ? 'Elige la orden de compra…' : 'No hay órdenes de compra pendientes con ubicación'}</option>` + C.map(c => `<option value="${c.id}">${esc(c.numero)} · ${esc(c.proveedor || pv(c.proveedor_id).nombre || '')}${c.fecha_entrega ? ' · entrega ' + esc(fmtFecha(c.fecha_entrega)) : ''}</option>`).join('') + '<option value="__otra">Otra orden que no está en la lista (escribir a mano)</option>' + (sinU ? `<option disabled>${sinU} pendiente(s) sin ubicación del proveedor: fíjala en «Órdenes de compra por recoger»</option>` : '');
+    const manual = on => ['sv-prov', 'sv-oc'].forEach(id => { $(id).readOnly = !on; $(id).style.background = on ? '' : '#F1F5F9'; });
+    $('sv-ocsel').onchange = () => { const v = $('sv-ocsel').value; compraSel = C.find(c => c.id === v) || null; fijo = null;
+      if (compraSel) { const p = pv(compraSel.proveedor_id); $('sv-prov').value = compraSel.proveedor || p.nombre || ''; $('sv-oc').value = compraSel.numero; $('sv-dir').value = p.direccion || `${p.lat}, ${p.lng}`; fijo = { dir: $('sv-dir').value, lat: +p.lat, lng: +p.lng };
+        $('sv-art').value = (compraSel.lineas || []).map(l => `${l.cantidad} ${l.articulo || l.sku}`).join('\n'); manual(false); }
+      else { manual(v === '__otra'); if (v !== '__otra') { $('sv-prov').value = ''; $('sv-oc').value = ''; } } };
+    manual(false); }
+  $('sv-cli').addEventListener('input', () => { const k = cliSel(); if (k) { cargaDirs(k); cargaNC(k); } });
+  $('sv-sub').addEventListener('change', () => { const k = cliSel(); if (k) cargaNC(k); if ($('sv-dirs').options.length > 1) { $('sv-dirs-w').hidden = !['servicio', 'retiro'].includes(sub()); $('sv-dirs-w').style.display = $('sv-dirs-w').hidden ? 'none' : ''; } });
   $('sv-ok').onclick = async () => {
     document.querySelectorAll('.campo-error').forEach(x => x.classList.remove('campo-error'));
     const k = sub(); const r = rutas.find(x => x.id === $('sv-r').value);
     const c = k === 'recogida' ? null : cliSel(); if (k !== 'recogida' && !c) return formError('sv-err', 'Elige el cliente de la lista.', 'sv-cli');
     const prov = $('sv-prov').value.trim(), oc = $('sv-oc').value.trim().toUpperCase(), fac = $('sv-fac').value.trim().toUpperCase();
+    if (k === 'recogida' && !$('sv-ocsel').value) return formError('sv-err', 'Elige la orden de compra por recoger.', 'sv-ocsel');
     if (k === 'recogida' && prov.length < 3) return formError('sv-err', 'Escribe el nombre del proveedor.', 'sv-prov');
     if (k === 'recogida' && oc.length < 2) return formError('sv-err', 'Escribe el número de la orden de compra: el proveedor no despacha sin ella.', 'sv-oc');
-    if (k === 'retiro' && fac.length < 2) return formError('sv-err', 'Escribe la factura original del pedido que se retira.', 'sv-fac');
+    if (k === 'retiro' && !ncSel) return formError('sv-err', 'Elige la nota de crédito de Zoho: el retiro se programa contra una nota de crédito ya creada.', 'sv-nc');
     const dir = $('sv-dir').value.trim(); if (dir.length < 5) return formError('sv-err', 'Escribe la dirección.', 'sv-dir');
     const arts = k === 'servicio' ? [] : svArticulos($('sv-art').value); if (k !== 'servicio' && !arts.length) return formError('sv-err', k === 'recogida' ? 'Escribe qué se recoge.' : 'Escribe qué se retira y cuánto.', 'sv-art');
     const min = Math.round(+$('sv-min').value); if (!(min >= 5 && min <= 480)) return formError('sv-err', 'El tiempo estimado va de 5 a 480 minutos.', 'sv-min');
     $('sv-ok').disabled = true;
-    let lat = c ? c.lat : null, lng = c ? c.lng : null;
-    if (!c || dir !== (c.direccion || '') || lat == null) { try { const g = await GEO.geocode(dir + ', Panamá'); if (g) { lat = g.lat; lng = g.lng; } } catch (e) { } }
+    // Coordenadas, en este orden: 1) dirección conocida elegida (cliente u orden de compra); 2) ubicación pegada (lat, lng o enlace);
+    // 3) la del cliente si la dirección es la suya; 4) Google (el mismo buscador de las direcciones de Zoho); 5) OpenStreetMap.
+    let lat = null, lng = null, aprox = false;
+    if (fijo && fijo.dir === dir) { lat = fijo.lat; lng = fijo.lng; }
     if (lat == null) { const g = typeof excParseUbic === 'function' ? excParseUbic(dir) : null; if (g && !g.fuera) { lat = g.lat; lng = g.lng; } }
-    if (lat == null) { $('sv-ok').disabled = false; return formError('sv-err', 'No hay coordenadas para esa dirección. Escribe una dirección más precisa o pega la ubicación de Google Maps (latitud, longitud o enlace).', 'sv-dir'); }
+    if (lat == null && c && c.lat != null && dir === (c.direccion || '')) { lat = c.lat; lng = c.lng; }
+    if (lat == null) { try { const g = await DB.fn('consulta', { accion: 'geocodificar_texto', nombre: c ? c.nombre : prov, direccion: dir }); if (g && g.ok) { lat = g.lat; lng = g.lng; aprox = g.estado === 'aproximada'; } } catch (e) { } }
+    if (lat == null) { try { const g = await GEO.geocode(dir + ', Panamá'); if (g) { lat = g.lat; lng = g.lng; aprox = true; } } catch (e) { } }
+    if (lat == null) { $('sv-ok').disabled = false; return formError('sv-err', 'No se encontró esa dirección en el mapa. Pega en el campo Dirección la ubicación de Google Maps (latitud, longitud o el enlace) y vuelve a pulsar «Agregar al viaje».', 'sv-dir'); }
     const tipo = $('sv-tipo').value, tec = $('sv-tec').value.trim(), det = $('sv-det').value.trim(), urg = $('sv-urg').checked;
     const artTxt = arts.map(a => `${a.cantidad != null ? a.cantidad + ' ' : ''}${a.articulo}`).join('; ');
     const notas = k === 'recogida' ? `📦 Recoger OC ${oc} en ${prov}${urg ? ' · URGENTE' : ''} · ${artTxt}${det ? ' · ' + det : ''} · Dirección: ${dir}`
-      : k === 'retiro' ? `↩ Retirar mercancía de la factura ${fac}${urg ? ' · URGENTE' : ''} · ${artTxt}${det ? ' · ' + det : ''} · Dirección: ${dir}`
+      : k === 'retiro' ? `↩ Retirar mercancía · nota de crédito ${ncSel.numero}${fac ? ' · factura ' + fac : ''}${urg ? ' · URGENTE' : ''} · ${artTxt}${det ? ' · ' + det : ''} · Dirección: ${dir}`
       : `🔧 ${tipo}${urg ? ' · URGENTE' : ''}${tec ? ' · técnico: ' + tec : ''}${det ? ' · ' + det : ''} · Dirección: ${dir}`;
-    const nueva = { id: DB.uuid(), ruta_id: r.id, tipo: 'servicio', subtipo: k, referencia: k === 'recogida' ? oc : k === 'retiro' ? fac : null, lugar: k === 'recogida' ? prov : null, detalle: k === 'servicio' ? null : { esperado: arts, direccion: dir },
+    const nueva = { id: DB.uuid(), ruta_id: r.id, tipo: 'servicio', subtipo: k, referencia: k === 'recogida' ? oc : k === 'retiro' ? (fac || ncSel.numero) : null, lugar: k === 'recogida' ? prov : null, compra_id: k === 'recogida' && compraSel ? compraSel.id : null,
+      detalle: k === 'servicio' ? null : Object.assign({ esperado: arts, direccion: dir }, k === 'retiro' ? { nota_credito: ncSel.numero, zoho_creditnote_id: $('sv-nc').value, factura: fac || null } : {}, k === 'recogida' && compraSel ? { orden_compra: compraSel.numero } : {}),
       cliente_id: c ? c.id : null, pedido_id: null, lat: +lat, lng: +lng, duracion_min: min, estado: 'pendiente', notas, prioridad: urg ? 1 : 0 };
-    const quien = k === 'recogida' ? prov : c.nombre; const que = k === 'recogida' ? `Recogida OC ${oc}` : k === 'retiro' ? `Retiro de ${fac}` : tipo;
+    const quien = k === 'recogida' ? prov : c.nombre; const que = k === 'recogida' ? `Recogida OC ${oc}` : k === 'retiro' ? `Retiro ${ncSel.numero}${fac ? ' (factura ' + fac + ')' : ''}` : tipo;
     try {
       if (editable(r)) {   // se ordena con las entregas
         r._serv = S.paradas.filter(x => x.ruta_id === r.id && x.tipo === 'servicio').concat([nueva]);
@@ -95,7 +136,7 @@ function agregarServicio(ridPreset, subPreset) {
       await DB.audit('paradas', k === 'servicio' ? 'servicio_agregado' : k + '_agregada', `${r.codigo}: ${que} en ${quien} (${min} min)${artTxt ? ' · ' + artTxt.slice(0, 200) : ''}${tec ? ' · técnico ' + tec : ''}${editable(r) ? '' : ' · agregada al final (viaje ya liberado)'}`, ACTOR, false, r.id);
       if (r.conductor && !editable(r)) await DB.notificar('telegram', r.conductor, 'conductor', `Nueva parada · ${r.codigo}`, `${que} en ${quien}: ${dir}. Actualiza la app.`, 'parada sin factura', r.id);
     } catch (e) { $('sv-ok').disabled = false; return formError('sv-err', 'No se pudo agregar: ' + (e.message || e)); }
-    closeModal(); toast(`${SV_SUB[k].ic} ${que} agregada a ${r.codigo}`); await loadAll(); render();
+    closeModal(); toast(`${SV_SUB[k].ic} ${que} agregada a ${r.codigo}${aprox ? ' · ubicación aproximada: revísala en el mapa' : ''}`); await loadAll(); render();
   };
 }
 if ($('b-servicio')) $('b-servicio').onclick = () => agregarServicio();
