@@ -32,7 +32,7 @@ function motor({ vehiculos, pedidos, reglas = {}, compras = [], proveedores = []
       update: async (t, m, u) => { if (t === 'pedidos') db.pedidos.push(Object.assign({ id: m.id }, u)); }, audit: async (...a) => db.audit.push(a), alerta: async (...a) => db.alertas.push(a) },
     Intl, Date, Math, console
   });
-  vm.runInContext(piezas.join('\n') + '\nthis.planificar = planificar; this.cabe = cabe; this.pulirViajes = pulirViajes; this.totalesDe = totalesDe; this.maximoDe = maximoDe; this.minimoDe = minimoDe; this.fraccion = fraccion; this.capDe = capDe;', ctx);
+  vm.runInContext(piezas.join('\n') + '\nthis.planificar = planificar; this.cabe = cabe; this.pulirViajes = pulirViajes; this.fueraDeZona = fueraDeZona; this.totalesDe = totalesDe; this.maximoDe = maximoDe; this.minimoDe = minimoDe; this.fraccion = fraccion; this.capDe = capDe;', ctx);
   return { ctx, db, S };
 }
 // Flota real de DGP con los valores de la migración (cajas/kg/m³ del listado: ya no limitan)
@@ -181,6 +181,16 @@ await test('Optimización: un paquete suelto va al camión cuyo destino está m�
   A.t = ctx.totalesDe(A.peds); B.t = ctx.totalesDe(B.peds);
   const n = ctx.pulirViajes([A, B]);
   assert(n === 1 && B.peds.length === 3 && A.peds.every(p => p.entrega_lng < -79.4), 'no movió el paquete lejano al camión cercano');
+});
+
+await test('Fuera de zona: detecta el destino que desvía el viaje (datos reales 8-dic) y no marca un viaje compacto', () => {
+  const { ctx } = motor({ vehiculos: [], pedidos: [] }); const B = { lat: 8.956, lng: -79.672 };
+  const a = ctx.fueraDeZona([{ id: 1, lat: 8.9801, lng: -79.5238 }, { id: 2, lat: 8.5029, lng: -80.3647 }], B);
+  assert(a.length === 1 && a[0].paradas[0].id === 2 && a[0].km > 150, 'no marcó el destino de Penonomé en una ruta de Panamá Centro');
+  const b = ctx.fueraDeZona([{ id: 1, lat: 9.0302, lng: -79.4711 }, { id: 2, lat: 9.0273, lng: -79.4529 }, { id: 3, lat: 9.0672, lng: -79.3869 }], B);
+  assert(b.length === 0, 'marcó un viaje compacto');
+  const c = ctx.fueraDeZona([{ id: 1, lat: 8.9517, lng: -79.5562 }, { id: 2, lat: 8.9767, lng: -79.5314 }, { id: 3, lat: 8.538, lng: -80.7821 }, { id: 4, lat: 8.0707, lng: -80.9042 }], B);
+  assert(c.length === 2, 'con dos destinos lejanos en la misma dirección debe marcar los dos, marcó ' + c.length);
 });
 
 for (const r of results) console.log((r.ok ? 'PASS ' : 'FAIL ') + r.name + (r.error ? ' — ' + r.error : ''));
