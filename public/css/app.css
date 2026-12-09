@@ -308,3 +308,14 @@ div.campo-error,label.campo-error{outline:2px solid #DC2626;outline-offset:2px}
 .note.warn{color:#92400E;background:#FEF3C7;border:1px solid #FCD34D;border-radius:8px;padding:8px 10px}
 
 .brand .logo img,.auth-brand .logo img{width:100%;height:100%;object-fit:contain}
+
+/* 9-dic: botón «Actualizar de Zoho» (zohoboton.js) */
+.zb-box{display:flex;flex-direction:column;align-items:flex-end;gap:3px;margin-right:8px;position:relative}
+.zb-box .mini{max-width:360px;text-align:right;line-height:1.3}
+.zb-box .zb-ico{width:15px;height:15px;margin-right:6px;vertical-align:-2px}
+.zb-box.run .zb-ico{animation:zsp .9s linear infinite}
+.btn.sec.zrun::before{display:none}
+.zb-box.run #b-zoho{opacity:1;cursor:progress;background:linear-gradient(90deg,#EFF6FF 0%,#DBEAFE 50%,#EFF6FF 100%);background-size:200% 100%;animation:zbbar 1.4s linear infinite;border-color:#93C5FD;color:#1D4ED8}
+.zb-box.run .zb-paso{color:#1D4ED8;font-weight:600}
+@keyframes zbbar{from{background-position:200% 0}to{background-position:0 0}}
+@media (prefers-reduced-motion:reduce){.zb-box.run .zb-ico,.zb-box.run #b-zoho{animation-duration:4s}}
