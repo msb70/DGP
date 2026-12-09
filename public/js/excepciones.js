@@ -44,13 +44,18 @@ const excCap = (r, v) => `B/. ${fmt(monto(r))}/${fmt(maximoDe(v))}`;   // capaci
 function resolverExcepcion(pedId) {
   if (!exige('planificar')) return;
   const p = S.pedidos.find(x => x.id === pedId); if (!p) return; const c = cli(p.cliente_id) || {}; const zp = zonaPed(p);
-  // 4-dic-2026: una excepción siempre va a su ruta: camiones de su ruta del día elegido, o un viaje nuevo de su ruta
-  const rutas = destinosDe(p);
+  // 9-dic-2026 (Miguel): se puede asignar a CUALQUIER camión del día: primero los de su ruta, luego los de otras rutas
+  // (queda auditado como «otra ruta»). Sirve también para paquetes diferidos o elegibles («Asignar camión»).
+  const esExc = p.estado === 'en_excepcion';
+  if (!esExc) { const fp = p.fecha_programada || p.fecha; if (fp && fp >= hoy() && fp !== planFecha()) S.planFecha = fp; }
+  const F = planFecha();
+  const rutas = destinosDe(p).concat(S.rutas.filter(r => editable(r) && r.fecha === F && zp && r.zona_codigo !== zp).sort((a, b) => a.codigo.localeCompare(b.codigo)));
   const zonas = S.zonas.filter(z => z.activa !== false && (!zp || z.codigo === zp)).sort((a, b) => (+a.orden || 99) - (+b.orden || 99) || a.codigo.localeCompare(b.codigo));
   const vehs = S.vehiculos.filter(v => v.activo !== false && maximoDe(v) > 0).sort((a, b) => excLibre(b) - excLibre(a) || (a.placa || '').localeCompare(b.placa || ''));
   const sinCoord = excSinCoord(p); const d = dst(p); const cliCoord = p.direccion_id && c.lat != null ? { lat: +c.lat, lng: +c.lng } : null; // la dirección del pedido no tiene coordenada pero el cliente sí
-  modal(`<div class="hd"><div><h2>Resolver excepción · ${esc(p.numero_so)}</h2><div class="mini">${esc(c.nombre || '')} · ${esc(p.numero_factura || 'sin factura')} · B/. ${fmt(p.valor)} · ${p.cajas} cajas · ${f1(p.peso_kg)} kg</div></div></div>
-  <div class="alert warn" style="margin-bottom:10px"><span class="dot"></span><div><b>Motivo de la excepción</b><div class="mini">${esc(p.causa || '—')}</div></div></div>
+  modal(`<div class="hd"><div><h2>${esExc ? 'Resolver excepción' : 'Asignar camión'} · ${esc(p.numero_so)}</h2><div class="mini">${esc(c.nombre || '')} · ${esc(p.numero_factura || 'sin factura')} · B/. ${fmt(p.valor)} · ${p.cajas} cajas · ${f1(p.peso_kg)} kg</div></div></div>
+  <div class="alert warn" style="margin-bottom:10px"><span class="dot"></span><div><b>${esExc ? 'Motivo de la excepción' : 'Situación actual'}</b><div class="mini">${esc(p.causa || '—')}</div></div></div>
+  <label class="f" style="margin-bottom:8px">Día del viaje <input type="date" id="ex-dia" value="${esc(F)}" min="${esc(hoy())}"></label>
   <label class="f">Causa de la resolución *<select id="ex-causa"><option value="">Elige la causa…</option>${excCausas().map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}${x.requiere_nota ? ' · requiere nota' : ''}</option>`).join('')}</select></label>
   <label class="f" style="margin-top:8px">Nota <span class="mini">(obligatoria en las causas marcadas «requiere nota»; queda en la auditoría)</span><input id="ex-nota" maxlength="200" placeholder="Ej.: lo aprobó Juan Pérez por teléfono"></label>
   ${sinCoord ? `<div class="card flat" id="ex-ubic-box" style="margin-top:10px;padding:10px"><b>Ubicación de la entrega</b><div class="mini" style="margin:2px 0 6px">La dirección «${esc(String(d.direccion || '').slice(0, 90))}» no tiene coordenadas y sin ellas no se puede secuenciar la ruta. Se guarda en la dirección para los próximos pedidos; el GPS de la primera entrega la confirma.</div>
@@ -58,19 +63,20 @@ function resolverExcepcion(pedId) {
     <label class="mini" style="display:block"><input type="radio" name="ex-ub" value="pegar" ${cliCoord ? '' : 'checked'}> Pegar ubicación (latitud, longitud o enlace de Google Maps / WhatsApp)</label>
     <input id="ex-ubic" placeholder="8.9824, -79.5199  ó  https://maps.google.com/…" style="margin-top:6px;width:100%"><div class="mini" id="ex-ubic-ok" style="margin-top:4px"></div></div>` : ''}
   <div id="ex-acc-box" style="margin-top:12px;padding:6px 8px;border-radius:10px"><b>Acción</b>
-  <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="ex-acc" value="ruta" ${rutas.length ? 'checked' : 'disabled'}> Agregar a una ruta ya planificada${rutas.length ? '' : ` <span class="pill p-mut nodot">su ruta no tiene camiones el ${esc(planFecha())}</span>`}</label>
-  <select id="ex-ruta" style="width:100%;margin-top:4px" ${rutas.length ? '' : 'disabled'}>${rutas.map(r => { const v = veh(r.vehiculo_id) || {}; return `<option value="${r.id}">${esc(r.codigo)} · ${esc(v.placa || '')} ${esc(v.nombre || tipoVeh(v.tipo))} · ${excCap(r, v)} · ${esc(r.estado)}</option>`; }).join('')}</select>
+  <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="ex-acc" value="ruta" ${rutas.length ? 'checked' : 'disabled'}> Agregar a un camión ya planificado${rutas.length ? '' : ` <span class="pill p-mut nodot">no hay camiones el ${esc(fechaLarga(F))}</span>`}</label>
+  <select id="ex-ruta" style="width:100%;margin-top:4px" ${rutas.length ? '' : 'disabled'}>${rutas.map(r => { const v = veh(r.vehiculo_id) || {}; return `<option value="${r.id}">${r.zona_codigo !== zp ? '↪ otra ruta · ' : ''}${esc(r.codigo)} · ${esc(v.placa || '')} ${esc(v.nombre || tipoVeh(v.tipo))} · ${excCap(r, v)} · ${esc(r.estado)}</option>`; }).join('')}</select>
   <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="nueva" ${rutas.length ? '' : 'checked'}> Crear un viaje nuevo con un camión</label>
   <div class="row" style="margin-top:4px;gap:8px"><select id="ex-zona" style="flex:1;min-width:0">${zonas.map(z => `<option value="${z.codigo}" ${z.codigo === zp ? 'selected' : ''}>${esc(z.codigo)} · ${esc(z.nombre)}</option>`).join('')}</select>
     <select id="ex-veh" style="flex:1;min-width:0">${vehs.map(v => `<option value="${v.id}">${esc(v.placa)} ${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))} · máx. B/. ${fmt(maximoDe(v))}${excLibre(v) ? ' · libre' : ' · ya sale ese día (otro viaje)'}</option>`).join('')}</select></div>
   <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="diferir"> Diferir a la próxima salida de su ruta (${esc(fechaLarga(proximaSalida(zp, planFecha())))})</label></div>
   <label class="mini" id="ex-forzar-box" style="display:block;margin-top:10px;padding:4px 6px;border-radius:8px"><input type="checkbox" id="ex-forzar"> Agregar aunque supere la capacidad del camión (queda marcado y auditado)</label>
-  <div class="mini" style="margin-top:8px">Solo camiones de su ruta${zp ? ` (${esc(((zona(zp) || {}).nombre || zp).split(' ·')[0])})` : ''} del ${esc(fechaLarga(planFecha()))}. ${p.zoho_salesorder_id ? 'La ruta de la orden en Zoho no cambia.' : ''}</div>
+  <div class="mini" style="margin-top:8px">Camiones del ${esc(fechaLarga(F))}: primero los de su ruta${zp ? ` (${esc(((zona(zp) || {}).nombre || zp).split(' ·')[0])})` : ''}, luego los de otras rutas (↪). El viaje nuevo puede ser con cualquier camión. ${p.zoho_salesorder_id ? 'La ruta de la orden en Zoho no cambia.' : ''}</div>
   <div class="form-err" id="ex-err" hidden></div>
   <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn sec" id="ex-cancel">Cancelar</button><button class="btn" id="ex-ok">Aplicar</button></div>`);
   const ub = $('ex-ubic'); if (ub) ub.oninput = () => { const g = excParseUbic(ub.value); $('ex-ubic-ok').innerHTML = !ub.value.trim() ? '' : !g ? '<span class="ind-no">No reconozco la ubicación</span>' : g.fuera ? '<span class="ind-no">Queda fuera de Panamá</span>' : `<span class="ind-ok">✓ ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}</span>`; const r = document.querySelector('input[name="ex-ub"][value="pegar"]'); if (r) r.checked = true; };
   $('ex-ruta').onfocus = () => { const r = document.querySelector('input[name="ex-acc"][value="ruta"]'); if (r && !r.disabled) r.checked = true; };
   $('ex-zona').onfocus = $('ex-veh').onfocus = () => { document.querySelector('input[name="ex-acc"][value="nueva"]').checked = true; };
+  $('ex-dia').onchange = e => { const v = e.target.value; if (!v || v < hoy()) return; S.planFecha = v; resolverExcepcion(pedId); };
   $('ex-cancel').onclick = closeModal;
   $('ex-ok').onclick = () => aplicarResolucion(p.id, cliCoord);
 }
@@ -123,7 +129,7 @@ async function aplicarResolucion(pedId, cliCoord) {
     }
   }
   // 2. agregar a la ruta o crear el viaje
-  if (dest) { await moverPedido(p.id, dest.id, motivo, forzar); }
+  if (dest) { const otra = zonaPed(p) && dest.zona_codigo !== zonaPed(p); await moverPedido(p.id, dest.id, otra ? `${motivo} · camión de otra ruta (${dest.zona_codigo})` : motivo, forzar, otra); }
   else await crearViajeManual(p, nueva.v, nueva.z, motivo);
   const pf = S.pedidos.find(x => x.id === p.id) || {};
   if (pf.estado !== 'planificado') return; // moverPedido ya avisó por qué no se pudo
