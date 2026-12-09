@@ -364,8 +364,15 @@ function renderGD() {
   document.querySelectorAll('[data-gdr]').forEach(b => b.onclick = () => recibirEncargado(b.dataset.gdr)); document.querySelectorAll('[data-acta]').forEach(b => b.onclick = () => imprimirActa(b.dataset.acta));
 }
 async function recibirEncargado(rid) { if (!exige('gd')) return; const r = S.rutas.find(x => x.id === rid); const qs = S.paquetes.filter(q => q.ruta_id === rid && q.estado === 'registrado'); const now = new Date().toISOString(); for (const q of qs) await DB.update('paquetes', { id: q.id }, { estado: 'en_bodega', encargado: ACTOR, recibido_encargado_at: now }); await DB.audit('paquetes', 'recibido_encargado', `${r.codigo}: ${ACTOR} recibió ${qs.length} paquetes firmados`, ACTOR, false, rid); toast(`${qs.length} paquetes recibidos`); await loadAll(); render(); }
-function entregarGD() {
-  const FG = fechaFiltro('gd-fecha'); const qs = S.paquetes.filter(q => q.estado === 'en_bodega' && enFecha(S.rutas.find(r => r.id === q.ruta_id) || {}, FG)); const gd = S.personas.filter(p => p.rol === 'gestion_documental' && p.activo !== false);   // 9-dic: solo personas activas const rs = [...new Set(qs.map(q => (S.rutas.find(r => r.id === q.ruta_id) || {}).codigo))].sort();
+/* 9-dic-2026: quién puede recibir en Gestión Documental = personas activas con ese rol + usuarios activos con ese rol
+   (un usuario puede no tener ficha en Personas, p. ej. Elisbeth Delgado). Si no se pueden leer los usuarios, solo Personas. */
+async function receptoresGD() {
+  const nom = new Set(S.personas.filter(p => p.rol === 'gestion_documental' && p.activo !== false).map(p => String(p.nombre || '').trim()).filter(Boolean));
+  try { (await DB.all('perfiles', { rol: 'gestion_documental' }) || []).forEach(u => { if (u.activo !== false && u.nombre) nom.add(String(u.nombre).trim()); }); } catch (e) { /* sin permiso o modo demo */ }
+  return [...nom].sort((a, b) => a.localeCompare(b)).map(nombre => ({ nombre }));
+}
+async function entregarGD() {
+  const FG = fechaFiltro('gd-fecha'); const qs = S.paquetes.filter(q => q.estado === 'en_bodega' && enFecha(S.rutas.find(r => r.id === q.ruta_id) || {}, FG)); const gd = await receptoresGD();   /* 9-dic: personas y usuarios activos con rol Gestión documental */ const rs = [...new Set(qs.map(q => (S.rutas.find(r => r.id === q.ruta_id) || {}).codigo))].sort();
   modal(`<h2>Entrega a Gestión Documental</h2><div class="note" style="margin:6px 0 10px">${qs.length} paquetes firmados de ${rs.length} rutas (${rs.join(', ')}). Se genera un acta con la lista.</div>
   <label class="f">Recibe<select id="gd-rec">${gd.map(p => `<option>${esc(p.nombre)}</option>`).join('') || '<option value="">— sin personas activas de Gestión Documental en Catálogo —</option>'}</select></label><label class="f" style="margin-top:8px">Observaciones<input id="gd-obs" placeholder="Opcional"></label>
   <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn sec" id="gd-x">Cancelar</button><button class="btn" id="gd-ok">Entregar y generar acta</button></div>`);
@@ -503,14 +510,14 @@ function pedirConductor(r, yLiberar) {
 // ===================== GESTIÓN DOCUMENTAL: entregar todo de una vez + animación (20-nov-2026) =====================
 /* Recibe (encargado de bodega) y entrega a Gestión Documental todos los paquetes firmados y registrados de todas las rutas
    en un solo paso y con una sola acta. Luego anima ruta por ruta (camión, viaje, conductor y nº de documentos). */
-function entregarTodoGD() {
+async function entregarTodoGD() {
   if (!exige('gd')) return;
   const rutas = S.rutas.filter(r => r.estado !== 'simulada' && enFecha(r, fechaFiltro('gd-fecha')));   // 8-dic: solo la fecha filtrada
   const qs = S.paquetes.filter(q => ['registrado', 'en_bodega'].includes(q.estado) && rutas.some(r => r.id === q.ruta_id));
   if (!qs.length) return toast('No hay paquetes firmados y registrados por entregar');
   const porRuta = rutas.map(r => ({ r, q: qs.filter(q => q.ruta_id === r.id) })).filter(x => x.q.length).sort((a, b) => a.r.codigo.localeCompare(b.r.codigo));
   const sinTerminar = rutas.map(r => ({ r, n: S.paquetes.filter(q => q.ruta_id === r.id && PQ_ORD.indexOf(q.estado) < 5).length })).filter(x => x.n);
-  const gd = S.personas.filter(p => p.rol === 'gestion_documental' && p.activo !== false);   // 9-dic: solo personas activas
+  const gd = await receptoresGD();   /* 9-dic: personas y usuarios activos con rol Gestión documental */
   modal(`<div class="hd"><div><h2>Entregar todo a Gestión Documental</h2><div class="mini">${qs.length} documentos de ${porRuta.length} ruta(s). Se reciben como encargado de bodega y se entregan con una sola acta.</div></div></div>
     <div class="tw" style="max-height:260px;overflow:auto"><table><thead><tr><th>Ruta · viaje</th><th>Camión</th><th>Conductor</th><th class="num">Documentos</th></tr></thead><tbody>
     ${porRuta.map(x => { const v = veh(x.r.vehiculo_id) || {}; return `<tr><td><span class="swatch" style="background:${rutaColor(x.r)}"></span><b>${esc(x.r.codigo)}</b> <span class="mini">${esc(viajeTxt(x.r))}</span></td><td class="code">${esc(v.placa || '')}</td><td>${esc(x.r.conductor || '—')}</td><td class="num"><b>${x.q.length}</b></td></tr>`; }).join('')}</tbody></table></div>
