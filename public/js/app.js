@@ -114,6 +114,8 @@ const cargarRutasDia = async () => { try { const L = await DB.all('rutas_dia', n
 const saleDiaPorRegla = (z, F) => !!z && z.tipo !== 'retiro' && (R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(F)));
 const saleDia = (z, F) => { if (!z || z.tipo === 'retiro') return false; const sel = rutasDiaSel(F); return sel ? sel.has(z.codigo) : saleDiaPorRegla(z, F); };
 const fechaEntregaPed = p => { const rg = R('respetar_fecha_entrega'); if (rg.activo === false) return null; return p.fecha_programada || (rg.usar_fecha_zoho ? p.fecha : null) || null; };
+/* 9-dic-2026: viaje creado a mano = simulado cuyo pedido de origen conserva la causa «Viaje nuevo <código> con <placa>» (crearViajeManual). */
+const esViajeManual = r => r.estado === 'simulada' && (S.pedidos || []).some(p => p.ruta_id === r.id && String(p.causa || '').startsWith(`Viaje nuevo ${r.codigo} `));
 const ocupaVehiculo = (r, F) => r.estado !== 'simulada' && ((r.fecha || F) === F || (F === hoy() && (r.fecha || F) < F && !CERRADAS.includes(r.estado)));
 // 8-dic (Miguel): todas las fechas se muestran día/mes/año (dd/mm/aaaa). Los datos se guardan en ISO (aaaa-mm-dd).
 // 8-dic: filtros de fecha de cada pantalla (input type=date). Arrancan en hoy; vacío = todas las fechas.
@@ -388,8 +390,11 @@ async function planificar(confirmado) {
   // 5-dic-2026: también una propuesta de un día ANTERIOR que nunca se publicó: retiene sus pedidos (no son candidatos) y
   // se veía junto a la del día. Se avisa y, al planificar, se libera: sus pedidos vuelven a ser candidatos.
   const vencida = r => r.estado === 'simulada' && r.fecha && r.fecha < hoy() && r.fecha !== F;
+  // 9-dic-2026 (Miguel): los viajes creados a mano (Asignar camión / Resolver excepción → viaje nuevo) del día se CONSERVAN al
+  // rehacer la propuesta, con todo lo que lleven (también lo que se les pasó a mano). Su camión no lo usa el motor.
+  const manuales = S.rutas.filter(r => r.fecha === F && esViajeManual(r)), idsMan = new Set(manuales.map(r => r.id));
   if (confirmado !== true) {
-    const sim = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F), ids = new Set(sim.map(r => r.id)), peds = S.pedidos.filter(p => ids.has(p.ruta_id));
+    const sim = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F && !idsMan.has(r.id)), ids = new Set(sim.map(r => r.id)), peds = S.pedidos.filter(p => ids.has(p.ruta_id));
     const venc = S.rutas.filter(vencida), idsV = new Set(venc.map(r => r.id)), pedsV = S.pedidos.filter(p => idsV.has(p.ruta_id));
     const pub = S.rutas.filter(r => r.estado !== 'simulada' && r.fecha === F);
     if (peds.length || pedsV.length) {
@@ -408,17 +413,18 @@ async function planificar(confirmado) {
           ${acept.length ? `<li>Se pierden ${acept.length} «que salga igualmente» de viajes bajo el mínimo.</li>` : ''}
           <li>Las facturas diferidas con fecha posterior no entran; las diferidas sin fecha sí pueden volver a entrar.</li>
           ${pub.length ? `<li>Los ${pub.length} viajes ya publicados de ese día no se tocan.</li>` : ''}
+          ${manuales.length ? `<li><b>Se conservan ${manuales.length === 1 ? 'el viaje creado' : `los ${manuales.length} viajes creados`} a mano</b> (${manuales.map(r => esc(r.codigo + ' · ' + ((veh(r.vehiculo_id) || {}).placa || ''))).join(', ')}) con todo lo que llevan; su camión no se usa en la propuesta.</li>` : ''}
         </ul>
         <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="pl-rehacer">${peds.length ? 'Rehacer la propuesta' : 'Planificar'}</button></div>`);
       $('pl-rehacer').onclick = () => { closeModal(); planificar(true); };
       return;
     }
   }
-  const ocupPub = new Set(S.rutas.filter(r => ocupaVehiculo(r, F)).map(r => r.vehiculo_id));   // solo vehículos activos y marcados en «Flota para esta planificación»
+  const ocupPub = new Set(S.rutas.filter(r => ocupaVehiculo(r, F) || idsMan.has(r.id)).map(r => r.vehiculo_id));   // solo vehículos activos y marcados en «Flota para esta planificación»
   if (!S.vehiculos.some(v => usarEnPlan(v) && !ocupPub.has(v.id))) { toast('No hay vehículos activos seleccionados y libres. Márcalos en «Flota para esta planificación».'); return; }
   // Rehacer la propuesta: primero se deshace la anterior (rutas simuladas) y TODOS sus pedidos vuelven a ser candidatos.
   // Antes, un pedido que seguía ligado a la propuesta vieja quedaba fuera de la nueva (p. ej. tras sincronizar con Zoho).
-  const viejas = S.rutas.filter(r => r.estado === 'simulada' && (r.fecha === F || vencida(r))); const idsViejas = new Set(viejas.map(r => r.id));
+  const viejas = S.rutas.filter(r => r.estado === 'simulada' && !idsMan.has(r.id) && (r.fecha === F || vencida(r))); const idsViejas = new Set(viejas.map(r => r.id));
   for (const r of viejas) { await DB.update('pedidos', { ruta_id: r.id }, { ruta_id: null, estado: 'elegible' }); await DB.remove('paradas', { ruta_id: r.id }); await DB.remove('rutas', { id: r.id }); }
   S.pedidos.forEach(p => { if (p.ruta_id && idsViejas.has(p.ruta_id)) { p.ruta_id = null; if (['planificado', 'pendiente_autorizacion'].includes(p.estado)) p.estado = 'elegible'; } });
   S.rutas = S.rutas.filter(r => !idsViejas.has(r.id)); S.paradas = S.paradas.filter(x => !idsViejas.has(x.ruta_id));
@@ -439,7 +445,7 @@ async function planificar(confirmado) {
 
   $('plan-msg').innerHTML = '<div class="note">Calculando rutas y trazando calles con OSRM…</div>';
   await DB.remove('alertas', { tipo: ['capacidad', 'minimo_ruta', 'flota', 'compras'] });
-  const ocupados = new Set(S.rutas.filter(r => ocupaVehiculo(r, F)).map(r => r.vehiculo_id));
+  const ocupados = new Set(S.rutas.filter(r => ocupaVehiculo(r, F) || idsMan.has(r.id)).map(r => r.vehiculo_id));
   const libres = S.vehiculos.filter(v => usarEnPlan(v) && !ocupados.has(v.id) && maximoDe(v) > 0).sort((a, b) => maximoDe(b) - maximoDe(a));
   const flotaSel = libres.slice(); const n0 = x => (+x || 0).toLocaleString('es-PA', { maximumFractionDigits: 1 });
   // Por qué un pedido no cabe en ningún vehículo seleccionado: su monto supera el máximo del vehículo de mayor capacidad
@@ -499,7 +505,7 @@ async function planificar(confirmado) {
     if (recog.sinUbic.length) await DB.alerta('compras', 'media', `${nomR}: ${recog.sinUbic.length} orden(es) de compra sin ubicación del proveedor`, `${recog.sinUbic.map(c => c.numero + ' · ' + (c.proveedor || '')).join('; ')}. Fija la ubicación del proveedor en «Órdenes de compra por recoger» para que entren en la ruta.`, 'ruta', ACTOR);
     viajes.forEach((t, k) => {
       const cand = t.v;
-      const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas.filter(r => r.estado !== 'simulada'), nuevas), fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
+      const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas.filter(r => r.estado !== 'simulada' || idsMan.has(r.id)), nuevas), fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
       r._ped = t.peds; if (k === 0 && recog.listas.length) r._serv = recog.listas;   // recogidas de órdenes de compra: primer viaje de la ruta
       for (const p of t.peds) { Object.assign(r, { valor: r.valor + +p.valor, valor_neto: cts(r.valor_neto + neto(p)) / 100, peso_kg: r.peso_kg + +p.peso_kg, volumen_m3: r.volumen_m3 + +p.volumen_m3, cajas: r.cajas + +p.cajas }); p.estado = 'planificado'; p.ruta_id = r.id; p.causa = null; pedUpd.push(p); }
       r.bajo_minimo = cts(r.valor) < cts(r.minimo); nuevas.push(r);
