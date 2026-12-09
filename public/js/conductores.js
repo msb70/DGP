@@ -99,5 +99,6 @@ async function renderConductores() {
     $('cc-f').oninput = e => { CC.filtro = e.target.value; clearTimeout(CC.t); CC.t = setTimeout(() => { renderConductores().then(() => { const i = $('cc-f'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 250); };
     $('cc-csv').onclick = () => descargarCSV(`cambios_conductor_${hoy()}.csv`, H.map(h => ({ fecha_hora: h.created_at, tipo: h.tipo, ruta: h.ruta_codigo || '', fecha_ruta: h.ruta_fecha || '', camion: h.placa || '', anterior: h.anterior || '', nuevo: h.nuevo || '', primera_asignacion: !h.es_cambio, motivo: h.motivo || '', autorizo: h.autorizado_por || '', ejecuto: h.ejecutado_por || '', viajes_actualizados: (h.rutas_actualizadas || []).join(' '), quitado_de: (h.quitado_de || []).join(' '), quedaron_sin_conductor: (h.rutas_sin_conductor || []).join(' ') })));
   }
-  document.querySelectorAll('[data-cc]').forEach(b => b.onclick = () => { const [t, id] = b.dataset.cc.split(':'); ccModal(t, id); });
+  // 9-dic: antes de abrir la ventana se traen las rutas y camiones al día (un viaje pudo salir o cerrarse mientras la vista estaba abierta)
+  document.querySelectorAll('[data-cc]').forEach(b => b.onclick = async () => { const [t, id] = b.dataset.cc.split(':'); b.disabled = true; try { await refreshLive(); } catch (e) { console.warn(e); } finally { b.disabled = false; } ccModal(t, id); });
 }
