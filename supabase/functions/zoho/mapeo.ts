@@ -197,6 +197,12 @@ export function paqueteFuera(pk: any, so: any): string | null {
 
 // Paquete verificado → comentario en la orden de venta de Zoho Books (Books no tiene paquetes ni envíos por API).
 // Deja constancia legible del despacho y de cada diferencia entre lo pedido y lo verificado.
+/* 9-dic-2026 (Miguel): en el envío de Zoho el «método de entrega» (transportista) es el conductor del camión, no «Flota DGP».
+   Si el viaje no tiene conductor se deja «Flota DGP». Solo el nombre (la placa va en las notas del envío). */
+export function metodoEntrega(conductor?: string | null) {
+  const c = String(conductor || "").replace(/\s+/g, " ").trim();
+  return c ? c.slice(0, 100) : "Flota DGP";
+}
 export function comentarioEnvio(so: any, paquete: any, extra: { conductor?: string; ruta?: string; actor?: string } = {}) {
   const verif: Record<string, number> = {};
   for (const l of paquete.lineas || []) verif[limpio(l.sku)] = Number(l.mercancia ?? l.paquete ?? l.factura) || 0;

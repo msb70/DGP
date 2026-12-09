@@ -237,3 +237,10 @@ Deno.test("Asistente: elige el viaje con más espacio que no salió y donde cabe
   eq([e.mejor?.r.codigo, e.alternativas.map((x: any) => x.r.codigo), e.descartados.map((x: any) => x.r.codigo).sort()], ["B", [], ["A", "C", "D"]], "B gana; A sin dinero, C salió, D sin peso");
   eq([diaIso("2026-12-07"), diaIso("2026-12-13"), EDITABLE("liberada"), EDITABLE("publicada")], [1, 7, false, true], "lunes=1, domingo=7");
 });
+
+Deno.test("Zoho: transportista del envío = conductor del camión (9-dic)", async () => {
+  const { metodoEntrega } = await import("../../supabase/functions/zoho/mapeo.ts");
+  eq(metodoEntrega("  Bryan  Gonzalez "), "Bryan Gonzalez", "conductor limpio");
+  eq(metodoEntrega(""), "Flota DGP", "sin conductor");
+  eq(metodoEntrega(null), "Flota DGP", "nulo");
+});
