@@ -43,12 +43,13 @@ function renderReprogramar(activo) {
       <b>${n} ${n === 1 ? 'paquete marcado' : 'paquetes marcados'}</b> <span class="mini">B/. ${fmt(sumB(todos.filter(p => REPRO.sel.has(p.id))))}</span>
       <button class="btn sm" id="rp-devolver">Devolver a planificación</button><button class="btn sec sm" id="rp-diferir">Diferir a otra fecha…</button><button class="btn sec sm" id="rp-clr">Desmarcar</button>
     </div>
-    <div class="tw"><table><thead><tr><th style="width:28px"><input type="checkbox" id="rp-all" title="Marcar todos los visibles" ${todosVis ? 'checked' : ''}></th><th>OV · paquete / factura</th><th>Cliente</th><th>Ruta</th><th>Fecha original</th><th>Diferido al</th><th class="num">Valor B/.</th><th>Causa</th></tr></thead>
+    <div class="tw"><table><thead><tr><th style="width:28px"><input type="checkbox" id="rp-all" title="Marcar todos los visibles" ${todosVis ? 'checked' : ''}></th><th>OV · paquete / factura</th><th>Cliente</th><th>Ruta</th><th>Fecha original</th><th>Diferido al</th><th class="num">Valor B/.</th><th>Causa</th><th></th></tr></thead>
     <tbody>${vis.map(p => { const c = cli(p.cliente_id) || {}; const zc = zonaPed(p); const z = zona(zc) || {}; const fo = reproFechaOrigen(p);
       return `<tr><td><input type="checkbox" data-rp="${p.id}" ${REPRO.sel.has(p.id) ? 'checked' : ''}></td><td class="code">${esc(p.numero_so)}<br><span class="mini">${esc(p.numero_factura || 'sin factura')}</span></td><td><b>${esc(c.nombre || '')}</b></td>
         <td><span class="pill nodot" style="background:${esc(z.color || '#64748B')};color:${claroHex(z.color || '#64748B') ? '#0F172A' : '#fff'}">${esc(zc ? reproRutaNom(zc) : 'Sin ruta')}</span></td>
         <td class="code">${fo ? esc(fmtFecha(fo)) : '<span class="note">—</span>'}</td><td class="code"><b>${p.fecha_programada ? esc(fmtFecha(p.fecha_programada)) : '<span class="note">próxima salida</span>'}</b></td>
-        <td class="num">${fmt(p.valor)}</td><td class="note">${esc(p.causa || '')}</td></tr>`; }).join('') || `<tr><td colspan="8" class="note">${todos.length ? 'Ningún diferido con estos filtros.' : 'No hay paquetes diferidos.'}</td></tr>`}</tbody></table></div>`;
+        <td class="num">${fmt(p.valor)}</td><td class="note">${esc(p.causa || '')}</td><td>${typeof resolverExcepcion === 'function' ? `<button class="btn xs" data-rpasig="${p.id}" title="Cualquier camión del día o un viaje nuevo con cualquier camión">Asignar camión…</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan="9" class="note">${todos.length ? 'Ningún diferido con estos filtros.' : 'No hay paquetes diferidos.'}</td></tr>`}</tbody></table></div>`;
+  box.onclick = e => { const b = e.target.closest && e.target.closest('[data-rpasig]'); if (b) resolverExcepcion(b.dataset.rpasig); };   // 9-dic: asignar a cualquier camión
   // un solo manejador para todas las casillas (evita miles de manejadores al repintar)
   box.onchange = e => { const t = e.target;
     if (t.dataset.rp) { t.checked ? REPRO.sel.add(t.dataset.rp) : REPRO.sel.delete(t.dataset.rp); renderReprogramar(true); return; }
