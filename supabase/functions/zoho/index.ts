@@ -26,7 +26,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.3";
 import { corsFijo } from "../_shared/http.ts";
 import { oauthToken } from "../_shared/zoho_oauth.ts";
-import { ordenEntregada, ordenDevuelta, mapPaquete, paqueteFuera, compraAbierta, coordenadaGuardada, direccionConCoordenadas, mapCompra, mapProveedor, ACTUALIZABLE, buscarComentarioDespacho, buscarPaquete, comentarioEnvio, diagnosticoLineas, direccionDeContacto, direccionEntrega, dominios, mapArticulo, mapCliente, mapPedido, paqueteZoho, rutaDeOrden } from "./mapeo.ts";
+import { ordenEntregada, ordenDevuelta, mapPaquete, paqueteFuera, compraAbierta, coordenadaGuardada, direccionConCoordenadas, mapCompra, mapProveedor, ACTUALIZABLE, buscarComentarioDespacho, buscarPaquete, comentarioEnvio, metodoEntrega, diagnosticoLineas, direccionDeContacto, direccionEntrega, dominios, mapArticulo, mapCliente, mapPedido, paqueteZoho, rutaDeOrden } from "./mapeo.ts";
 import { esCorte, patchGeo, proveedor as geoProveedor, resolver } from "../geo/google.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
@@ -716,7 +716,16 @@ async function marcarEntregados(db: any, actor: string, limite = 40) {
    2) Plan B, si esa organización exige el número: se manda ENV-… pidiendo a Zoho que no aplique su numeración automática. */
 const ERR_NUMERO = /shipment.?number|n[uú]mero (de env[ií]o|introducido)|auto.?generat|generado autom/i;
 async function crearEnvio(db: any, q: any, packageIds: string, salesorderId: string, log: any) {
-  const base = { date: hoyPanama(), delivery_method: "Flota DGP", tracking_number: q.numero, notes: `Ruta ${q.color_nombre || ""} · paquete DGP ${q.numero}` };
+  // 9-dic-2026: transportista = conductor del camión del viaje (con su placa); sin conductor, «Flota DGP»
+  let conductor = "", placa = "", codigo = "";
+  if (q.ruta_id) {
+    const { data: r } = await db.from("rutas").select("codigo,conductor,vehiculo_id").eq("id", q.ruta_id).maybeSingle();
+    conductor = r?.conductor || ""; codigo = r?.codigo || "";
+    if (r?.vehiculo_id) { const { data: v } = await db.from("vehiculos").select("placa").eq("id", r.vehiculo_id).maybeSingle(); placa = v?.placa || ""; }
+  }
+  const metodo = metodoEntrega(conductor);
+  if (metodo === "Flota DGP") log.detalle.push(`${q.numero}: el viaje ${codigo || ""} no tiene conductor; transportista «Flota DGP»`);
+  const base = { date: hoyPanama(), delivery_method: metodo, tracking_number: q.numero, notes: `Ruta ${q.color_nombre || ""}${codigo ? " · viaje " + codigo : ""}${conductor ? " · conductor " + conductor : ""}${placa ? " · camión " + placa : ""} · paquete DGP ${q.numero}` };
   const params = { package_ids: packageIds, salesorder_id: salesorderId };
   try { return await zoho(db, "inventory", "/shipmentorders", { method: "POST", body: JSON.stringify(base) }, params); }
   catch (e) {
