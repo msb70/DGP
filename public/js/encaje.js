@@ -1,4 +1,6 @@
-/* encaje.js v1.3 · 10-dic-2026 (Miguel) · v1.3: validación automática de los paquetes nuevos de Zoho (ver encValidarNuevos).
+/* encaje.js v1.4 · 10-dic-2026 (Miguel) · v1.4: también son candidatos los paquetes de una ruta que no está marcada en «Rutas de
+   este día» si esa ruta ya tiene un camión ese día que se puede cambiar (caso real del 10-dic: marcadas R3 y R6, camiones de R1 y R2).
+   v1.3 · v1.3: validación automática de los paquetes nuevos de Zoho (ver encValidarNuevos).
    v1.2 · v1.1: con el plan cerrado o con paquetes tardíos (hora de corte, plancierre.js) pide causa.
    v1.2: el aviso también reacciona a la sincronización ligera (sync_log «zoho_delta», cada 15 min) cuando trae cambios. · Planificación continua, fase 1.
    La planificación del día siguiente arranca hacia las 10:00 y durante el día siguen llegando paquetes de Zoho (cada hora).
@@ -38,13 +40,15 @@ async function fijarPaquete(id) {
 }
 
 // ===================== F2 · ENCAJAR NUEVOS =====================
-/* Candidatos del día F: elegibles, sin camión, cuya fecha de entrega no es posterior a F y cuya ruta sale F (no retiro). */
+/* Candidatos del día F: elegibles, sin camión, cuya fecha de entrega no es posterior a F y cuya ruta sale F (no retiro).
+   «Sale F» = marcada en Rutas de este día (o por su día), o con algún camión de esa ruta el día F que aún se puede cambiar. */
 function encCandidatos(F) {
+  const conCamion = new Set(encDestinos(F).map(r => r.zona_codigo));
   return S.pedidos.filter(p => {
     if (p.ruta_id || p.estado !== 'elegible') return false;
     const fe = fechaEntregaPed(p); if (fe && fe > F) return false;
     const zc = zonaPed(p); if (!zc) return true;   // sin ruta: se lista en «No cabe» para resolverlo a mano
-    const z = zona(zc); return !!z && z.tipo !== 'retiro' && saleDia(z, F);
+    const z = zona(zc); return !!z && z.tipo !== 'retiro' && (saleDia(z, F) || conCamion.has(zc));
   });
 }
 /* Destinos: viajes del día F que aún se pueden cambiar (no liberados ni en ruta). */
