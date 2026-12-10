@@ -38,3 +38,5 @@
 2026-12-08c_rendimiento_fallas.sql
 2026-12-09_zoho_actualizar_ahora_cron_horario.sql
 2026-12-10_planificacion_fijado.sql
+2026-12-10b_planificacion_margen_corte.sql
+2026-12-10c_zoho_delta_cron.sql

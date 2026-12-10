@@ -215,6 +215,17 @@ await test('F1: un viaje con la columna fijado=false no se conserva aunque sea m
   assert(vm.runInContext('pedFijado', ctx)({ ruta_id: null, fijado: true }) === false, 'un paquete sin viaje no cuenta como fijado');
 });
 
+// 10-dic-2026 (F4): con margen_reserva 10 % ningún viaje del motor pasa del 90 % de su máximo (salvo un paquete solo).
+await test('F4: la propuesta deja libre el margen de reserva (10 %) y un paquete grande solo sigue cabiendo', async () => {
+  const pedidos = [...Array(20)].map(() => ped(700)).concat([ped(3400, 'R2')]);
+  const { ctx, db } = motor({ vehiculos: flotaDGP(), pedidos, reglas: { margen_reserva: { pct: 10 } } }); await ctx.planificar();
+  const flota = flotaDGP(); const max = r => ctx.maximoDe(flota.find(v => v.id === r.vehiculo_id));
+  assert(db.rutas.length > 0, 'no hubo viajes');
+  for (const r of db.rutas) { const solo = db.pedidos.filter(u => [].concat(u.id).length && u.ruta_id === r.id).flatMap(u => [].concat(u.id)).length === 1;
+    assert(solo || r.valor <= max(r) * 0.9 + 0.01, `${r.codigo} lleva B/. ${r.valor} de ${max(r)} (más del 90 %)`); }
+  assert(db.rutas.some(r => r.zona_codigo === 'R2' && r.valor === 3400), 'el paquete de B/. 3.400 (97 % de un panel) quedó fuera');
+});
+
 for (const r of results) console.log((r.ok ? 'PASS ' : 'FAIL ') + r.name + (r.error ? ' — ' + r.error : ''));
 console.log(`${results.filter(r => r.ok).length}/${results.length} pruebas en verde`);
 process.exitCode = results.some(r => !r.ok) ? 1 : 0;

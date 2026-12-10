@@ -1,4 +1,5 @@
-/* encaje.js v1.0 · 10-dic-2026 (Miguel) · Planificación continua, fase 1.
+/* encaje.js v1.2 · 10-dic-2026 (Miguel) · v1.1: con el plan cerrado o con paquetes tardíos (hora de corte, plancierre.js) pide causa.
+   v1.2: el aviso también reacciona a la sincronización ligera (sync_log «zoho_delta», cada 15 min) cuando trae cambios. · Planificación continua, fase 1.
    La planificación del día siguiente arranca hacia las 10:00 y durante el día siguen llegando paquetes de Zoho (cada hora).
    Antes había dos caminos: anexarlos uno a uno o rehacer la propuesta (que volvía a repartir todo lo del motor).
    F1 · Fijar: candado en cada viaje y en cada paquete de la propuesta. Lo fijado no lo toca «Generar propuesta» (app.js).
@@ -10,7 +11,7 @@
    F3 · Aviso: cuando la sincronización con Zoho (botón o cada hora) trae datos nuevos, se recargan sin tocar la pantalla si
         hay una ventana abierta, y aparece un aviso con los paquetes sin camión de los días que ya tienen propuesta.
         No hace consultas propias: lee la última sincronización que ya conoce zohoboton.js (ZB.ult). */
-const ENC = { vistoUlt: null, cerradoClave: null, t: null };
+const ENC = { vistoUlt: null, vistoDelta: null, cerradoClave: null, t: null };
 
 // ===================== F1 · FIJAR =====================
 async function fijarViaje(id) {
@@ -87,8 +88,10 @@ function encAbrir() {
   const plan = encCalcular(F);
   if (!plan.total) return toast('No hay paquetes elegibles sin camión para ese día.');
   const nomZ = zc => ((zona(zc) || {}).nombre || zc || '').split(' ·')[0];
+  const tardio = p => typeof pdTardio === 'function' && pdTardio(p, F), cerrado = typeof pdCerrado === 'function' && pdCerrado(F);
+  const todos = plan.viajes.flatMap(x => x.nuevos), nTard = todos.filter(tardio).length, pideCausa = cerrado || nTard > 0;
   const lleno = (t, v) => `B/. ${fmt(monto(t))} de ${fmt(maximoDe(v))}`;
-  const fila = (p, extra = '') => `<tr><td><input type="checkbox" data-encsel="${p.id}" checked></td><td><b>${esc((cli(p.cliente_id) || {}).nombre || '')}</b> <span class="mini">${esc([paqDe(p), facDe(p)].filter(Boolean).join(' · '))}</span>${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}${encEsNuevo(p, F) ? ' <span class="pill p-info nodot">nuevo</span>' : ''}</td><td class="num">B/. ${fmt(monto(p))}</td>${extra}</tr>`;
+  const fila = (p, extra = '') => `<tr><td><input type="checkbox" data-encsel="${p.id}" checked></td><td><b>${esc((cli(p.cliente_id) || {}).nombre || '')}</b> <span class="mini">${esc([paqDe(p), facDe(p)].filter(Boolean).join(' · '))}</span>${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}${encEsNuevo(p, F) ? ' <span class="pill p-info nodot">nuevo</span>' : ''}${tardio(p) ? ' <span class="pill p-warn nodot" title="Entró después de la hora de corte">tardío</span>' : ''}</td><td class="num">B/. ${fmt(monto(p))}</td>${extra}</tr>`;
   const bloque = x => { const antes = x.r ? totalesDe(x.base) : { valor: 0 };
     const tit = x.r ? `${esc(x.r.codigo)} · ${esc(x.v.placa || '')} · ${esc(nomZ(x.zona))}${x.r.estado !== 'simulada' ? ` <span class="pill p-warn nodot">${esc(x.r.estado)}: se avisa al conductor</span>` : ''}` : `Viaje nuevo · ${esc(nomZ(x.zona))} · ${esc(x.v.placa || '')} ${esc(x.v.nombre || tipoVeh(x.v.tipo))}`;
     return `<div style="margin-top:10px"><div><b>${tit}</b> <span class="mini">${x.r ? lleno(antes, x.v) + ' → ' : ''}<b>${lleno(x.t, x.v)}</b></span></div>
@@ -101,17 +104,22 @@ function encAbrir() {
     ${nuevos.length ? `<h3 style="margin:14px 0 0">Viajes nuevos (${nNue} ${nNue === 1 ? 'paquete' : 'paquetes'} en ${nuevos.length} ${nuevos.length === 1 ? 'viaje' : 'viajes'})</h3>${nuevos.map(bloque).join('')}` : ''}
     ${plan.noCabe.length ? `<h3 style="margin:14px 0 0">No cabe (${plan.noCabe.length})</h3><div class="mini">Resuélvelos a mano: «Asignar camión…» permite cualquier camión del día, también de otra ruta.</div>
       <div class="tw"><table><tbody>${plan.noCabe.map(({ p, motivo }) => `<tr><td><b>${esc((cli(p.cliente_id) || {}).nombre || '')}</b> <span class="mini">${esc([paqDe(p), facDe(p)].filter(Boolean).join(' · '))}</span></td><td class="mini">${esc(motivo)}</td><td><button class="btn sec xs" data-encres="${p.id}">Asignar camión…</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${pideCausa && plan.viajes.length ? `<div class="alert warn" style="margin-top:12px"><span class="dot"></span><div><b>${cerrado ? 'El plan de este día está cerrado' : `${nTard} ${nTard === 1 ? 'paquete llegó' : 'paquetes llegaron'} después de la hora de corte`}</b><div class="mini">Indica la causa: queda en cada paquete y en la auditoría.</div></div></div>
+      <label class="f" style="margin-top:6px">Causa *<input id="enc-causa" maxlength="200" placeholder="Ej.: pedido urgente del cliente, autorizado por ventas"></label>` : ''}
     <div class="form-err" id="enc-err" hidden></div>
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button>${plan.viajes.length ? `<button class="btn" id="enc-go">Aplicar</button>` : ''}</div>`);
   document.querySelectorAll('[data-encres]').forEach(b => b.onclick = () => { closeModal(); resolverExcepcion(b.dataset.encres); });
   const go = $('enc-go'); if (go) go.onclick = async () => {
     const sel = new Set([...document.querySelectorAll('[data-encsel]')].filter(c => c.checked).map(c => c.dataset.encsel));
     if (!sel.size) return formError('enc-err', 'Marca al menos un paquete.');
-    go.disabled = true; closeModal(); await encAplicar(F, sel);
+    const causa = $('enc-causa') ? $('enc-causa').value.trim() : '';
+    if ((cerrado || todos.some(p => sel.has(p.id) && tardio(p))) && causa.length < 3) return formError('enc-err', 'Escribe la causa.', 'enc-causa');
+    go.disabled = true; closeModal(); await encAplicar(F, sel, causa);
   };
 }
 
-async function encAplicar(F, sel) {
+async function encAplicar(F, sel, causa) {
+  const cz = causa ? ` · ${causa}` : '';
   if (!exige('planificar')) return;
   const msg = $('plan-msg'); if (msg) msg.innerHTML = '<div class="note">Encajando paquetes y recalculando las secuencias…</div>';
   try {
@@ -123,7 +131,7 @@ async function encAplicar(F, sel) {
     const creadas = [], tocadas = [];
     for (const x of plan.viajes) {
       if (x.r) {
-        await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: x.r.id, estado: 'planificado', causa: `Encajado en ${x.r.codigo} (encajar nuevos)`, fijado: false })));
+        await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: x.r.id, estado: 'planificado', causa: `Encajado en ${x.r.codigo} (encajar nuevos${cz})`, fijado: false })));
         tocadas.push(x.r.id); continue;
       }
       // viaje nuevo: misma forma que los del motor (origen motor, sin fijar)
@@ -132,7 +140,7 @@ async function encAplicar(F, sel) {
       Object.assign(r, totalesDe(x.nuevos)); r._ped = x.nuevos; r.bajo_minimo = cts(r.valor) < cts(r.minimo);
       await secuenciar(r); const paradas = r._stops; const { _ped, _stops, _serv, _km0, _km1, ...row } = r;
       await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s)));
-      await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: r.id, estado: 'planificado', causa: `Encajado en el viaje nuevo ${r.codigo} con ${v.placa} (encajar nuevos)`, fijado: false })));
+      await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: r.id, estado: 'planificado', causa: `Encajado en el viaje nuevo ${r.codigo} con ${v.placa} (encajar nuevos${cz})`, fijado: false })));
       creadas.push(r);
     }
     await loadAll();
@@ -147,7 +155,7 @@ async function encAplicar(F, sel) {
     }
     if (publicar) { await loadAll(); for (const c of creadas) { const rr = S.rutas.find(x => x.id === c.id); if (!rr) continue; await generarDocsRuta(rr); if (typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(rr.id, c._ped.map(p => p.numero_factura || p.numero_so).join(', ')); } }
     const nA = aplicados.size;
-    await DB.audit('rutas', 'encajar_nuevos', `${fmtFecha(F)}: ${nA} paquete(s) encajados · ${plan.viajes.filter(x => x.r).map(x => `${x.r.codigo} +${x.nuevos.length}`).join(', ') || 'ninguno en viajes existentes'}${creadas.length ? ` · viajes nuevos: ${creadas.map(r => r.codigo).join(', ')}` : ''}${rechazados.length ? ` · ${rechazados.length} no aplicados (cambió el estado o ya no cabían)` : ''}`, ACTOR, false);
+    await DB.audit('rutas', 'encajar_nuevos', `${fmtFecha(F)}: ${nA} paquete(s) encajados · ${plan.viajes.filter(x => x.r).map(x => `${x.r.codigo} +${x.nuevos.length}`).join(', ') || 'ninguno en viajes existentes'}${creadas.length ? ` · viajes nuevos: ${creadas.map(r => r.codigo).join(', ')}` : ''}${rechazados.length ? ` · ${rechazados.length} no aplicados (cambió el estado o ya no cabían)` : ''}${causa ? ` · causa: ${causa}` : ''}`, ACTOR, false);
     if (msg) msg.innerHTML = `<div class="note">Encajados ${nA} paquete(s)${creadas.length ? ` · ${creadas.length} viaje(s) nuevo(s): ${esc(creadas.map(r => r.codigo).join(', '))}` : ''}${rechazados.length ? ` · <b>${rechazados.length} no se aplicaron</b>: alguien los asignó o liberó su viaje mientras tanto, o ya no cabían. Revisa «Elegibles sin camión».` : ''}</div>`;
     toast(`Encajados ${nA} paquete(s)`);
   } catch (e) { if (msg) msg.innerHTML = ''; toast('No se pudo encajar: ' + (e.message || e)); }
@@ -166,7 +174,7 @@ function encRender() {
   if (b) { b.hidden = !(hay && n && puede('planificar')); b.textContent = `Encajar nuevos (${n})`; if (!b.dataset.ok) { b.dataset.ok = 1; b.onclick = encAbrir; } }
   if (av) {
     const nN = hay ? encCandidatos(F).filter(p => encEsNuevo(p, F)).length : 0;
-    av.innerHTML = hay && n && puede('planificar') ? `<div class="alert info" style="margin-top:8px"><span class="dot"></span><div><b>${n} ${n === 1 ? 'paquete elegible' : 'paquetes elegibles'} sin camión para el ${esc(fmtFecha(F))}</b>${nN ? ` · ${nN} llegaron después de crear la propuesta` : ''}<div class="mini">«Encajar nuevos» los mete en los viajes de su ruta con espacio sin mover lo ya asignado. «Generar propuesta» reparte de nuevo todo lo que no esté fijado.</div></div></div>` : '';
+    av.innerHTML = hay && n && puede('planificar') ? `<div class="alert info" style="margin-top:8px"><span class="dot"></span><div><b>${n} ${n === 1 ? 'paquete elegible' : 'paquetes elegibles'} sin camión para el ${esc(fmtFecha(F))}</b>${nN ? ` · ${nN} llegaron después de crear la propuesta` : ''}<div class="mini">«Encajar nuevos» los mete en los viajes de su ruta con espacio sin mover lo ya asignado. ${typeof pdCerrado === 'function' && pdCerrado(F) ? 'El plan está cerrado: encajar pide causa.' : '«Generar propuesta» reparte de nuevo todo lo que no esté fijado.'}</div></div></div>` : '';
   }
   encFlotante();
 }
@@ -189,13 +197,25 @@ function encFlotante(forzar) {
    abierta: se espera a que se cierre) y muestra el aviso. */
 async function encVigilar() {
   try {
-    if (typeof ZB === 'undefined' || document.visibilityState !== 'visible') return;
-    if (ENC.vistoUlt === null) { if (ZB.ult) ENC.vistoUlt = ZB.ult; return; }   // la primera lectura no avisa (en demo no hay sincronización)
-    if (!ZB.ult || ZB.ult === ENC.vistoUlt || ZB.corriendo) return;
-    if ($('modal').classList.contains('on')) return;   // no pisar lo que el usuario está haciendo: se reintenta en 30 s
-    ENC.vistoUlt = ZB.ult;
+    if (document.visibilityState !== 'visible') return;
+    let cambio = false;
+    if (typeof ZB !== 'undefined') {                    // sincronización completa (botón o programada)
+      if (ENC.vistoUlt === null) { if (ZB.ult) ENC.vistoUlt = ZB.ult; }   // la primera lectura no avisa (en demo no hay sincronización)
+      else if (ZB.ult && ZB.ult !== ENC.vistoUlt && !ZB.corriendo) cambio = 'completa';
+    }
+    const d = await encUltimaDelta();                   // sincronización ligera: solo si trajo paquetes nuevos o cambiados
+    if (d) { if (ENC.vistoDelta === null) ENC.vistoDelta = d.fin; else if (d.fin !== ENC.vistoDelta && (+d.creados || +d.actualizados)) cambio = cambio || 'ligera'; else if (d.fin !== ENC.vistoDelta && !$('modal').classList.contains('on')) ENC.vistoDelta = d.fin; }
+    if (!cambio || $('modal').classList.contains('on')) return;   // no pisar lo que el usuario está haciendo: se reintenta en 30 s
+    if (typeof ZB !== 'undefined' && ZB.ult) ENC.vistoUlt = ZB.ult; if (d) ENC.vistoDelta = d.fin;
     await loadAll(); render(); encFlotante(true);
   } catch (e) { console.warn('encaje aviso', e); }
   finally { clearTimeout(ENC.t); ENC.t = setTimeout(encVigilar, 30000); }
+}
+/* Última pasada de la sincronización ligera (una fila; solo en conexión a la base y como mucho cada 60 s). */
+async function encUltimaDelta() {
+  const sb = DB.getMode && DB.getMode() === 'supabase' && DB.client ? DB.client() : null; if (!sb) return null;
+  if (ENC.deltaT && Date.now() - ENC.deltaT < 55000) return ENC.deltaUlt || null; ENC.deltaT = Date.now();
+  try { const { data } = await sb.from('sync_log').select('fin,creados,actualizados').eq('sistema', 'zoho_delta').not('fin', 'is', null).order('fin', { ascending: false }).limit(1); ENC.deltaUlt = (data || [])[0] || null; } catch (e) { ENC.deltaUlt = null; }
+  return ENC.deltaUlt;
 }
 setTimeout(encVigilar, 5000);

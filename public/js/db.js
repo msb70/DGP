@@ -104,7 +104,7 @@ window.DB = (function () {
   }
   async function upsert(table, rows, onConflict = 'id') {
     rows = (Array.isArray(rows) ? rows : [rows]).map(r => Object.assign(r.id || onConflict !== 'id' ? {} : { id: uuid() }, r));
-    if (mode === 'local') { fresh(); rows.forEach(r => { const i = local[table].findIndex(x => x[onConflict] === r[onConflict]); if (i >= 0) Object.assign(local[table][i], r); else { if (!r.id) r.id = uuid(); local[table].push(r); } }); persist(local); return rows; }
+    if (mode === 'local') { fresh(); local[table] = local[table] || []; rows.forEach(r => { const i = local[table].findIndex(x => x[onConflict] === r[onConflict]); if (i >= 0) Object.assign(local[table][i], r); else { if (!r.id) r.id = uuid(); local[table].push(r); } }); persist(local); return rows; }
     const { data, error } = await sb.from(table).upsert(rows, { onConflict }).select(); if (error) throw error; return data;
   }
   async function update(table, match, patch) {
