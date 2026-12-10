@@ -668,6 +668,14 @@ await prueba('Conductor cierra una recogida guardando lo traído (10-dic-2026, f
   assert(sql(`select estado||'|'||(detalle->'traido'->0->>'recibido') from paradas where id='${sp}'`) === 'atendida|4', 'la recogida no quedó atendida con lo traído');
   sql(`delete from paradas where id='${sp}'`);
 }, cond);
+await prueba('Conductor deshace una llegada marcada por error (10-dic-2026)', async () => {
+  await cond.evaluate(() => { S.sel = null; render(); });
+  const sid = await cond.evaluate(async () => { const s = curStop(); await checkin(s); render(); return s.id; });
+  await cond.waitForSelector(`[data-deshacer="${sid}"]`, { timeout: 15000 });
+  await cond.click(`[data-deshacer="${sid}"]`);
+  await hasta(() => sql(`select estado||'|'||coalesce(checkin_at::text,'-') from paradas where id='${sid}'`) === 'pendiente|-', 15000, 'la llegada no se deshizo en la base');
+  assert(await cond.evaluate(id => S.paradas.find(x => x.id === id).estado, sid) === 'pendiente', 'la app no volvió la parada a pendiente');
+}, cond);
 await prueba('Conductor entrega, registra no-entrega, combustible y demora sin errores de permisos', async () => {
   await cond.evaluate(async () => { const s = curStop(); await checkin(s); render(); });
   await cond.waitForSelector('#f-rec', { timeout: 15000 }); await cond.fill('#f-rec', 'Recepción tienda');

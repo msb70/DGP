@@ -141,6 +141,17 @@ async function salida() {
   if (!avisoCliente('salida')) avisarSiguiente({ secuencia: -Infinity, cliente_id: null });
   S.screen = 'ruta'; toast('Salida registrada'); render(); startPing();
 }
+async function deshacerCheckin(s) {
+  if (!s || s.estado !== 'en_sitio') return;
+  const grupo = visitaDe(s).filter(x => x.estado === 'en_sitio'); const nom = s.cliente_id ? (cli(s.cliente_id).nombre || '') : (s.lugar || s.tipo);
+  if (!confirm(`¿Deshacer la llegada a ${nom}? La parada vuelve a «Pendiente» y puedes ir a otro cliente.`)) return;
+  const patch = { estado: 'pendiente', checkin_at: null, checkin_lat: null, checkin_lng: null, distancia_checkin_m: null };
+  try {
+    for (const x of grupo.length ? grupo : [s]) { await paso({ fn: 'update', table: 'paradas', match: { id: x.id }, patch }); Object.assign(x, patch); }
+    await evento('checkin_deshecho', `Llegada deshecha en ${nom}${grupo.length > 1 ? ` (${grupo.length} facturas)` : ''}: la había marcado por error`, { parada_id: s.id });
+  } catch (e) { if (!e.rechazo) toast('No se pudo deshacer: ' + (e.message || e)); return; }
+  S.form = {}; S.sel = null; toast('Llegada deshecha: la parada vuelve a pendiente'); render();
+}
 async function checkin(s) {
   const p = await geo(); const c = s.cliente_id ? cli(s.cliente_id) : { lat: s.lat, lng: s.lng }; const dist = p.lat == null ? 99999 : Math.round(GEO.metros(p, { lat: +s.lat, lng: +s.lng }));
   if (p.lat == null) toast('Sin GPS: activa la ubicación del teléfono. El check-in queda marcado para revisión.');
@@ -464,6 +475,8 @@ function render() {
     if (!isCur && s.estado === 'pendiente' && !(cur && cur.estado === 'en_sitio') && visitaDe(s).find(x => x.estado === 'pendiente') === s)
       body += `<button class="big sec" data-elegir="${s.id}" style="margin-top:8px">Ir a este cliente</button>`;
     if (isCur && s.estado === 'pendiente') body += `<div class="row">${['entrega', 'servicio'].includes(s.tipo) ? `<a class="big sec" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat != null ? s.lat + ',' + s.lng : encodeURIComponent(((s.detalle || {}).direccion || (c && c.direccion) || '') + ', Panamá')}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-7 7-12a7 7 0 10-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Navegar</a>` : ''}<button class="big" data-ci="${s.id}">Check-in (GPS)${gn > 1 && !visitaDe(s).some(x => x.checkin_at) ? ` · ${gn - gi} facturas` : ''}</button></div>`;
+    // 10-dic-2026 (Miguel): si marcó la llegada por error, la deshace (vuelve a pendiente) y puede ir a otro cliente
+    if (isCur && s.estado === 'en_sitio' && !gi) body += `<button type="button" class="big sec" data-deshacer="${s.id}" style="display:inline-flex;width:auto;padding:5px 10px;font-size:12px;margin-top:6px">↩ Deshacer llegada (la marqué por error)</button>`;
     if (isCur && s.estado === 'en_sitio' && s.tipo === 'entrega') {
       const ls = S.lineas.filter(l => l.pedido_id === p.id);
       body += `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · ${new Date(s.checkin_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' })}</div>
@@ -496,6 +509,7 @@ function render() {
   if (!cur) html += `<div class="card"><h2>Llegada a bodega</h2><label>Kilometraje del tablero al llegar (odómetro, km) * <span class="mini">obligatorio para cerrar</span></label><input id="f-odo2" type="number" inputmode="numeric" min="1" step="1" required ${PROD ? `placeholder="${+r.odometro_salida ? 'Salió con ' + (+r.odometro_salida).toLocaleString('es-PA') + ' km' : 'Lectura actual'}"` : `value="${(+r.odometro_salida || 48212) + Math.round((+r.km_plan || 60) * 1.06)}"`}><label>Combustible al llegar * <span class="mini">· debe regresar lleno (llénalo antes de entrar)</span></label><select id="f-comb2"><option value="">— Marca el nivel —</option>${['Lleno', '3/4', '1/2', '1/4', 'Reserva'].map(n => `<option>${n}</option>`).join('')}</select>${esCamion(r) ? `<label>Pallets devueltos (salieron ${r.pallets_salida ?? '—'})</label><input id="f-palr" type="number" inputmode="numeric" value="${r.pallets_salida ?? ''}"><label class="row" style="align-items:center"><input type="checkbox" id="f-palb" checked style="width:22px;height:22px;margin:0"> Pallets en buen estado</label>` : ''}<button class="big" id="b-llegada">Cerrar ruta</button></div>`;
   M.innerHTML = html; initSig(); cobrosEventos(); const bh = document.querySelector('[data-home]'); if (bh) bh.onclick = () => { S.screen = 'home'; render(); };
   document.querySelectorAll('[data-ci]').forEach(b => b.onclick = () => checkin(S.paradas.find(s => s.id === b.dataset.ci)));
+  document.querySelectorAll('[data-deshacer]').forEach(b => b.onclick = () => deshacerCheckin(S.paradas.find(s => s.id === b.dataset.deshacer)));
   document.querySelectorAll('[data-elegir]').forEach(b => b.onclick = () => { S.sel = b.dataset.elegir; S.form = {}; render(); const el = document.querySelector('.card.cur'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   document.querySelectorAll('[data-ent]').forEach(b => b.onclick = () => cerrarParada(S.paradas.find(s => s.id === b.dataset.s), b.dataset.ent));
   document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => { const m = b.dataset.modo; const pp = $('pan-p'), pn = $('pan-n'); const abrir = m === 'p' ? pp : pn, cerrar = m === 'p' ? pn : pp;
