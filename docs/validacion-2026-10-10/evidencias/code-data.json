@@ -7,7 +7,7 @@
       "ok": true
     },
     {
-      "name": "Capacidad: límite exacto y exceso cajas/peso/volumen",
+      "name": "Capacidad por monto: límite exacto, exceso y medidas que ya no limitan",
       "ok": true
     },
     {

@@ -11,6 +11,10 @@
     '¿Cómo funciona diferir un paquete?',
   ];
   const H = []; let abierto = false, ocupado = false;
+  /* 10-dic-2026: el botón se puede minimizar a una pestaña pegada al borde derecho para dejar espacio de trabajo.
+     La preferencia queda guardada en este navegador. */
+  const K_MIN = 'dgp_asistente_min';
+  let minimo = (() => { try { return localStorage.getItem(K_MIN) === '1'; } catch (x) { return false; } })();
   const e = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   /* Markdown mínimo y seguro: se escapa todo y luego se dan formato a **negritas**, `código`, listas y tablas simples. */
   function md(t) {
@@ -36,11 +40,15 @@
     fab.innerHTML = arbol3d() + '<span class="as-fab-txt">Pregúntame</span>';
     const pan = document.createElement('section'); pan.id = 'as-panel'; pan.setAttribute('role', 'dialog'); pan.setAttribute('aria-label', 'Asistente DGP'); pan.hidden = true;
     pan.innerHTML = `<header class="as-hd">${arbol3d('as-mini')}<div><b>Árbol · Asistente DGP</b><small>Responde sobre el sistema y sus datos</small></div>
-        <button type="button" class="as-x" id="as-nuevo" title="Nueva conversación">↺</button><button type="button" class="as-x" id="as-cerrar" title="Cerrar">✕</button></header>
+        <button type="button" class="as-x" id="as-tam"></button><button type="button" class="as-x" id="as-nuevo" title="Nueva conversación">↺</button><button type="button" class="as-x" id="as-cerrar" title="Cerrar">✕</button></header>
       <div class="as-msgs" id="as-msgs" aria-live="polite"></div>
       <form class="as-form" id="as-form"><textarea id="as-in" rows="1" maxlength="1500" placeholder="Pregunta sobre pedidos, rutas, camiones, choferes…"></textarea><button class="as-env" id="as-env" type="submit" aria-label="Enviar">➤</button></form>`;
-    document.body.append(fab, pan);
-    fab.onclick = () => alternar(true);
+    const min = document.createElement('button'); min.id = 'as-min'; min.type = 'button'; min.title = 'Minimizar el botón del asistente'; min.setAttribute('aria-label', 'Minimizar el botón del asistente'); min.textContent = '–';
+    document.body.append(fab, min, pan);
+    fab.onclick = () => alternar(!abierto);
+    min.onclick = ev => { ev.stopPropagation(); minimizar(true); };
+    pan.querySelector('#as-tam').onclick = () => minimizar(!minimo);
+    minimizar(minimo);
     pan.querySelector('#as-cerrar').onclick = () => alternar(false);
     pan.querySelector('#as-nuevo').onclick = () => { H.length = 0; pintar(); };
     pan.querySelector('#as-form').onsubmit = ev => { ev.preventDefault(); enviar(); };
@@ -49,6 +57,12 @@
     ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(120, ta.scrollHeight) + 'px'; });
     pan.addEventListener('click', ev => { const s = ev.target.closest('[data-as-sug]'); if (s) { ta.value = s.dataset.asSug; ta.focus(); } });
     pintar();
+  }
+  function minimizar(v) {
+    minimo = v; try { localStorage.setItem(K_MIN, v ? '1' : '0'); } catch (x) { }
+    document.body.classList.toggle('as-minimo', v);
+    const fab = document.getElementById('as-fab'); fab.title = v ? 'Asistente DGP (Pregúntame)' : 'Asistente DGP';
+    const t = document.getElementById('as-tam'); t.textContent = v ? '⤢' : '–'; t.title = v ? 'Mostrar el botón «Pregúntame» completo' : 'Minimizar el botón «Pregúntame»';
   }
   function alternar(v) { abierto = v; const p = document.getElementById('as-panel'); p.hidden = !v; document.getElementById('as-fab').classList.toggle('on', v); if (v) setTimeout(() => document.getElementById('as-in').focus(), 30); }
   function pintar() {
@@ -72,6 +86,6 @@
     } catch (err) { H.push({ role: 'assistant', content: 'No pude responder: ' + (err.message || err), error: true }); }
     ocupado = false; pintar();
   }
-  window.ASISTENTE = { montar, abrir: () => alternar(true) };
+  window.ASISTENTE = { montar, abrir: () => alternar(true), minimizar };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', montar); else montar();
 })();
