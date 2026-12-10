@@ -831,30 +831,43 @@ async function cambiarVarios(ids) {
   const claves = [...new Set(ok.map(p => { const r = rOf(p); return r.fecha + '|' + (r.zona_codigo || ''); }))];
   if (claves.length > 1) { toast('Marca paquetes de una sola ruta y un solo día: solo se cambian a otro camión de su misma ruta y del mismo día.'); return; }
   const r0 = rOf(ok[0]); const dests = [r0, ...mismosCamiones(r0)].filter((r, i, a) => a.findIndex(x => x.id === r.id) === i).sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
-  if (dests.length < 2) { toast(`No hay otro camión de ${((zona(r0.zona_codigo) || {}).nombre || 'esa ruta').split(' ·')[0]} el ${fmtFecha(r0.fecha)}. Usa «Asignar camión…» para crear un viaje.`); return; }
+  // 10-dic-2026 (Miguel): también a un camión que ese día no tiene viaje (sin paquetes cargados): se crea un viaje manual de la ruta
+  const libres = S.vehiculos.filter(v => v.activo !== false && maximoDe(v) > 0 && !S.rutas.some(r => r.vehiculo_id === v.id && r.fecha === r0.fecha && !CERRADAS.includes(r.estado)) && !S.rutas.some(r => r.vehiculo_id === v.id && ocupaVehiculo(r, r0.fecha))).sort((a, b) => maximoDe(b) - maximoDe(a));
+  if (dests.length < 2 && !libres.length) { toast(`No hay otro camión de ${((zona(r0.zona_codigo) || {}).nombre || 'esa ruta').split(' ·')[0]} el ${fmtFecha(r0.fecha)} ni camiones libres.`); return; }
   const suma = L => L.reduce((t, p) => t + monto(p), 0);
   const fila = d => { const w = veh(d.vehiculo_id) || {}; const entran = ok.filter(p => p.ruta_id !== d.id); const tot = monto(d) + suma(entran), max = maximoDe(w); const pasa = max && cts(tot) > cts(max);
     return `<label class="opt-cam" style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;cursor:pointer"><input type="radio" name="cv-dest" value="${d.id}" ${entran.length ? '' : 'disabled'}>
       <div style="flex:1"><b>${esc(d.codigo)}</b> · ${esc(w.nombre || w.placa || '')}${d.conductor ? ' · ' + esc(d.conductor) : ''} ${rpill(d.estado)}
       <div class="mini">${entran.length ? `Recibe ${entran.length} · queda en B/. ${fmt(tot)} de B/. ${fmt(max)}` : 'Ya lleva todos los marcados'}${pasa ? ' · <b style="color:#B91C1C">supera el máximo</b>' : ''}</div></div></label>`; };
+  const filaLibre = v => { const tot = suma(ok), max = maximoDe(v); const pasa = max && cts(tot) > cts(max);
+    return `<label style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px dashed var(--line);border-radius:10px;margin-bottom:6px;cursor:pointer"><input type="radio" name="cv-dest" value="v:${v.id}">
+      <div style="flex:1"><b>${esc(v.nombre || v.placa)}</b> · ${esc(v.placa || '')}${v.conductor ? ' · ' + esc(v.conductor) : ''} <span class="pill p-mut">Viaje nuevo</span>
+      <div class="mini">Recibe ${ok.length} · queda en B/. ${fmt(tot)} de B/. ${fmt(max)}${pasa ? ' · <b style="color:#B91C1C">supera el máximo</b>' : ''}</div></div></label>`; };
   const lista = ok.map(p => `<li>${esc(p.numero_factura || p.numero_so)} · ${esc((cli(p.cliente_id) || {}).nombre || '')} · ${esc(rOf(p).codigo)} · B/. ${fmt(monto(p))}</li>`).join('');
   modal(`<h2>Cambiar ${ok.length} ${ok.length === 1 ? 'paquete' : 'paquetes'} de camión</h2>
     <p class="mini" style="margin-top:0">${esc(((zona(r0.zona_codigo) || {}).nombre || '').split(' ·')[0])} · ${esc(fechaLarga(r0.fecha))} · B/. ${fmt(suma(ok))} en total. Quedan fijados en el camión elegido.</p>
     <ul class="mini" style="max-height:150px;overflow:auto;margin:4px 0 8px">${lista}</ul>${sal.length ? `<div class="mini" style="color:#B45309">${sal.length} marcado(s) ya salieron de bodega y no se cambian.</div>` : ''}
-    <div style="max-height:260px;overflow:auto">${dests.map(fila).join('')}</div>
+    <div style="max-height:300px;overflow:auto">${dests.map(fila).join('')}${libres.length ? `<div class="mini" style="margin:8px 0 4px"><b>Camiones sin carga ese día</b> · se crea un viaje nuevo de esta ruta</div>` + libres.map(filaLibre).join('') : ''}</div>
     <label class="f" style="margin-top:8px" id="cv-nota-l">Motivo <span class="mini" id="cv-nota-req">(queda en la auditoría)</span><input id="cv-nota" maxlength="200" placeholder="Ej.: balancear la carga entre camiones"></label>
     <div class="form-err" id="cv-err" hidden></div>
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cv-ok" disabled>Cambiar ${ok.length}</button></div>`);
-  const destSel = () => { const x = document.querySelector('input[name="cv-dest"]:checked'); return x ? S.rutas.find(r => r.id === x.value) : null; };
+  const destSel = () => { const x = document.querySelector('input[name="cv-dest"]:checked'); if (!x) return null; if (x.value.startsWith('v:')) { const v = S.vehiculos.find(y => y.id === x.value.slice(2)); return v ? { nuevo: true, v, id: null, codigo: 'viaje nuevo', vehiculo_id: v.id, valor: 0 } : null; } return S.rutas.find(r => r.id === x.value); };
   const excede = d => { const w = veh(d.vehiculo_id) || {}; const max = maximoDe(w); return max && cts(monto(d) + suma(ok.filter(p => p.ruta_id !== d.id))) > cts(max); };
   document.querySelectorAll('input[name="cv-dest"]').forEach(x => x.onchange = () => { const d = destSel(); $('cv-ok').disabled = !d; $('cv-nota-req').innerHTML = d && excede(d) ? '<b style="color:#B91C1C">obligatorio: supera el máximo del camión, confirma que la carga física cabe</b>' : '(queda en la auditoría)'; });
   $('cv-ok').onclick = async () => {
-    const d = destSel(); if (!d) return; const nota = $('cv-nota').value.trim(); const forzado = excede(d);
+    let d = destSel(); if (!d) return; const nota = $('cv-nota').value.trim(); const forzado = excede(d);
     if (forzado && nota.length < 3) return formError('cv-err', 'El camión supera su máximo en dinero: escribe el motivo (p. ej. la carga física cabe).', 'cv-nota');
-    const mov = ok.filter(p => p.ruta_id !== d.id); if (!mov.length) return; $('cv-ok').disabled = true;
+    let mov = ok.filter(p => p.ruta_id !== d.id); if (!mov.length) return; $('cv-ok').disabled = true;
     const motivo = `cambio de camión en bloque (${mov.length})${forzado ? ` · por encima del máximo con consentimiento de ${ACTOR}` : ''}${nota ? ': ' + nota : ''}`;
     try {
       const fij = { fijado: true, fijado_por: ACTOR, fijado_en: new Date().toISOString() }; const origs = {};
+      if (d.nuevo) {   // camión sin carga: viaje manual de la misma ruta y día con el primer paquete; luego entran los demás
+        const p0 = mov[0], o0 = rOf(p0); (origs[o0.id] = origs[o0.id] || { r: o0, facs: [] }).facs.push(p0.numero_factura || p0.numero_so);
+        const F0 = S.planFecha; S.planFecha = r0.fecha; try { await crearViajeManual(p0, d.v, r0.zona_codigo, motivo); } finally { S.planFecha = F0; }
+        const nuevo = S.rutas.find(r => S.pedidos.some(x => x.id === p0.id && x.ruta_id === r.id)); if (!nuevo) throw new Error('no se creó el viaje nuevo');
+        await DB.audit('pedidos', 'reasignacion', `${p0.numero_so} ${o0.codigo} → ${nuevo.codigo} (viaje nuevo) · motivo: ${motivo}`, ACTOR, false, p0.id);
+        S.difSel.delete(p0.id); d = nuevo; mov = mov.slice(1).map(p => S.pedidos.find(x => x.id === p.id) || p);
+      }
       await Promise.all(mov.map(async p => { const o = rOf(p); const fac = p.numero_factura || p.numero_so;
         await DB.update('pedidos', { id: p.id }, { ruta_id: d.id, estado: 'planificado', causa: `Anexado a ${d.codigo} (${motivo})`, ...fij, updated_at: new Date().toISOString() });
         await DB.audit('pedidos', 'reasignacion', `${p.numero_so} ${o.codigo} → ${d.codigo} · motivo: ${motivo}`, ACTOR, false, p.id);
