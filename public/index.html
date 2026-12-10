@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/app.css?v=3.16">
+<link rel="stylesheet" href="css/app.css?v=3.17">
 <link rel="stylesheet" href="css/auth.css?v=3.1">
 <link rel="stylesheet" href="css/asistente.css?v=1.1">
 </head>
@@ -20,6 +20,7 @@
       <button data-v="torre" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Torre de control</button>
       <button data-v="pedidos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/></svg>Pedidos <span class="n" id="n-exc">0</span></button>
       <button data-v="plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19l4-14 4 10 4-6 4 10"/></svg>Planificación</button>
+      <button data-v="rutascfg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h7a3 3 0 010 6H10a3 3 0 000 6h7"/></svg>Configuración de rutas</button>
       <button data-v="manif"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg>Manifiesto</button>
       <button data-v="picking"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5h11M9 12h11M9 19h11"/><rect x="3" y="3.5" width="3" height="3" rx=".5"/><rect x="3" y="10.5" width="3" height="3" rx=".5"/><rect x="3" y="17.5" width="3" height="3" rx=".5"/></svg>Picking por ruta</button>
       <button data-v="verif"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 12l2 2 4-4"/><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg>Verificación de salida <span class="n" id="n-verif">0</span></button>
@@ -163,6 +164,11 @@
       <div class="card" id="cc-body"></div>
     </section>
 
+    <!-- CONFIGURACIÓN DE RUTAS (10-dic-2026) -->
+    <section class="view" id="v-rutascfg">
+      <div class="card"><div class="hd"><div><h2>Configuración de rutas</h2><div class="sub">Elige el día, la ruta y el camión: aparecen sus paradas en el orden en que las ve el conductor. Arrástralas para cambiar el orden y guarda.</div></div><div class="row" id="rcf-filtros"></div></div>
+        <div id="rcf-body"></div></div>
+    </section>
     <!-- VIAJES POR CONDUCTOR -->
     <section class="view" id="v-viajes">
       <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Registro de viajes por conductor</h2><div class="sub">Cada ruta que hizo cada conductor: camión, horarios, km, entregas, incidencias, combustible, peajes, costo y la bitácora de la app del conductor. «Ver todo» abre el detalle del viaje.</div></div><div class="row" id="vj-filtros"></div></div><div class="grid g4" id="vj-kpis"></div></div>
@@ -276,7 +282,7 @@
 <script src="js/geo.js?v=3.1"></script>
 <script src="js/ai.js?v=3.1-r1208b"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.61-r1210"></script>
+<script src="js/app.js?v=3.61-r1210-rc"></script>
 <script src="js/diferidos.js?v=1.1"></script>
 <script src="js/zohoboton.js?v=1.2"></script>
 <script src="js/flota.js?v=3.10-r1208b"></script>
@@ -287,6 +293,7 @@
 <script src="js/encaje.js?v=1.4"></script>
 <script src="js/plancierre.js?v=1.0"></script>
 <script src="js/viajes.js?v=1.0.1"></script>
+<script src="js/rutascfg.js?v=1.0"></script>
 <script src="js/conductores.js?v=1.1.2-r1209"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
 <script src="js/catalogos-core.js?v=1.0"></script>

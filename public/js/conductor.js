@@ -530,6 +530,8 @@ const btnTorre = () => verTorre() ? `<a class="big info" href="index.html">‹ V
   window.addEventListener('online', async () => { header(); if (Auth.offline && !(await Auth.revalidar({ requiere: 'app.conductor' }))) return; if (DB.offline && !Auth.offline) { DB.offline = false; await Q.flush(); try { await load(); render(); } catch (e) { } return; } Q.flush(); }); window.addEventListener('offline', header);
   setInterval(async () => { if (!S.conductor || document.hidden || !Q.online()) return;
     if (DB.offline) { if (Auth.offline && !(await Auth.revalidar({ requiere: 'app.conductor' }))) return; if (Auth.offline) return; DB.offline = false; }   // volvió la señal sin evento "online"
-    await Q.flush(); if (S.screen === 'home' || !S.ruta || S.ruta.estado === 'liberada') { const sig = JSON.stringify([S.todas.map(r => r.estado), S.incidencias.length]); await load(); if (JSON.stringify([S.todas.map(r => r.estado), S.incidencias.length]) !== sig) render(); } }, 15000);
+    await Q.flush(); if (S.screen === 'home' || !S.ruta || S.ruta.estado === 'liberada') { const sig = JSON.stringify([S.todas.map(r => r.estado), S.incidencias.length]); await load(); if (JSON.stringify([S.todas.map(r => r.estado), S.incidencias.length]) !== sig) render(); }
+    // 10-dic-2026: viaje en ruta reordenado desde «Configuración de rutas» (sube la versión): se recarga el orden si no hay un check-in abierto
+    else if (S.ruta.estado === 'en_ruta' && !S.paradas.some(x => x.estado === 'en_sitio')) { try { const [x] = await DB.all('rutas', { id: S.ruta.id }); if (x && +x.version !== +S.ruta.version) { await load(); render(); toast('El orden de tus paradas cambió desde la oficina'); } } catch (e) { } } }, 15000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
 })();
