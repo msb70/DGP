@@ -12,7 +12,7 @@ const assert = (c, m) => { if (!c) throw Error(m); };
 
 // ---- piezas reales del código ----
 const linea = (src, re) => { const l = src.split('\n').find(x => re.test(x)); if (!l) throw Error('no encontrado ' + re); return l; };
-const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'fmtFecha', 'rutasDiaSel', 'rutasDiaGuardar', 'saleDiaPorRegla', 'saleDia', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS'];
+const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'fmtFecha', 'rutasDiaSel', 'rutasDiaGuardar', 'saleDiaPorRegla', 'saleDia', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS', 'esViajeManualCausa', 'esViajeManual', 'viajeFijado', 'pedFijado'];   // +F1 (10-dic-2026)
 const piezas = consts.map(n => linea(app, new RegExp(`^const ${n} = `)));
 piezas.push(linea(app, /^function cabe\(/), linea(app, /^function totalesDe\(/), linea(app, /^function sugerenciaAnexo\(/));
 piezas.push(app.slice(app.indexOf('const prefijoViaje ='), app.indexOf('const claroHex =')));   // código del viaje (7R-01)
@@ -191,6 +191,28 @@ await test('Fuera de zona: detecta el destino que desvía el viaje (datos reales
   assert(b.length === 0, 'marcó un viaje compacto');
   const c = ctx.fueraDeZona([{ id: 1, lat: 8.9517, lng: -79.5562 }, { id: 2, lat: 8.9767, lng: -79.5314 }, { id: 3, lat: 8.538, lng: -80.7821 }, { id: 4, lat: 8.0707, lng: -80.9042 }], B);
   assert(c.length === 2, 'con dos destinos lejanos en la misma dirección debe marcar los dos, marcó ' + c.length);
+});
+
+// 10-dic-2026 (F1): rehacer la propuesta conserva el viaje fijado entero y su camión no entra en el reparto.
+await test('F1: rehacer la propuesta conserva el viaje fijado y no usa su camión', async () => {
+  const flota = flotaDGP(); const cam = flota.find(v => v.tipo === 'camion');
+  const fijo = { id: 'rf', codigo: '1R-01', fecha: '2026-12-04', estado: 'simulada', zona_codigo: 'R1', vehiculo_id: cam.id, fijado: true, origen: 'manual' };
+  const suyo = ped(1000, 'R1', { ruta_id: 'rf', estado: 'planificado' });
+  const otros = [ped(1500), ped(1200), ped(900)];
+  const { ctx, db, S } = motor({ vehiculos: flota, pedidos: [suyo, ...otros] }); S.rutas.push(fijo);
+  await ctx.planificar(true);
+  assert(S.rutas.some(r => r.id === 'rf'), 'el viaje fijado se borró');
+  const tiene = (u, id) => [].concat(u.id).includes(id);   // actualizarEnLote manda lotes de ids
+  assert(!db.pedidos.some(u => tiene(u, suyo.id)), 'el paquete del viaje fijado se volvió a repartir');
+  assert(db.rutas.length >= 1 && db.rutas.every(r => r.vehiculo_id !== cam.id), 'el motor usó el camión del viaje fijado');
+  assert(otros.every(p => db.pedidos.some(u => tiene(u, p.id) && u.ruta_id && u.ruta_id !== 'rf')), 'los demás paquetes no se repartieron');
+});
+await test('F1: un viaje con la columna fijado=false no se conserva aunque sea manual por causa', () => {
+  const { ctx } = motor({ vehiculos: [], pedidos: [] });
+  const r = { id: 'm', codigo: '1R-02', estado: 'simulada', fijado: false, origen: 'manual' };
+  assert(vm.runInContext('viajeFijado', ctx)(r) === false, 'el usuario soltó el viaje y sigue fijado');
+  assert(vm.runInContext('viajeFijado', ctx)({ id: 'n', codigo: '1R-03', estado: 'simulada', origen: 'manual' }) === true, 'sin columna, un viaje manual debe contar como fijado');
+  assert(vm.runInContext('pedFijado', ctx)({ ruta_id: null, fijado: true }) === false, 'un paquete sin viaje no cuenta como fijado');
 });
 
 for (const r of results) console.log((r.ok ? 'PASS ' : 'FAIL ') + r.name + (r.error ? ' — ' + r.error : ''));
