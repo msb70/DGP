@@ -1,4 +1,7 @@
-/* zohoboton.js v1.0 · 9-dic-2026 (Miguel): botón «Actualizar de Zoho» en Pedidos.
+/* zohoboton.js v1.1 · 10-dic-2026 (Miguel): franja propia a todo lo ancho bajo el encabezado de Pedidos (ya no comparte fila con
+   «Validar elegibilidad»), botón azul destacado y última actualización en grande con semáforo de frescura
+   (verde: está al día con la última hora programada; ámbar: se saltó una; rojo: más atrasada).
+   v1.0 · 9-dic-2026 (Miguel): botón «Actualizar de Zoho» en Pedidos.
    - Lanza en el SERVIDOR la sincronización completa (clientes → artículos → pedidos → compras → coordenadas) con la RPC
      zoho_actualizar_ahora (pg_net → Edge Function zoho, por tramos). El navegador no hace el trabajo pesado: solo lee el avance
      en sync_log y, al terminar, recarga los datos.
@@ -10,21 +13,43 @@ const ZB_PASOS = { clientes: 'Clientes', articulos: 'Artículos', direcciones: '
 const zbPuede = () => typeof puede === 'function' && (puede('planificar') || puede('pedidos.validar') || puede('integraciones.gestionar'));
 const zbSb = () => (DB.getMode && DB.getMode() === 'supabase' && DB.client) ? DB.client() : null;
 const zbHora = d => new Date(d).toLocaleTimeString('es-PA', { timeZone: 'America/Panama', hour: '2-digit', minute: '2-digit', hour12: true });
-const zbHace = d => { const m = Math.round((Date.now() - new Date(d).getTime()) / 60000); return m < 1 ? 'hace un momento' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.floor(m / 60)} h ${m % 60} min` : `hace ${Math.floor(m / 1440)} d`; };
+const zbHace = d => { const m = Math.round((Date.now() - new Date(d).getTime()) / 60000); return m < 1 ? 'hace un momento' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ``}` : `hace ${Math.floor(m / 1440)} d`; };
 /* Próxima automática: en punto, de 6:00 a 19:00 hora de Panamá (UTC-5, sin horario de verano). */
 function zbProxima() {
   const pa = new Date(Date.now() - 5 * 3600_000); let h = pa.getUTCHours() + 1;
   if (h < 6) h = 6; if (h > 19) return 'mañana 6:00 a. m.';
   return `${h > 12 ? h - 12 : h}:00 ${h >= 12 ? 'p. m.' : 'a. m.'}`;
 }
+/* Frescura: la compara con la última hora programada (en punto, 6:00–19:00 Panamá) que ya debió terminar (10 min de margen). */
+function zbFrescura(d) {
+  if (!d) return 'crit';
+  const PA = 5 * 3600_000, ahora = new Date(Date.now() - PA - 10 * 60_000);   // «hora de pared» de Panamá menos el margen
+  const slot = new Date(Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth(), ahora.getUTCDate(), ahora.getUTCHours()));
+  if (ahora.getUTCHours() < 6) { slot.setUTCDate(slot.getUTCDate() - 1); slot.setUTCHours(19); } else if (ahora.getUTCHours() > 19) slot.setUTCHours(19);
+  const esperado = slot.getTime() + PA, t = new Date(d).getTime();   // de vuelta a UTC real
+  return t >= esperado ? 'ok' : t >= esperado - 3600_000 ? 'warn' : 'crit';
+}
 function zbPintar(txtPaso) {
-  const b = document.getElementById('b-zoho'), u = document.getElementById('b-zoho-ult'); if (!b || !u) return;
-  const box = b.parentNode; box.hidden = !zbPuede(); box.classList.toggle('run', ZB.corriendo);
+  const b = document.getElementById('b-zoho'), box = document.getElementById('zb-box'); if (!b || !box) return;
+  const $q = s => box.querySelector(s);
+  box.hidden = !zbPuede(); box.classList.toggle('run', ZB.corriendo);
   b.classList.toggle('zrun', ZB.corriendo); b.disabled = ZB.corriendo || !zbSb();
-  b.querySelector('span').textContent = ZB.corriendo ? 'Actualizando de Zoho…' : 'Actualizar de Zoho';
-  if (ZB.corriendo) u.innerHTML = `<span class="zb-paso">${esc(txtPaso || 'Conectando con Zoho…')}</span>`;
-  else if (!zbSb()) u.textContent = 'Disponible con conexión a la base (no en modo demo)';
-  else u.innerHTML = ZB.ult ? `Última actualización: <b>${esc(zbHora(ZB.ult))}</b> (${esc(zbHace(ZB.ult))}) · próxima automática ${esc(zbProxima())}` : `Sin actualizaciones registradas · próxima automática ${esc(zbProxima())}`;
+  b.querySelector('span').textContent = ZB.corriendo ? 'Actualizando…' : 'Actualizar de Zoho';
+  const f = ZB.corriendo ? 'run' : !zbSb() ? 'off' : zbFrescura(ZB.ult);
+  box.dataset.f = f;
+  if (ZB.corriendo) {
+    $q('.zb-tit').textContent = 'Actualizando desde Zoho';
+    $q('.zb-val').innerHTML = `<span class="zb-paso">${esc(txtPaso || 'Conectando con Zoho…')}</span>`;
+    $q('.zb-sub').textContent = 'Lo hace el servidor: puedes seguir trabajando. Tarda unos 5 minutos.';
+  } else if (!zbSb()) {
+    $q('.zb-tit').textContent = 'Sincronización con Zoho';
+    $q('.zb-val').textContent = 'No disponible en modo demo';
+    $q('.zb-sub').textContent = 'Requiere conexión a la base de datos.';
+  } else {
+    $q('.zb-tit').textContent = 'Última actualización de Zoho';
+    $q('.zb-val').innerHTML = ZB.ult ? `${esc(zbHora(ZB.ult))} <span class="zb-hace">${esc(zbHace(ZB.ult))}</span>` : 'Sin registros';
+    $q('.zb-sub').innerHTML = `Próxima automática: <b>${esc(zbProxima())}</b> · cada hora de 6:00 a. m. a 7:00 p. m.${f === 'crit' && ZB.ult ? ' · <b class="zb-alerta">atrasada: revisa Integraciones o actualiza ahora</b>' : ''}`;
+  }
 }
 /* Estado actual: última actualización completa de pedidos y si hay una sincronización en marcha (algún tramo en los últimos 3 min). */
 async function zbLeer() {
@@ -76,11 +101,16 @@ async function zbClick() {
 }
 function zbMontar() {
   const v = document.getElementById('b-validar'); if (!v || document.getElementById('b-zoho')) return;
-  const w = document.createElement('div'); w.className = 'zb-box';
-  w.innerHTML = `<button class="btn sec" id="b-zoho" title="Trae de Zoho clientes, artículos, paquetes y órdenes de compra (lo hace el servidor; puede tardar unos minutos)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="zb-ico"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>Actualizar de Zoho</span></button><div class="mini" id="b-zoho-ult"></div>`;
-  v.parentNode.insertBefore(w, v);
+  const hd = v.closest('.hd'); if (!hd) return;
+  const w = document.createElement('div'); w.className = 'zb-box'; w.id = 'zb-box'; w.setAttribute('role', 'status'); w.setAttribute('aria-live', 'polite');
+  w.innerHTML = `<div class="zb-dot" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z"/><path d="M4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>`
+    + `<div class="zb-txt"><div class="zb-tit"></div><div class="zb-val"></div><div class="zb-sub"></div></div>`
+    + `<button class="btn" id="b-zoho" title="Trae de Zoho clientes, artículos, paquetes y órdenes de compra (lo hace el servidor; puede tardar unos minutos)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="zb-ico"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>Actualizar de Zoho</span></button>`
+    + `<div class="zb-bar" aria-hidden="true"></div>`;
+  hd.insertAdjacentElement('afterend', w);
   document.getElementById('b-zoho').onclick = zbClick;
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') zbLeer().catch(() => {}); });
+  setInterval(() => { if (!ZB.corriendo && document.visibilityState === 'visible') zbPintar(); }, 30000);   // «hace X min» al día sin consultar la base
   zbPintar(); zbLeer().catch(e => console.warn('zoho botón', e));
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(zbMontar, 1500)); else setTimeout(zbMontar, 1500);
