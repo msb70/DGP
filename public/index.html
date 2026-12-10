@@ -70,7 +70,7 @@
       <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Paquetes de Zoho pendientes de entregar</h2><div class="sub">Cada paquete (CD-PQT) cuyo envío no está entregado en Zoho. La plataforma no toca cantidades ni precios: decide si el paquete es elegible para despacho hoy según las reglas vigentes (mínimo, crédito, dirección, ventana).</div></div><div class="row"><button class="btn" id="b-validar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5L20 7"/></svg>Validar elegibilidad</button></div></div><div class="grid g6" id="ped-kpis"></div></div>
       <div class="tabs" id="ped-tabs"><button data-t="todos" class="on">Todos</button><button data-t="planificado">En camión</button><button data-t="elegible">Elegibles sin camión</button><button data-t="pendiente_validar">Por validar</button><button data-t="en_excepcion">Bandeja de excepciones</button><button data-t="agrupados">Complementarios (dentro de elegibles)</button><button data-t="diferido">Diferidos · reprogramar</button></div>
       <div class="card" id="ped-dif" hidden></div>
-      <div class="card" id="ped-tabla"><div class="row" id="ped-filtro" style="margin-bottom:10px;gap:10px;align-items:center;flex-wrap:wrap"></div><div class="tw"><table><thead><tr><th>SO / Factura</th><th>Cliente · dirección de entrega</th><th>Ruta</th><th>Ejecutivo</th><th>Ventana</th><th class="num">Valor B/.</th><th class="num">Peso kg</th><th class="num">Vol m³</th><th class="num">Cajas</th><th>Estado</th><th>Causa / acción</th></tr></thead><tbody id="tb-ped"></tbody></table></div></div>
+      <div class="card" id="ped-tabla"><div class="row" id="ped-filtro" style="margin-bottom:10px;gap:10px;align-items:center;flex-wrap:wrap"></div><div id="ped-selbar" class="row" style="display:none;margin-bottom:10px;gap:8px;align-items:center;padding:8px 10px;border-radius:10px;background:#EFF6FF"></div><div class="tw"><table><thead><tr><th><input type="checkbox" id="ped-selall" title="Marcar todos los de la vista" style="margin-right:6px">SO / Factura</th><th>Cliente · dirección de entrega</th><th>Ruta</th><th>Ejecutivo</th><th>Ventana</th><th class="num">Valor B/.</th><th class="num">Peso kg</th><th class="num">Vol m³</th><th class="num">Cajas</th><th>Estado</th><th>Causa / acción</th></tr></thead><tbody id="tb-ped"></tbody></table></div></div>
     </section>
 
     <!-- PLAN -->
@@ -282,19 +282,20 @@
 <script src="js/geo.js?v=3.1"></script>
 <script src="js/ai.js?v=3.1-r1208b"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.65-r1210-or"></script>
+<script src="js/app.js?v=3.66-r1210-asg"></script>
 <script src="js/diferidos.js?v=1.1"></script>
 <script src="js/zohoboton.js?v=1.2"></script>
 <script src="js/flota.js?v=3.10-r1208b"></script>
 <script src="js/rutas.js?v=1.0-r1208b"></script>
 <script src="js/salida.js?v=3.15-r1209"></script>
 <script src="js/manifdia.js?v=2.0-r1209"></script>
-<script src="js/excepciones.js?v=1.9"></script>
+<script src="js/excepciones.js?v=2.0"></script>
 <script src="js/encaje.js?v=1.4"></script>
 <script src="js/plancierre.js?v=1.0"></script>
 <script src="js/viajes.js?v=1.0.1"></script>
 <script src="js/rutascfg.js?v=1.0"></script>
 <script src="js/encomiendas.js?v=1.0"></script>
+<script src="js/asignacion.js?v=1.0"></script>
 <script src="js/conductores.js?v=1.1.2-r1209"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
 <script src="js/catalogos-core.js?v=1.0"></script>
