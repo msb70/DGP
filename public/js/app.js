@@ -114,8 +114,15 @@ const cargarRutasDia = async () => { try { const L = await DB.all('rutas_dia', n
 const saleDiaPorRegla = (z, F) => !!z && z.tipo !== 'retiro' && (R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(F)));
 const saleDia = (z, F) => { if (!z || z.tipo === 'retiro') return false; const sel = rutasDiaSel(F); return sel ? sel.has(z.codigo) : saleDiaPorRegla(z, F); };
 const fechaEntregaPed = p => { const rg = R('respetar_fecha_entrega'); if (rg.activo === false) return null; return p.fecha_programada || (rg.usar_fecha_zoho ? p.fecha : null) || null; };
-/* 9-dic-2026: viaje creado a mano = simulado cuyo pedido de origen conserva la causa «Viaje nuevo <código> con <placa>» (crearViajeManual). */
-const esViajeManual = r => r.estado === 'simulada' && (S.pedidos || []).some(p => p.ruta_id === r.id && String(p.causa || '').startsWith(`Viaje nuevo ${r.codigo} `));
+/* 9-dic-2026: viaje creado a mano = simulado cuyo pedido de origen conserva la causa «Viaje nuevo <código> con <placa>» (crearViajeManual).
+   10-dic-2026 (F1): ahora lo dice la base (rutas.origen = 'manual'); la causa queda solo para filas anteriores a la migración. */
+const esViajeManualCausa = r => (S.pedidos || []).some(p => p.ruta_id === r.id && String(p.causa || '').startsWith(`Viaje nuevo ${r.codigo} `));
+const esViajeManual = r => r.estado === 'simulada' && (r.origen === 'manual' || (r.origen === undefined && esViajeManualCausa(r)));
+/* 10-dic-2026 (F1): viaje fijado = el motor lo conserva entero al rehacer la propuesta y no usa su camión. Con la columna
+   rutas.fijado manda la base (el usuario puede soltarlo); sin ella (datos anteriores en demo), los viajes manuales. */
+const viajeFijado = r => r.estado === 'simulada' && (r.fijado !== undefined && r.fijado !== null ? r.fijado === true : esViajeManual(r));
+/* Paquete fijado: se queda en su viaje al rehacer la propuesta. Solo cuenta si está en un viaje. */
+const pedFijado = p => !!p.ruta_id && p.fijado === true;
 const ocupaVehiculo = (r, F) => r.estado !== 'simulada' && ((r.fecha || F) === F || (F === hoy() && (r.fecha || F) < F && !CERRADAS.includes(r.estado)));
 // 8-dic (Miguel): todas las fechas se muestran día/mes/año (dd/mm/aaaa). Los datos se guardan en ISO (aaaa-mm-dd).
 // 8-dic: filtros de fecha de cada pantalla (input type=date). Arrancan en hoy; vacío = todas las fechas.
@@ -392,9 +399,14 @@ async function planificar(confirmado) {
   const vencida = r => r.estado === 'simulada' && r.fecha && r.fecha < hoy() && r.fecha !== F;
   // 9-dic-2026 (Miguel): los viajes creados a mano (Asignar camión / Resolver excepción → viaje nuevo) del día se CONSERVAN al
   // rehacer la propuesta, con todo lo que lleven (también lo que se les pasó a mano). Su camión no lo usa el motor.
-  const manuales = S.rutas.filter(r => r.fecha === F && esViajeManual(r)), idsMan = new Set(manuales.map(r => r.id));
+  // 10-dic-2026 (F1): se conservan los viajes FIJADOS (los manuales nacen fijados) y, en los viajes del motor, los paquetes
+  // fijados: ese viaje sigue con su camión y solo sus paquetes fijados; los demás vuelven a ser candidatos.
+  const manuales = S.rutas.filter(r => r.fecha === F && viajeFijado(r)), idsMan = new Set(manuales.map(r => r.id));
+  const conFijos = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F && !idsMan.has(r.id) && S.pedidos.some(p => p.ruta_id === r.id && pedFijado(p)));
+  const idsCons = new Set([...idsMan, ...conFijos.map(r => r.id)]);
+  const pedsFijos = S.pedidos.filter(p => pedFijado(p) && conFijos.some(r => r.id === p.ruta_id));
   if (confirmado !== true) {
-    const sim = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F && !idsMan.has(r.id)), ids = new Set(sim.map(r => r.id)), peds = S.pedidos.filter(p => ids.has(p.ruta_id));
+    const sim = S.rutas.filter(r => r.estado === 'simulada' && r.fecha === F && !idsMan.has(r.id)), ids = new Set(sim.map(r => r.id)), peds = S.pedidos.filter(p => ids.has(p.ruta_id) && !pedFijado(p));
     const venc = S.rutas.filter(vencida), idsV = new Set(venc.map(r => r.id)), pedsV = S.pedidos.filter(p => idsV.has(p.ruta_id));
     const pub = S.rutas.filter(r => r.estado !== 'simulada' && r.fecha === F);
     if (peds.length || pedsV.length) {
@@ -413,26 +425,34 @@ async function planificar(confirmado) {
           ${acept.length ? `<li>Se pierden ${acept.length} «que salga igualmente» de viajes bajo el mínimo.</li>` : ''}
           <li>Las facturas diferidas con fecha posterior no entran; las diferidas sin fecha sí pueden volver a entrar.</li>
           ${pub.length ? `<li>Los ${pub.length} viajes ya publicados de ese día no se tocan.</li>` : ''}
-          ${manuales.length ? `<li><b>Se conservan ${manuales.length === 1 ? 'el viaje creado' : `los ${manuales.length} viajes creados`} a mano</b> (${manuales.map(r => esc(r.codigo + ' · ' + ((veh(r.vehiculo_id) || {}).placa || ''))).join(', ')}) con todo lo que llevan; su camión no se usa en la propuesta.</li>` : ''}
+          ${manuales.length ? `<li><b>Se conservan ${manuales.length === 1 ? 'el viaje fijado' : `los ${manuales.length} viajes fijados`}</b> (${manuales.map(r => esc(r.codigo + ' · ' + ((veh(r.vehiculo_id) || {}).placa || ''))).join(', ')}) con todo lo que llevan; su camión no se usa en la propuesta.</li>` : ''}
+          ${pedsFijos.length ? `<li><b>Se conservan ${pedsFijos.length === 1 ? 'el paquete fijado' : `los ${pedsFijos.length} paquetes fijados`}</b> en su camión (${conFijos.map(r => esc(r.codigo)).join(', ')}); el resto de esos viajes vuelve a repartirse.</li>` : ''}
+          <li class="mini">Para que el motor no toque un viaje o un paquete, fíjalo con el candado. Para meter solo los paquetes nuevos sin rehacer nada, usa «Encajar nuevos».</li>
         </ul>
         <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="pl-rehacer">${peds.length ? 'Rehacer la propuesta' : 'Planificar'}</button></div>`);
       $('pl-rehacer').onclick = () => { closeModal(); planificar(true); };
       return;
     }
   }
-  const ocupPub = new Set(S.rutas.filter(r => ocupaVehiculo(r, F) || idsMan.has(r.id)).map(r => r.vehiculo_id));   // solo vehículos activos y marcados en «Flota para esta planificación»
+  const ocupPub = new Set(S.rutas.filter(r => ocupaVehiculo(r, F) || idsCons.has(r.id)).map(r => r.vehiculo_id));   // solo vehículos activos y marcados en «Flota para esta planificación»
   if (!S.vehiculos.some(v => usarEnPlan(v) && !ocupPub.has(v.id))) { toast('No hay vehículos activos seleccionados y libres. Márcalos en «Flota para esta planificación».'); return; }
   // Rehacer la propuesta: primero se deshace la anterior (rutas simuladas) y TODOS sus pedidos vuelven a ser candidatos.
   // Antes, un pedido que seguía ligado a la propuesta vieja quedaba fuera de la nueva (p. ej. tras sincronizar con Zoho).
-  const viejas = S.rutas.filter(r => r.estado === 'simulada' && !idsMan.has(r.id) && (r.fecha === F || vencida(r))); const idsViejas = new Set(viejas.map(r => r.id));
+  const viejas = S.rutas.filter(r => r.estado === 'simulada' && !idsCons.has(r.id) && (r.fecha === F || vencida(r))); const idsViejas = new Set(viejas.map(r => r.id));
   for (const r of viejas) { await DB.update('pedidos', { ruta_id: r.id }, { ruta_id: null, estado: 'elegible' }); await DB.remove('paradas', { ruta_id: r.id }); await DB.remove('rutas', { id: r.id }); }
   S.pedidos.forEach(p => { if (p.ruta_id && idsViejas.has(p.ruta_id)) { p.ruta_id = null; if (['planificado', 'pendiente_autorizacion'].includes(p.estado)) p.estado = 'elegible'; } });
   S.rutas = S.rutas.filter(r => !idsViejas.has(r.id)); S.paradas = S.paradas.filter(x => !idsViejas.has(x.ruta_id));
+  // 10-dic (F1): viajes del motor con paquetes fijados: se quedan solo con esos paquetes (el viaje se re-secuencia)
+  if (conFijos.length) {
+    const sueltos = S.pedidos.filter(p => p.ruta_id && conFijos.some(r => r.id === p.ruta_id) && !pedFijado(p));
+    if (sueltos.length) await actualizarEnLote('pedidos', sueltos.map(p => ({ id: p.id, ruta_id: null, estado: 'elegible' })));
+    sueltos.forEach(p => { p.ruta_id = null; p.estado = 'elegible'; });   // se re-secuencian abajo, tras rellenarlos
+  }
   const candidatos = S.pedidos.filter(p => ['elegible', 'diferido'].includes(p.estado) && !p.ruta_id);
   if (!candidatos.length) { toast('No hay pedidos elegibles sin ruta. Valida primero.'); await loadAll(); render(); return; }
   // Rutas preestablecidas: la de retiro en bodega no va en camión; las demás salen solo sus días (regla rutas_por_dia)
   const porDia = R('rutas_por_dia').activo !== false, dia = diaIso(F); const fueraDia = [];
-  const elegibles = candidatos.filter(p => {
+  let elegibles = candidatos.filter(p => {
     const fe = fechaEntregaPed(p);   // 27-nov: factura que se sacó del manifiesto para otro día (o fecha de envío de Zoho, si la regla lo pide)
     if (fe && fe > F) { const c = `Entrega programada para el ${fechaLarga(fe)}: se planifica ese día`; if (p.estado !== 'diferido' || p.causa !== c) { p.estado = 'diferido'; p.causa = c; fueraDia.push(p); } return false; }
     const z = zona(zonaPed(p));
@@ -441,11 +461,26 @@ async function planificar(confirmado) {
     return true;
   });
   if (fueraDia.length) await actualizarEnLote('pedidos', fueraDia.map(p => ({ id: p.id, estado: p.estado, causa: p.causa })));   // solo los que cambian, en lotes
+  // 10-dic (F1): un viaje que conserva paquetes fijados se rellena primero con paquetes de su ruta (los más cercanos a los que
+  // lleva) hasta su máximo. Si no, quedaba casi vacío y el motor gastaba otro camión en esa ruta.
+  if (conFijos.length) {
+    const rell = [];
+    for (const r of conFijos) {
+      const w = veh(r.vehiculo_id) || {}, t = { peds: S.pedidos.filter(p => p.ruta_id === r.id) }; let tot = totalesDe(t.peds); const c = centroViaje(t);
+      const dist = p => { const d = dst(p); return c && d && d.lat != null ? kmGeo({ lat: +d.lat, lng: +d.lng }, c) : 999; };
+      for (const p of elegibles.filter(p => zonaPed(p) === r.zona_codigo).sort((a, b) => (+a.prioridad || 3) - (+b.prioridad || 3) || dist(a) - dist(b))) {
+        if (!cabe(tot, w, p).valor) continue;
+        p.ruta_id = r.id; p.estado = 'planificado'; p.causa = null; tot = totalesDe(t.peds.concat(rell.filter(x => x.ruta_id === r.id), [p])); rell.push(p);
+      }
+    }
+    if (rell.length) { await actualizarEnLote('pedidos', rell.map(p => ({ id: p.id, ruta_id: p.ruta_id, estado: 'planificado', causa: null, fijado: false }))); elegibles = elegibles.filter(p => !rell.includes(p)); }
+    for (const r of conFijos) await rehacerRuta(r, 'propuesta rehecha: se conservan sus paquetes fijados');
+  }
   if (!elegibles.length) { toast(`Ninguna ruta preestablecida sale el ${fechaLarga(F)} con pedidos elegibles (${fueraDia.length} pedidos esperan su día o son retiro en bodega).`); await loadAll(); render(); return; }
 
   $('plan-msg').innerHTML = '<div class="note">Calculando rutas y trazando calles con OSRM…</div>';
   await DB.remove('alertas', { tipo: ['capacidad', 'minimo_ruta', 'flota', 'compras'] });
-  const ocupados = new Set(S.rutas.filter(r => ocupaVehiculo(r, F) || idsMan.has(r.id)).map(r => r.vehiculo_id));
+  const ocupados = new Set(S.rutas.filter(r => ocupaVehiculo(r, F) || idsCons.has(r.id)).map(r => r.vehiculo_id));
   const libres = S.vehiculos.filter(v => usarEnPlan(v) && !ocupados.has(v.id) && maximoDe(v) > 0).sort((a, b) => maximoDe(b) - maximoDe(a));
   const flotaSel = libres.slice(); const n0 = x => (+x || 0).toLocaleString('es-PA', { maximumFractionDigits: 1 });
   // Por qué un pedido no cabe en ningún vehículo seleccionado: su monto supera el máximo del vehículo de mayor capacidad
@@ -505,7 +540,7 @@ async function planificar(confirmado) {
     if (recog.sinUbic.length) await DB.alerta('compras', 'media', `${nomR}: ${recog.sinUbic.length} orden(es) de compra sin ubicación del proveedor`, `${recog.sinUbic.map(c => c.numero + ' · ' + (c.proveedor || '')).join('; ')}. Fija la ubicación del proveedor en «Órdenes de compra por recoger» para que entren en la ruta.`, 'ruta', ACTOR);
     viajes.forEach((t, k) => {
       const cand = t.v;
-      const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas.filter(r => r.estado !== 'simulada' || idsMan.has(r.id)), nuevas), fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
+      const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas.filter(r => r.estado !== 'simulada' || idsCons.has(r.id)), nuevas), fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
       r._ped = t.peds; if (k === 0 && recog.listas.length) r._serv = recog.listas;   // recogidas de órdenes de compra: primer viaje de la ruta
       for (const p of t.peds) { Object.assign(r, { valor: r.valor + +p.valor, valor_neto: cts(r.valor_neto + neto(p)) / 100, peso_kg: r.peso_kg + +p.peso_kg, volumen_m3: r.volumen_m3 + +p.volumen_m3, cajas: r.cajas + +p.cajas }); p.estado = 'planificado'; p.ruta_id = r.id; p.causa = null; pedUpd.push(p); }
       r.bajo_minimo = cts(r.valor) < cts(r.minimo); nuevas.push(r);
@@ -518,7 +553,7 @@ async function planificar(confirmado) {
     if (sinViaje.length) await DB.alerta('compras', 'media', `${sinViaje.length} orden(es) de compra sin viaje el ${fechaLarga(F)}`, `Su ruta sale hoy pero no tiene viaje (sin pedidos de clientes o sin vehículo libre): ${sinViaje.map(c => `${c.numero} ${c.proveedor || ''} (${(zona(c.zona_codigo).nombre || c.zona_codigo).split(' ·')[0]})`).join('; ')}. Quedan pendientes para el siguiente viaje de su ruta, o agrégalas a mano como recogida.`, 'ruta', ACTOR); }
   for (const r of nuevas) await secuenciar(r);
   for (const r of nuevas) { const paradas = r._stops; const { _ped, _stops, _serv, _km0, _km1, ...row } = r; await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s))); }
-  await actualizarEnLote('pedidos', pedUpd.map(p => ({ id: p.id, estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null })));
+  await actualizarEnLote('pedidos', pedUpd.map(p => ({ id: p.id, estado: p.estado, causa: p.causa, ruta_id: p.ruta_id || null, ...(p.fijado ? { fijado: false } : {}) })));   // 10-dic (F1): lo que reparte el motor no queda fijado
   for (const r of nuevas.filter(x => x.bajo_minimo)) { const v = veh(r.vehiculo_id); const sug = sugerenciaAnexo(r, nuevas); await DB.alerta('minimo_ruta', 'media', `${r.codigo} · ${v.placa}: venta B/. ${fmt(r.valor)} bajo el mínimo de B/. ${fmt(r.minimo)} (${tipoVeh(v.tipo)})`, `Falta B/. ${fmt(r.minimo - r.valor)} y no hay más órdenes de su ruta que pasarle. Agrégalo a otro camión o márcalo para que salga igualmente. ${sug ? 'Sugerencia: anexar a ' + sug + '. ' : ''}Al publicar se notifica a los dueños de las cuentas de la ruta y al gerente comercial (K6).`, 'ruta', 'Gerente comercial'); }
   await DB.audit('rutas', 'propuesta', `Propuesta del motor: ${nuevas.length} rutas con ${S.vehiculos.filter(usarEnPlan).length} vehículos seleccionados, ${nuevas.reduce((s, r) => s + r._ped.length, 0)} entregas · límite por monto máximo de cada vehículo · ${nuevas.filter(r => r.bajo_minimo).length} bajo el mínimo de venta`, 'motor de rutas', true);
   { const k0 = nuevas.reduce((s, r) => s + (+r._km0 || 0), 0), k1 = nuevas.reduce((s, r) => s + (+r._km1 || 0), 0);
@@ -612,7 +647,9 @@ async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = f
   if (orig && !mismosCamiones(orig).some(o => o.id === dest.id)) { toast(`${p.numero_factura || p.numero_so} solo se puede pasar a otro camión de ${((zona(orig.zona_codigo) || {}).nombre || 'su ruta').split(' ·')[0]} del ${fmtFecha(orig.fecha)}. Para otro día, usa «Diferir a otra fecha».`); return; }
   const w = veh(dest.vehiculo_id); const ok = cabe(dest, w, p); const f = Object.keys(ok).find(k => !ok[k]);
   if (f && !forzar) { toast(`No cabe en ${dest.codigo}: supera ${QN[f]} de ${w.placa} (B/. ${fmt(monto(dest) + monto(p))} de ${fmt(maximoDe(w))})`); return; }
-  await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, estado: 'planificado', causa: `Anexado a ${dest.codigo} (${motivo})` }); p.ruta_id = dest.id; p.estado = 'planificado';
+  // 10-dic (F1): lo que se mueve a mano queda fijado: rehacer la propuesta no lo vuelve a repartir
+  const fij = { fijado: true, fijado_por: ACTOR, fijado_en: new Date().toISOString() };
+  await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, estado: 'planificado', causa: `Anexado a ${dest.codigo} (${motivo})`, ...fij }); Object.assign(p, { ruta_id: dest.id, estado: 'planificado' }, fij);
   if (orig) await rehacerRuta(orig, motivo); await rehacerRuta(dest, motivo);
   const max = +R('cambios_ruta').maximo_dia || 7;
   for (const r of [orig, dest].filter(Boolean)) {
@@ -673,7 +710,7 @@ async function anexarRuta(origId, destId, nota = null) {
     };
     return;
   }
-  for (const p of peds) await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, causa: `Anexado desde ${orig.codigo} (ruta bajo mínimo)${nota ? ` · por encima del máximo con autorización de ${ACTOR}: ${nota}` : ''}` });
+  for (const p of peds) await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, causa: `Anexado desde ${orig.codigo} (ruta bajo mínimo)${nota ? ` · por encima del máximo con autorización de ${ACTOR}: ${nota}` : ''}`, fijado: true, fijado_por: ACTOR, fijado_en: new Date().toISOString() });   // 10-dic (F1)
   await loadAll(); const o2 = S.rutas.find(r => r.id === origId), d2 = S.rutas.find(r => r.id === destId); await rehacerRuta(o2, 'anexo de ruta bajo mínimo'); await rehacerRuta(d2, 'anexo de ruta bajo mínimo');
   if (dest.estado !== 'simulada' && typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(dest.id, peds.map(p => p.numero_factura || p.numero_so).join(', '));
   await DB.remove('alertas', { tipo: 'minimo_ruta' }); await DB.audit('rutas', 'anexo', `${orig.codigo} (${peds.length} pedidos, B/. ${fmt(t.valor)}) anexada a ${dest.codigo}`, ACTOR, false, dest.id);
@@ -1004,7 +1041,7 @@ function render() {
     <div class="hd" style="align-items:flex-start"><div><h3 style="margin:0"><span class="swatch" style="background:${r.color || v.color}"></span>${esc(r.codigo)} · ${esc(nomZ)} · Camión ${iV}/${nV}</h3>
       <div style="margin-top:4px">${esc(v.nombre || tipoVeh(v.tipo))} · <b>Placa ${esc(v.placa || '—')}</b></div>
       <div class="mini" style="margin-top:2px">Conductor: <b>${esc(r.conductor || 'sin conductor')}</b>${r.ayudante ? ' · Ayudante: ' + esc(r.ayudante) : ''}</div></div>
-      <div style="text-align:right">${rpill(r.estado)}<div style="margin-top:6px">${cumple ? '<span class="pill p-ok">Cumple mínimo</span>' : r.minimo_aceptado_por ? `<span class="pill p-info" title="Aceptado por ${esc(r.minimo_aceptado_por)}">Bajo mínimo · aceptado</span>` : `<span class="pill p-warn">Bajo mínimo · faltan ${usd(min - rn)}</span>`}</div>${r.version > 1 ? `<div class="mini" style="margin-top:4px">v${r.version} · ${r.cambios || 0} cambios</div>` : ''}</div></div>
+      <div style="text-align:right">${rpill(r.estado)}${r.estado === 'simulada' ? ` <button class="btn ${viajeFijado(r) ? '' : 'sec '}xs" data-fijar-r="${r.id}" title="${viajeFijado(r) ? 'Fijado: rehacer la propuesta no toca este viaje ni su camión. Pulsa para soltarlo.' : 'Fijar: rehacer la propuesta conserva este viaje entero con su camión.'}">${viajeFijado(r) ? '🔒 Fijado' : '🔓 Fijar'}</button>` : ''}<div style="margin-top:6px">${cumple ? '<span class="pill p-ok">Cumple mínimo</span>' : r.minimo_aceptado_por ? `<span class="pill p-info" title="Aceptado por ${esc(r.minimo_aceptado_por)}">Bajo mínimo · aceptado</span>` : `<span class="pill p-warn">Bajo mínimo · faltan ${usd(min - rn)}</span>`}</div>${r.version > 1 ? `<div class="mini" style="margin-top:4px">v${r.version} · ${r.cambios || 0} cambios</div>` : ''}</div></div>
     <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px;margin:6px 0 10px">
       ${dato('Paquetes', ped.length)}${dato('Facturas', nFac)}${dato('Monto (con ITBMS)', usd(rn), exc ? 'neg' : '')}${dato('Km a recorrer', f1(r.km_plan))}
       ${dato('Capacidad mínima', usd(min))}${dato('Capacidad máxima', usd(max))}${dato('Salida', esc(r.hora_salida || '—'))}${dato('Regreso', esc(r.hora_fin_prevista || '—'))}
@@ -1018,13 +1055,17 @@ function render() {
     // 7-dic (Miguel): por cliente, número de paquetes y monto en dólares del viaje (se muestra en su primera parada)
     const porCli = {}; st.forEach(s => { const p = s.pedido_id && S.pedidos.find(x => x.id === s.pedido_id); if (!p || !s.cliente_id) return; const o = porCli[s.cliente_id] = porCli[s.cliente_id] || { n: 0, v: 0, primera: s.id }; o.n++; o.v += +p.valor || 0; });
     const fzIds = new Set(fueraDeZona(st, S.bodega || {}).flatMap(x => x.paradas.map(q => q.id)));
-    const usd = v => '$' + fmt(v); return `<h3 style="margin:12px 0 8px;color:${r.color || v.color}"><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)} · ${v.placa} ${tipoVeh(v.tipo)} <span style="color:var(--ink,#0F172A);font-weight:600"> · ${esc(r.conductor || 'sin conductor')}${r.ayudante ? ' + ' + esc(r.ayudante) : ''} · ${usd(monto(r))}</span> <span class="mini" style="font-weight:400">(con ITBMS)</span></h3><div class="tw"><table><thead><tr>${editable(r) ? `<th style="width:26px"><input type="checkbox" data-difall="${r.id}" title="Marcar todos los paquetes de este viaje para diferir"></th>` : '<th></th>'}<th class="num">#</th><th>Parada</th><th>Tipo</th><th>Ventana</th><th class="num">ETA</th><th class="num">Km tramo</th><th class="num">Servicio</th><th>Estado</th><th>${editable(r) ? 'Cambio (B8)' : ''}</th></tr></thead><tbody>${st.map(s => { const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? S.pedidos.find(x => x.id === s.pedido_id) : null; return `<tr><td>${p && editable(r) ? `<input type="checkbox" data-difsel="${p.id}" data-difr="${r.id}" ${S.difSel.has(p.id) ? 'checked' : ''}>` : ''}</td><td class="num">${s.secuencia}</td><td>${c ? `<b>${esc(c.nombre)}</b>${porCli[s.cliente_id] && porCli[s.cliente_id].primera === s.id ? ` <span class="pill p-info nodot" title="Total del cliente en este viaje">${porCli[s.cliente_id].n} ${porCli[s.cliente_id].n === 1 ? 'paquete' : 'paquetes'} · ${usd(porCli[s.cliente_id].v)}</span>` : ''} <span class="mini">${p ? [paqDe(p), facDe(p)].filter(Boolean).map(esc).join(' · ') + ' · ' + p.cajas + ' cajas · ' + usd(p.valor) : ''}</span>${p && +p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}${fzIds.has(s.id) ? ' <span class="pill p-warn nodot" title="Quitarlo ahorra un desvío grande: revisa su coordenada o su ruta">fuera de zona</span>' : ''}` : esc(s.notas)}</td><td>${s.tipo === 'servicio' && typeof svEtiqueta === 'function' ? `<span class="pill p-info nodot">${esc(svEtiqueta(s))}</span>` : spill(s.tipo)}</td><td class="code">${s.ventana_inicio ? s.ventana_inicio + '–' + s.ventana_fin : '—'}</td><td class="num">${s.eta}${(s.notas || '').includes('FUERA') ? ' <span class="pill p-crit nodot">fuera</span>' : (s.notas || '').includes('Espera') ? ' <span class="pill p-info nodot">espera</span>' : ''}</td><td class="num">${f1(s.km_tramo)}</td><td class="num">${s.duracion_min}′</td><td>${stpill(s.estado)}</td><td>${p && editable(r) ? `<select class="xs" data-mover="${p.id}" title="Solo a otro camión de la misma ruta y el mismo día"><option value="">${otras.length ? 'Cambiar…' : 'Diferir…'}</option>${otras.length ? `<optgroup label="Otro camión de ${esc(((zona(r.zona_codigo) || {}).nombre || 'esta ruta').split(' ·')[0])}">${otras.map(o => `<option value="${o.id}">${o.codigo} · ${(veh(o.vehiculo_id) || {}).placa || ''} · B/. ${fmt(monto(o))} de ${fmt(maximoDe(veh(o.vehiculo_id) || {}))}</option>`).join('')}</optgroup>` : ''}<option value="__diferir">Diferir a otra fecha…</option></select>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`; }).join('')).join('') : `<div class="empty">Genera la propuesta para ver la secuencia de paradas.</div>`;
+    const usd = v => '$' + fmt(v); return `<h3 style="margin:12px 0 8px;color:${r.color || v.color}"><span class="swatch" style="background:${r.color || v.color}"></span>${r.codigo} · ${viajeDe(g, r)} · ${v.placa} ${tipoVeh(v.tipo)} <span style="color:var(--ink,#0F172A);font-weight:600"> · ${esc(r.conductor || 'sin conductor')}${r.ayudante ? ' + ' + esc(r.ayudante) : ''} · ${usd(monto(r))}</span> <span class="mini" style="font-weight:400">(con ITBMS)</span></h3><div class="tw"><table><thead><tr>${editable(r) ? `<th style="width:26px"><input type="checkbox" data-difall="${r.id}" title="Marcar todos los paquetes de este viaje para diferir"></th>` : '<th></th>'}<th class="num">#</th><th>Parada</th><th>Tipo</th><th>Ventana</th><th class="num">ETA</th><th class="num">Km tramo</th><th class="num">Servicio</th><th>Estado</th><th>${editable(r) ? 'Cambio (B8)' : ''}</th></tr></thead><tbody>${st.map(s => { const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? S.pedidos.find(x => x.id === s.pedido_id) : null; return `<tr><td>${p && editable(r) ? `<input type="checkbox" data-difsel="${p.id}" data-difr="${r.id}" ${S.difSel.has(p.id) ? 'checked' : ''}>` : ''}</td><td class="num">${s.secuencia}</td><td>${c ? `<b>${esc(c.nombre)}</b>${porCli[s.cliente_id] && porCli[s.cliente_id].primera === s.id ? ` <span class="pill p-info nodot" title="Total del cliente en este viaje">${porCli[s.cliente_id].n} ${porCli[s.cliente_id].n === 1 ? 'paquete' : 'paquetes'} · ${usd(porCli[s.cliente_id].v)}</span>` : ''} <span class="mini">${p ? [paqDe(p), facDe(p)].filter(Boolean).map(esc).join(' · ') + ' · ' + p.cajas + ' cajas · ' + usd(p.valor) : ''}</span>${p && +p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}${fzIds.has(s.id) ? ' <span class="pill p-warn nodot" title="Quitarlo ahorra un desvío grande: revisa su coordenada o su ruta">fuera de zona</span>' : ''}` : esc(s.notas)}</td><td>${s.tipo === 'servicio' && typeof svEtiqueta === 'function' ? `<span class="pill p-info nodot">${esc(svEtiqueta(s))}</span>` : spill(s.tipo)}</td><td class="code">${s.ventana_inicio ? s.ventana_inicio + '–' + s.ventana_fin : '—'}</td><td class="num">${s.eta}${(s.notas || '').includes('FUERA') ? ' <span class="pill p-crit nodot">fuera</span>' : (s.notas || '').includes('Espera') ? ' <span class="pill p-info nodot">espera</span>' : ''}</td><td class="num">${f1(s.km_tramo)}</td><td class="num">${s.duracion_min}′</td><td>${stpill(s.estado)}</td><td><div style="display:flex;gap:4px;align-items:center">${p && r.estado === 'simulada' && !viajeFijado(r) ? `<button class="btn ${pedFijado(p) ? '' : 'sec '}xs" data-fijar-p="${p.id}" title="${pedFijado(p) ? `Fijado${p.fijado_por ? ' por ' + esc(p.fijado_por) : ''}: rehacer la propuesta lo deja en este camión. Pulsa para soltarlo.` : 'Fijar en este camión: rehacer la propuesta no lo mueve.'}">${pedFijado(p) ? '🔒' : '🔓'}</button> ` : ''}${p && editable(r) ? `<select class="xs" data-mover="${p.id}" title="Solo a otro camión de la misma ruta y el mismo día"><option value="">${otras.length ? 'Cambiar…' : 'Diferir…'}</option>${otras.length ? `<optgroup label="Otro camión de ${esc(((zona(r.zona_codigo) || {}).nombre || 'esta ruta').split(' ·')[0])}">${otras.map(o => `<option value="${o.id}">${o.codigo} · ${(veh(o.vehiculo_id) || {}).placa || ''} · B/. ${fmt(monto(o))} de ${fmt(maximoDe(veh(o.vehiculo_id) || {}))}</option>`).join('')}</optgroup>` : ''}<option value="__diferir">Diferir a otra fecha…</option></select>` : ''}</div></td></tr>`; }).join('')}</tbody></table></div>`; }).join('')).join('') : `<div class="empty">Genera la propuesta para ver la secuencia de paradas.</div>`;
   }
   document.querySelectorAll('[data-resolver]').forEach(b => b.onclick = () => resolverExcepcion(b.dataset.resolver)); document.querySelectorAll('[data-dif]').forEach(b => b.onclick = () => diferir(b.dataset.dif)); document.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => promesaPago(b.dataset.pp));
   document.querySelectorAll('[data-ubic]').forEach(a => a.onclick = e => { e.preventDefault(); corregirUbicacion(a.dataset.ubic); });
   document.querySelectorAll('[data-anexar]').forEach(x => x.onchange = () => x.value && anexarConsentido(x.dataset.anexar, x.value, 'anexo de pedido a ruta planificada'));
   document.querySelectorAll('[data-mover]').forEach(x => x.onchange = () => { if (!x.value) return; if (x.value === '__diferir') diferir(x.dataset.mover); else anexarConsentido(x.dataset.mover, x.value, 'urgencia / reorganización'); });   // 7-dic: si se pasa del máximo, pide autorización
   document.querySelectorAll('[data-anexr]').forEach(x => x.onchange = () => x.value && anexarRuta(x.dataset.anexr, x.value));
+  // 10-dic-2026 (F1/F2/F3, encaje.js): candados, botón «Encajar nuevos» y aviso de paquetes sin camión
+  document.querySelectorAll('[data-fijar-r]').forEach(b => b.onclick = () => typeof fijarViaje === 'function' && fijarViaje(b.dataset.fijarR));
+  document.querySelectorAll('[data-fijar-p]').forEach(b => b.onclick = () => typeof fijarPaquete === 'function' && fijarPaquete(b.dataset.fijarP));
+  if (typeof encRender === 'function') encRender();
   // 8-dic (Miguel): diferir varios paquetes a la vez (checkbox + una misma fecha)
   const pintaDifBar = () => { const b = $('plan-difbar'); if (!b) return; const n = [...S.difSel].filter(id => S.pedidos.some(p => p.id === id && p.ruta_id)).length; b.hidden = !n; b.style.display = n ? '' : 'none'; b.innerHTML = n ? `<b>${n} ${n === 1 ? 'paquete marcado' : 'paquetes marcados'}</b> <button class="btn sm" id="plan-dif-go">Diferir seleccionados…</button> <button class="btn sec sm" id="plan-dif-clr">Desmarcar</button>` : ''; if (n) { $('plan-dif-go').onclick = () => diferirVarios([...S.difSel]); $('plan-dif-clr').onclick = () => { S.difSel.clear(); render(); }; } };
   document.querySelectorAll('[data-difsel]').forEach(x => x.onchange = () => { x.checked ? S.difSel.add(x.dataset.difsel) : S.difSel.delete(x.dataset.difsel); pintaDifBar(); });
