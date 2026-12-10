@@ -302,6 +302,11 @@ async function guardarPedidoZoho(db: any, det: any, m: any, cid: string, c: { zo
   const { data: g, error: ge } = await db.rpc("zoho_guardar_pedido", { pedido: m.pedido, lineas: m.lineas.map(({ conocido: _c, ...l }: any) => l) });
   if (ge) { log.errores++; log.detalle.push(`${m.pedido.numero_so}: ${ge.message} (no se modificó nada)`); return; }
   g?.nuevo ? log.creados++ : log.actualizados++;
+  // 10-dic-2026 (Miguel): «Método de entrega» de la ORDEN DE VENTA. En la Ruta 9 trae «Empresa de encomienda / Dirección» y el
+  // disparador tr_pedido_encomienda pone el destino del paquete en esa encomienda (catálogo «encomiendas»).
+  const met = String(det?.delivery_method ?? "").replace(/\s+/g, " ").trim().slice(0, 500) || null;
+  if (g?.id) { const { error: me } = await db.from("pedidos").update({ metodo_entrega_orden: met }).eq("id", g.id); if (me) log.detalle.push(`${m.pedido.numero_so}: método de entrega no guardado (${me.message})`); }
+  if (ru.zona_codigo === "R9" && !(met && met.includes("/"))) log.detalle.push(`${m.pedido.numero_so}: Ruta 9 sin «Empresa de encomienda / Dirección» en el método de entrega de la orden`);
 }
 /* F6 (8-dic-2026): un cliente nuevo en Zoho (p. ej. creado hoy) no estaba en la plataforma hasta la próxima sincronización de
    clientes y su orden/paquete fallaba («cliente no sincronizado»). Ahora se trae su ficha en ese momento y se crea. */
