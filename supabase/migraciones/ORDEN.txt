@@ -36,3 +36,4 @@
 2026-12-08_rutas_dia.sql
 2026-12-08b_revision_seguridad.sql
 2026-12-08c_rendimiento_fallas.sql
+2026-12-09_zoho_actualizar_ahora_cron_horario.sql
