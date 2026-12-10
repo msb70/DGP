@@ -252,14 +252,16 @@ await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adic
   await admin.screenshot({ path: path.join(OUT, 'manifiesto-adicional.png'), fullPage: true });
 }, admin);
 // 4-dic-2026: «Cambiar…» en la secuencia solo ofrece camiones de la misma ruta y el mismo día; «Diferir» guarda una fecha real
-await prueba('Secuencia por ruta: cambio solo a camiones de la misma ruta y diferir con fecha real', async () => {
+await prueba('Secuencia por ruta: cambio a camiones del mismo día (otra ruta en su grupo) y diferir con fecha real', async () => {
   const fecha = sql(`select fecha::text from rutas where estado='publicada' order by fecha desc limit 1`);
   await admin.evaluate(async f => { await loadAll(); S.planFecha = f; render(); }, fecha);
   await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=plan]');
   await admin.waitForSelector('[data-mover]', { timeout: 15000 });
   const malos = await admin.evaluate(() => [...document.querySelectorAll('[data-mover]')].flatMap(sel => { const p = S.pedidos.find(x => x.id === sel.dataset.mover); const r = S.rutas.find(x => x.id === p.ruta_id);
-    return [...sel.options].filter(o => o.value && o.value !== '__diferir').map(o => S.rutas.find(x => x.id === o.value)).filter(d => !d || d.fecha !== r.fecha || (d.zona_codigo || '') !== (r.zona_codigo || '')).map(d => (d || {}).codigo); }));
-  assert(!malos.length, 'el cambio ofrece camiones de otra ruta u otro día: ' + malos.join(', '));
+    // 10-dic-2026: también camiones de OTRA ruta, pero solo en su grupo («|otra») y siempre del mismo día
+    return [...sel.options].filter(o => o.value && o.value !== '__diferir').map(o => { const [id, otra] = o.value.split('|'); return { d: S.rutas.find(x => x.id === id), otra: !!otra }; })
+      .filter(({ d, otra }) => !d || d.fecha !== r.fecha || (!otra && (d.zona_codigo || '') !== (r.zona_codigo || ''))).map(({ d }) => (d || {}).codigo); }));
+  assert(!malos.length, 'el cambio ofrece camiones de otro día o de otra ruta fuera de su grupo: ' + malos.join(', '));
   // moverPedido rechaza pasar una factura a un camión de otra ruta
   const par = sql(`select p.id||'|'||d.id from pedidos p join rutas r on r.id=p.ruta_id join rutas d on d.fecha=r.fecha and d.id<>r.id and coalesce(d.zona_codigo,'')<>coalesce(r.zona_codigo,'') where r.estado='publicada' and d.estado='publicada' limit 1`);
   if (par) { const [pid, dest] = par.split('|'); const antes = sql(`select ruta_id from pedidos where id='${pid}'`);
