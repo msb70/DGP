@@ -19,3 +19,4 @@ tests/e2e/out/
 
 # Entorno desechable de validación
 tests/qa/.runtime/
+supabase/.temp/
