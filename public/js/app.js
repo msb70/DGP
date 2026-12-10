@@ -111,6 +111,8 @@ function sugerirViaje(pt, rutas) {
   return { best, todos };
 }
 const cargarRutasDia = async () => { try { const L = await DB.all('rutas_dia', null, 'fecha', { gte: { fecha: diasAtras(7).slice(0, 10) } }); S.rutasDia = Object.fromEntries(L.map(x => [String(x.fecha).slice(0, 10), x.zonas || []])); } catch (e) { S.rutasDia = S.rutasDia || {}; } };
+/* 10-dic-2026 (F5): estado del plan de cada día (borrador / cerrado), compartido por todos los usuarios. Sin la tabla, vacío. */
+const cargarPlanDia = async () => { try { const L = await DB.all('planificacion_dia', null, 'fecha', { gte: { fecha: diasAtras(7).slice(0, 10) } }); S.planDia = Object.fromEntries(L.map(x => [String(x.fecha).slice(0, 10), x])); } catch (e) { S.planDia = S.planDia || {}; } };
 const saleDiaPorRegla = (z, F) => !!z && z.tipo !== 'retiro' && (R('rutas_por_dia').activo === false || !z.dias || !z.dias.length || z.dias.includes(diaIso(F)));
 const saleDia = (z, F) => { if (!z || z.tipo === 'retiro') return false; const sel = rutasDiaSel(F); return sel ? sel.has(z.codigo) : saleDiaPorRegla(z, F); };
 const fechaEntregaPed = p => { const rg = R('respetar_fecha_entrega'); if (rg.activo === false) return null; return p.fecha_programada || (rg.usar_fecha_zoho ? p.fecha : null) || null; };
@@ -187,7 +189,7 @@ async function loadAll() {
     DB.all('causas_no_cobro', null, 'orden').catch(vacio), DB.all('causas_entrega', null, 'orden').catch(vacio), DB.all('tipos_incidente', null, 'orden').catch(vacio)]);
   S.reglasRows = reglas; S.reglas = {}; reglas.forEach(r => S.reglas[r.clave] = r.valor);
   Object.assign(S, { integraciones: integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente });
-  await cargarRutasDia();
+  await Promise.all([cargarRutasDia(), cargarPlanDia()]);
   const d = diasAtras(3);
   const [bod, zonas, clientes, articulos, vehiculos, personas, op, eventos, alertas, auditoria, posiciones, actas, incentivos, notificaciones] = await Promise.all([
     DB.all('bodegas'), DB.all('zonas'), DB.all('clientes', null, 'codigo'), DB.all('articulos', null, 'sku'), DB.all('vehiculos', null, 'placa'), DB.all('personas', null, 'nombre'), cargarOperacion(),
@@ -204,7 +206,7 @@ async function refreshLive() { // sondeo ligero para seguimiento
   try { await refreshLiveYa(); } finally { vivoEnCurso = false; }
 }
 async function refreshLiveYa() {
-  await cargarRutasDia();   // 8-dic: rutas del día compartidas
+  await Promise.all([cargarRutasDia(), cargarPlanDia()]);   // 8-dic: rutas del día compartidas · 10-dic: estado del plan
   // 9-dic (Miguel): también los camiones. «Cambio de conductor» seguía mostrando el estado de antes de que el camión llegara
   // hasta recargar la página, porque esa vista no entraba en el sondeo y el sondeo no traía vehículos.
   const [op, eventos, alertas, posiciones, notificaciones, vehiculos] = await Promise.all([cargarOperacion(true), hist('eventos', 'created_at', 1500, { created_at: diasAtras(3) }), hist('alertas', 'created_at', 400), hist('posiciones', 'ts', 4000, { ts: diasAtras(1) }), hist('notificaciones', 'created_at', 600), DB.all('vehiculos', null, 'placa')]);
@@ -314,7 +316,7 @@ const cts = x => Math.round((+x || 0) * 100);                     // comparar mo
 const neto = x => !x ? 0 : x.valor_neto != null && x.valor_neto !== '' ? +x.valor_neto : +x.valor || 0;   // sin ITBMS: solo informativo
 const monto = x => +(x && x.valor) || 0;                          // capacidad: total de la orden o ruta CON ITBMS
 const tipoVeh = t => ({ camion: 'Camión', panel_alta: 'Panel capota alta', panel_baja: 'Panel capota baja', otro: 'Otro (no carga)' }[t] || t || '');
-function cabe(r, v, p) { return { valor: cts(monto(r)) + cts(monto(p)) <= cts(maximoDe(v)) }; }
+function cabe(r, v, p) { const m = (typeof S !== 'undefined' && +S.margenPlan) || 0; const lim = m > 0 && cts(monto(r)) > 0 ? maximoDe(v) * (1 - m / 100) : maximoDe(v); return { valor: cts(monto(r)) + cts(monto(p)) <= cts(lim) }; }   // 10-dic (F4): S.margenPlan solo vale durante planificar(); un paquete solo en un viaje vacío usa el 100 %
 const QN = { valor: 'el monto máximo' };
 const ordenPedidos = (a, b) => (+a.prioridad || 3) - (+b.prioridad || 3) || (cli(a.cliente_id).ventana_inicio ? 0 : 1) - (cli(b.cliente_id).ventana_inicio ? 0 : 1) || a.numero_so.localeCompare(b.numero_so);
 function totalesDe(peds) { const t = peds.reduce((t, p) => ({ valor: t.valor + +p.valor, valor_neto: t.valor_neto + neto(p), peso_kg: t.peso_kg + +p.peso_kg, volumen_m3: t.volumen_m3 + +p.volumen_m3, cajas: t.cajas + +p.cajas }), { valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0 }); t.valor_neto = cts(t.valor_neto) / 100; return t; }
@@ -390,7 +392,14 @@ function recogidasDe(z, F) {
       notas: `Orden de compra ${c.numero}${c.fecha_entrega ? ' · entrega ' + c.fecha_entrega : ''}`, prioridad: 0 }); }
   return { listas, sinUbic };
 }
+/* 10-dic-2026 (F4/F5): la propuesta deja libre el margen de reserva (regla margen_reserva) y no se rehace con el plan cerrado. */
 async function planificar(confirmado) {
+  const F0 = planFecha(), pd = (S.planDia || {})[F0];
+  if (pd && pd.estado === 'cerrado') { toast(`El plan del ${fmtFecha(F0)} está cerrado${pd.cerrada_por ? ' (' + pd.cerrada_por + ')' : ''}: usa «Encajar nuevos» o «Asignar camión…», o reábrelo para regenerar.`); return; }
+  S.margenPlan = Math.min(30, Math.max(0, +(R('margen_reserva') || {}).pct || 0));
+  try { return await planificarMotor(confirmado); } finally { S.margenPlan = 0; }
+}
+async function planificarMotor(confirmado) {
   if (!exige('planificar')) return;
   const F = planFecha(); if (F < hoy()) { toast('No se planifica un día pasado: elige hoy o una fecha futura.'); return; }
   // 4-dic-2026: si ya hay una propuesta de ese día, avisar qué se pierde antes de rehacerla.
@@ -430,7 +439,7 @@ async function planificar(confirmado) {
           <li class="mini">Para que el motor no toque un viaje o un paquete, fíjalo con el candado. Para meter solo los paquetes nuevos sin rehacer nada, usa «Encajar nuevos».</li>
         </ul>
         <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="pl-rehacer">${peds.length ? 'Rehacer la propuesta' : 'Planificar'}</button></div>`);
-      $('pl-rehacer').onclick = () => { closeModal(); planificar(true); };
+      $('pl-rehacer').onclick = () => { closeModal(); planificar(true); };   // pasa otra vez por el envoltorio (margen)
       return;
     }
   }
@@ -496,7 +505,7 @@ async function planificar(confirmado) {
     // un sector contiguo de la ruta, no clientes dispersos). El último viaje, si quedó pequeño, se reparte en los anteriores
     // con espacio. Al final cada viaje baja al vehículo más pequeño que lleva su carga.
     const peds = porZona[z].slice().sort(ordenPedidos), dem = totalesDe(peds);
-    const cabeCarga = (v, t) => cts(t.valor) <= cts(maximoDe(v));
+    const cabeCarga = (v, t, solo) => cts(t.valor) <= cts(solo || !(+S.margenPlan) ? maximoDe(v) : maximoDe(v) * (1 - S.margenPlan / 100));   // 10-dic (F4): margen de reserva
     const entra = (t, p) => cabe(t.t, t.v, p).valor;
     const viajes = []; const sinVeh = [], grandes = []; let reservados = false;
     const unico = libres.filter(v => cabeCarga(v, dem)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
@@ -513,7 +522,7 @@ async function planificar(confirmado) {
         if (otro) { otro.peds.push(p); otro.t = totalesDe(otro.peds); continue; }
         const v = libres[0];                                                   // libres: de mayor a menor capacidad
         if (!v || (viajes.length && libres.length <= quedanRutas)) { if (v) reservados = true; sinVeh.push(p); continue; }
-        if (!cabeCarga(v, totalesDe([p]))) { if (flotaSel.some(w => cabeCarga(w, totalesDe([p])))) sinVeh.push(p); else grandes.push(p); continue; }
+        if (!cabeCarga(v, totalesDe([p]), true)) { if (flotaSel.some(w => cabeCarga(w, totalesDe([p]), true))) sinVeh.push(p); else grandes.push(p); continue; }
         libres.shift(); t = { v, peds: [p], t: totalesDe([p]) }; viajes.push(t);
       }
       const ult = viajes[viajes.length - 1];                                   // repartir el último viaje si cabe en los demás
@@ -523,7 +532,7 @@ async function planificar(confirmado) {
       }
     }
     for (const t of viajes) {                                       // cada viaje en el vehículo más pequeño que lleva su carga
-      const menor = libres.filter(v => cabeCarga(v, t.t) && maximoDe(v) < maximoDe(t.v)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
+      const menor = libres.filter(v => cabeCarga(v, t.t, t.peds.length === 1) && maximoDe(v) < maximoDe(t.v)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
       if (menor) { libres.splice(libres.indexOf(menor), 1, t.v); libres.sort((a, b) => maximoDe(b) - maximoDe(a)); t.v = menor; }
     }
     if (viajes.length > 1) { const mv = pulirViajes(viajes); if (mv) optim.mov += mv; repartirMinimos(viajes); }   // sectores compactos y ningún viaje bajo su mínimo
@@ -562,6 +571,7 @@ async function planificar(confirmado) {
     if (fzT.length) await DB.alerta('ruta', 'alta', `${fzT.reduce((t, x) => t + x.fz.length, 0)} destino(s) fuera de zona: +${fzT.reduce((t, x) => t + x.fz.reduce((a, y) => a + y.km, 0), 0)} km`, fzT.map(x => `${x.r.codigo}: ${x.fz.map(y => `${[...new Set(y.paradas.map(q => (cli(q.cliente_id) || {}).nombre || 'parada'))].join(', ')} (+${y.km} km)`).join('; ')}`).join(' · ').slice(0, 900) + '. Revisa su ubicación o su ruta en Zoho.', 'ruta', ACTOR);
     await DB.audit('rutas', 'optimizacion', `${fmtFecha(F)} · ${nuevas.length} viajes · ${txt}`, ACTOR, true);
     $('plan-msg').innerHTML = `<div class="note">${esc(txt)}.</div>`; }
+  if (typeof planDiaRegistrar === 'function') await planDiaRegistrar(F);   // 10-dic (F5): el día queda con plan en borrador
   toast(`Propuesta: ${nuevas.length} rutas`); await loadAll(); render();
   if (nuevas.length) simAbrir(true);                                 // simulación animada del llenado de cada camión
 }
@@ -880,6 +890,7 @@ async function liberar(id, opt = {}) {
   if (!String(r.conductor || '').trim()) { if (opt.lote) return null; if (typeof pedirConductor === 'function') return pedirConductor(r, true); return toast(`${r.codigo}: asigna el conductor antes de liberar`); }
   if (!listaParaSalir(r.id)) { const q = S.paquetes.filter(x => x.ruta_id === r.id); toast(`${r.codigo} no puede salir: ${q.filter(x => !PQ_LISTO.includes(x.estado)).length} de ${q.length} paquetes sin verificar, firmar o registrar en Books`); return; }
   await DB.update('rutas', { id: r.id }, { estado: 'liberada' });
+  if (DB.getMode() !== 'supabase' && typeof planDiaCerrar === 'function') await planDiaCerrar(r.fecha, 'automático', 'se liberó ' + r.codigo, true);   // 10-dic (F5): en la base lo hace un trigger
   await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo} liberada`, `${r.codigo} verificada y registrada. Puedes salir. ${S.paradas.filter(p => p.ruta_id === r.id && p.tipo === 'entrega').length} entregas, regreso previsto ${r.hora_fin_prevista || '—'}.`, 'ruta liberada', r.id);
   await DB.audit('rutas', 'liberada', `${r.codigo} liberada al conductor ${r.conductor}: paquetes verificados, firmados y registrados en Books`, ACTOR, false, r.id);
   if (opt.lote) return r;                                                   // liberación en lote: la animación la hace quien llama
@@ -1046,7 +1057,7 @@ function render() {
       ${dato('Paquetes', ped.length)}${dato('Facturas', nFac)}${dato('Monto (con ITBMS)', usd(rn), exc ? 'neg' : '')}${dato('Km a recorrer', f1(r.km_plan))}
       ${dato('Capacidad mínima', usd(min))}${dato('Capacidad máxima', usd(max))}${dato('Salida', esc(r.hora_salida || '—'))}${dato('Regreso', esc(r.hora_fin_prevista || '—'))}
       ${dato('Cobros', nCob)}${dato('Órdenes de compra', nOC)}${dato('Paradas adicionales', nAd)}${dato('Libre hasta el máximo', exc ? `excede ${usd(rn - max)}` : usd(max - rn), exc ? 'neg' : '')}</div>
-    <div style="position:relative"><div class="bar ${pcMax >= 100 ? 'c' : !cumple ? 'w' : ''}"><i style="width:${pcMax}%"></i></div><span title="Mínimo ${usd(min)}" style="position:absolute;top:-3px;left:${pMin}%;width:2px;height:14px;background:#0F172A"></span></div>
+    <div style="position:relative"><div class="bar ${pcMax >= 100 ? 'c' : !cumple ? 'w' : ''}"><i style="width:${pcMax}%"></i></div><span title="Mínimo ${usd(min)}" style="position:absolute;top:-3px;left:${pMin}%;width:2px;height:14px;background:#0F172A"></span>${(() => { const mg = Math.min(30, Math.max(0, +(R('margen_reserva') || {}).pct || 0)); return mg ? `<span title="Margen de reserva (${mg} %): la propuesta lo deja libre para los pedidos que llegan durante el día; «Encajar nuevos» sí lo usa" style="position:absolute;top:0;bottom:0;left:${100 - mg}%;right:0;background:repeating-linear-gradient(135deg,rgba(100,116,139,.45) 0 3px,transparent 3px 7px);border-radius:0 6px 6px 0;pointer-events:none"></span>` : ''; })()}</div>
     <div class="mini" style="display:flex;justify-content:space-between;margin-top:3px"><span>$0</span><span>mínimo ${usd(min)}</span><span>máximo ${usd(max)}</span></div>
     ${r.limite ? `<div class="mini" style="margin-top:6px">Llena por ${esc(r.limite)}</div>` : ''}
     ${(() => { const fz = fueraDeZona(S.paradas.filter(x => x.ruta_id === r.id).sort((a, b) => a.secuencia - b.secuencia), S.bodega || {}); return fz.length ? `<div class="alert warn" style="margin-top:8px"><span class="dot"></span><div><b>${fz.length === 1 ? 'Destino' : fz.length + ' destinos'} fuera de zona: +${fz.reduce((t, x) => t + x.km, 0)} km</b><div class="mini">${fz.map(x => `${esc([...new Set(x.paradas.map(q => (cli(q.cliente_id) || {}).nombre || q.lugar || 'parada'))].join(', '))} (+${x.km} km)`).join(' · ')}. Revisa su ubicación o su ruta en Zoho, o difiérelo.</div></div></div>` : ''; })()}
@@ -1066,6 +1077,7 @@ function render() {
   document.querySelectorAll('[data-fijar-r]').forEach(b => b.onclick = () => typeof fijarViaje === 'function' && fijarViaje(b.dataset.fijarR));
   document.querySelectorAll('[data-fijar-p]').forEach(b => b.onclick = () => typeof fijarPaquete === 'function' && fijarPaquete(b.dataset.fijarP));
   if (typeof encRender === 'function') encRender();
+  if (typeof pdRender === 'function') pdRender();   // 10-dic (F5): estado del plan, cerrar / reabrir
   // 8-dic (Miguel): diferir varios paquetes a la vez (checkbox + una misma fecha)
   const pintaDifBar = () => { const b = $('plan-difbar'); if (!b) return; const n = [...S.difSel].filter(id => S.pedidos.some(p => p.id === id && p.ruta_id)).length; b.hidden = !n; b.style.display = n ? '' : 'none'; b.innerHTML = n ? `<b>${n} ${n === 1 ? 'paquete marcado' : 'paquetes marcados'}</b> <button class="btn sm" id="plan-dif-go">Diferir seleccionados…</button> <button class="btn sec sm" id="plan-dif-clr">Desmarcar</button>` : ''; if (n) { $('plan-dif-go').onclick = () => diferirVarios([...S.difSel]); $('plan-dif-clr').onclick = () => { S.difSel.clear(); render(); }; } };
   document.querySelectorAll('[data-difsel]').forEach(x => x.onchange = () => { x.checked ? S.difSel.add(x.dataset.difsel) : S.difSel.delete(x.dataset.difsel); pintaDifBar(); });

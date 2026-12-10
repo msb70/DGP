@@ -819,6 +819,31 @@ await prueba('Zoho por paquete: un pedido por paquete sin entregar, sin duplicar
   }
 });
 
+// 10-dic-2026 (F6): sincronización ligera: solo los paquetes modificados desde la última pasada; crea, no duplica y cierra entregados
+await prueba('Zoho ligera (delta): crea el paquete nuevo, no lo duplica y cierra el que se entregó', async () => {
+  const antes = sql(`select activo||'|'||config::text from integraciones where sistema='zoho_inventory'`);
+  sql(`update integraciones set activo = true, config = config || '{"unidad_planificacion":"paquete"}'::jsonb where sistema='zoho_inventory'`);
+  const ahora = new Date().toISOString().replace(/\.\d+Z$/, '-0000'), hoyS = new Date().toISOString().slice(0, 10);
+  const base = { customer_id: '9001', customer_name: 'Supermercado Zoho Uno', date: hoyS, salesorder_id: '5008', salesorder_number: 'SO-Z-PQ' };
+  mock.zoho.pkgLista = [{ ...base, package_id: 'P95', package_number: 'PQT-95', status: 'not_shipped', shipment_id: '', last_modified_time: ahora }];
+  mock.zoho.pkgDet = { P95: { line_items: [{ sku: 'ZSKU-1', quantity: 5, so_line_item_id: 'L1' }] } };
+  try {
+    const tok = await tokenDe(admin);
+    const r = await (await fn('zoho', tok, { accion: 'sync_paquetes_delta' })).json();
+    assert(r.ok !== false && r.creados === 1 && !r.errores, 'delta no creó el paquete nuevo: ' + JSON.stringify(r));
+    assert(sql(`select estado||'|'||cajas from pedidos where zoho_package_id='P95'`).endsWith('|5'), 'pedido del paquete: ' + sql(`select estado||'|'||cajas from pedidos where zoho_package_id='P95'`));
+    const r2 = await (await fn('zoho', tok, { accion: 'sync_paquetes_delta' })).json();
+    assert(!r2.creados && sql(`select count(*) from pedidos where zoho_package_id='P95'`) === '1', 'repetir la ligera duplicó: ' + JSON.stringify(r2));
+    mock.zoho.pkgLista[0] = { ...mock.zoho.pkgLista[0], status: 'delivered', last_modified_time: new Date(Date.now() + 1000).toISOString().replace(/\.\d+Z$/, '-0000') };
+    await (await fn('zoho', tok, { accion: 'sync_paquetes_delta' })).json();
+    assert(sql(`select estado from pedidos where zoho_package_id='P95'`) === 'entregado_zoho', 'la ligera no cerró el paquete entregado');
+    assert(+sql(`select count(*) from sync_log where sistema='zoho_delta' and entidad='paquetes'`) >= 3, 'no quedó en sync_log como zoho_delta');
+  } finally {
+    mock.zoho.pkgLista = null; const [act, ...cf] = antes.split('|');
+    sql(`update integraciones set activo = ${act === 't'}, config = '${cf.join('|').replace(/'/g, "''")}'::jsonb where sistema='zoho_inventory'`);
+  }
+});
+
 // ===== Revisión 8-dic-2026 (code review): N1, M4, B2, N2, A3 =====
 await prueba('N1: dos cobros simultáneos en el mismo viaje crean UNA parada de cobro y sin secuencias repetidas', async () => {
   const { Client } = require('pg');

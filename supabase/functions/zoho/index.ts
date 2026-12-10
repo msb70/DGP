@@ -15,6 +15,7 @@
 //                                    (hasta 15 por llamada; el resto lo termina «Calcular coordenadas» de la función geo).
 //   registrar_envio {paquete_id}   → Inventory: paquete (cantidades verificadas) + envío
 //                                    solo Books: comentario de despacho en la orden (+ campo personalizado opcional)   (verificar)
+//   sync_paquetes_delta            → 10-dic: solo los paquetes modificados en Zoho desde la última pasada (cron cada 15 min: cron_delta) (planificar o integraciones.gestionar)
 //   importar_entregados {fecha?}  → 7-dic: paquetes entregados ese día en Zoho que no están en la plataforma → pedidos «entregado_zoho» (registro)
 //   marcar_entregados {limite?}    → 27-nov: el envío de cada factura entregada (total o parcial) pasa a «Entregado» en Zoho
 //                                    Inventory; solo Books: comentario «Entregado» en la orden. La evidencia queda en DGP.
@@ -441,6 +442,13 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
     log.siguiente = ini + ORDENES_POR_LLAMADA < total ? pagina + 1 : null;
     log.leidos = tramo.length; log.detalle.push(`paquetes pendientes de entregar: ${total} · tramo ${total ? ini + 1 : 0}–${Math.min(ini + ORDENES_POR_LLAMADA, total)} · por actualizar ${tramo.length}`);
     if (!tramo.length) return;
+    const r = await procesarPaquetes(db, log, tramo, porPkg, cfg, cerrar);
+    if (r.agotado) log.siguiente = r.hechos ? pagina : log.siguiente;
+  });
+}
+/* Guarda los paquetes de `tramo` (nuevos o modificados en Zoho): detalle del paquete + de la orden → pedido DGP. Lo usan la
+   sincronización completa (syncPaquetes, por páginas) y la ligera (syncPaquetesDelta, 10-dic). Corta al pasar PRESUPUESTO_MS. */
+async function procesarPaquetes(db: any, log: any, tramo: any[], porPkg: Map<string, any>, cfg: any, cerrar: (id: string, causa: string) => Promise<boolean>) {
     const [clientes, arts, zonas, cfgB] = await Promise.all([todos(db, "clientes", "id,zoho_contact_id,nombre", (q) => q.not("zoho_contact_id", "is", null)), todos(db, "articulos", "id,sku,peso_kg,volumen_m3,unidades_por_caja"), todos(db, "zonas", "id,codigo,zoho_valor,tipo,activa"), cfgDe(db, "zoho_books")]);
     const cli = new Map<string, string>(clientes.map((c: any) => [String(c.zoho_contact_id), String(c.id)]));
     const nomCli = new Map<string, string>(clientes.map((c: any) => [String(c.id), String(c.nombre || "")]));
@@ -453,7 +461,7 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
     // guardados quedan al día y se saltan). Si en esta llamada no avanzó ninguno, se pasa de página para no quedar en bucle.
     const t0 = Date.now(); let hechos = 0;
     for (const x of tramo) {
-      if (Date.now() - t0 > PRESUPUESTO_MS) { log.siguiente = hechos ? pagina : log.siguiente; log.detalle.push(`tiempo agotado tras ${hechos} paquete(s): el resto sigue en la próxima llamada`); break; }
+      if (Date.now() - t0 > PRESUPUESTO_MS) { log.detalle.push(`tiempo agotado tras ${hechos} paquete(s): el resto sigue en la próxima llamada`); return { hechos, agotado: true }; }
       const etq = `${x.salesorder_number} · ${x.package_number}`;
       const cid = cli.get(String(x.customer_id)) || await clienteBajoDemanda(db, String(x.customer_id || ""), cli, nomCli, log);
       if (!cid) { log.errores++; log.detalle.push(`${etq}: cliente ${x.customer_name} no sincronizado (ejecuta clientes primero)`); continue; }
@@ -469,6 +477,54 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
         await guardarPedidoZoho(db, det, m, cid, { zonas, nomCli, cfgR, geo, log }, { ...pk, ...x }); hechos++;
       } catch (e) { log.errores++; log.detalle.push(`${etq}: ${(e as any)?.message || e}`); }
     }
+    return { hechos, agotado: false };
+}
+/* ===================== SINCRONIZACIÓN LIGERA DE PAQUETES (10-dic-2026, fase 3 · F6) =====================
+   La completa (clientes → artículos → paquetes → compras → coordenadas) tarda 5–6 min y lista todos los paquetes de 30 días.
+   Esta solo pide a Zoho los paquetes modificados desde la última pasada correcta (menos 10 min de solape), ordenados por
+   last_modified_time, y procesa los que cambiaron: nuevos, modificados o entregados. Si Zoho no respeta el orden pedido, revisa
+   la lista completa (más lento, pero no pierde cambios). Queda en sync_log con sistema «zoho_delta» (no se mezcla con la
+   completa ni con el botón «Actualizar de Zoho»). La completa sigue corriendo dos veces al día como red de seguridad: lo que
+   cambia solo en la orden (p. ej. una nota de crédito sin tocar el paquete) lo recoge ella. */
+const fechaZ = (x: any) => { const t = Date.parse(String(x || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2")); return isNaN(t) ? 0 : t; };
+async function syncPaquetesDelta(db: any, actor: string, cfg: any) {
+  return conLog(db, "zoho_delta", "paquetes", "entrada", actor, async (log) => {
+    const { data: ult } = await db.from("sync_log").select("inicio").eq("sistema", "zoho_delta").eq("estado", "ok").not("fin", "is", null).order("inicio", { ascending: false }).limit(1);
+    const desdeMs = Math.max(ult && ult[0] ? Date.parse(ult[0].inicio) - 10 * 60_000 : 0, Date.now() - 24 * 3600_000);
+    const corte = new Date(Date.now() - (Number(cfg.dias_pedidos) || 30) * 86400_000).toISOString().slice(0, 10);
+    let cambiados: any[] = [], ordenado = true, prev = Infinity, paginas = 0;
+    for (let page = 1; page <= 10; page++) {
+      const j = await zoho(db, "inventory", "/packages", {}, { page: String(page), per_page: "200", sort_column: "last_modified_time", sort_order: "D" }); paginas++;
+      const l = j.packages || [];
+      for (const x of l) { const t = fechaZ(x.last_modified_time); if (t > prev + 1000) ordenado = false; prev = Math.min(prev, t); if (t >= desdeMs) cambiados.push(x); }
+      if (!ordenado || !j.page_context?.has_more_page || !l.length || fechaZ(l[l.length - 1].last_modified_time) < desdeMs) break;
+    }
+    if (!ordenado) {
+      log.detalle.push("Zoho no devolvió los paquetes ordenados por última modificación: se revisa la lista completa de la ventana");
+      cambiados = (await listarPaquetes(db, corte)).filter((x: any) => fechaZ(x.last_modified_time) >= desdeMs);
+    }
+    cambiados = cambiados.filter((x: any) => String(x.date || "") >= corte);
+    log.detalle.push(`cambios desde ${new Date(desdeMs).toISOString()}: ${cambiados.length} paquete(s) · ${paginas} página(s) leídas`);
+    if (!cambiados.length) return;
+    const ids = [...new Set(cambiados.map((x: any) => String(x.package_id)))], sos = [...new Set(cambiados.map((x: any) => String(x.salesorder_id)))];
+    const existentes: any[] = [], soloOrden: any[] = [];
+    for (let i = 0; i < ids.length; i += 150) { const { data } = await db.from("pedidos").select("id,zoho_salesorder_id,zoho_package_id,zoho_modificado,estado,ruta_id,numero_so").in("zoho_package_id", ids.slice(i, i + 150)); existentes.push(...(data || [])); }
+    for (let i = 0; i < sos.length; i += 150) { const { data } = await db.from("pedidos").select("id,zoho_salesorder_id,estado").in("zoho_salesorder_id", sos.slice(i, i + 150)).is("zoho_package_id", null); soloOrden.push(...(data || [])); }
+    const porPkg = new Map<string, any>(existentes.map((p: any) => [String(p.zoho_package_id), p]));
+    const ordenPlanificada = new Set(soloOrden.filter((p: any) => !ACTUALIZABLE.has(p.estado) && p.estado !== "entregado_zoho").map((p: any) => String(p.zoho_salesorder_id)));
+    const cerrar = async (id: string, causa: string) => { const { error } = await db.from("pedidos").update({ estado: "entregado_zoho", causa, updated_at: new Date().toISOString() }).eq("id", id).in("estado", [...ACTUALIZABLE]).is("ruta_id", null); return !error; };
+    let cerrados = 0;
+    for (const x of cambiados) {   // entregados en Zoho: se cierran si siguen abiertos y sin camión
+      if (String(x.status || "").toLowerCase() !== "delivered") continue;
+      const p = porPkg.get(String(x.package_id)); if (p && ACTUALIZABLE.has(p.estado) && !p.ruta_id && await cerrar(p.id, "Paquete entregado en Zoho: no se planifica")) cerrados++;
+    }
+    if (cerrados) { log.actualizados += cerrados; log.detalle.push(`${cerrados} pedido(s) cerrados: entregados en Zoho`); }
+    const aldia = (x: any) => { const p = porPkg.get(String(x.package_id)); return !!p && (!ACTUALIZABLE.has(p.estado) || String(p.zoho_modificado || "") === String(x.last_modified_time || "")); };
+    const tramo = cambiados.filter((x: any) => String(x.status || "").toLowerCase() !== "delivered" && !ordenPlanificada.has(String(x.salesorder_id)) && !aldia(x));
+    log.leidos = tramo.length; log.detalle.push(`por crear o actualizar: ${tramo.length}`);
+    if (!tramo.length) return;
+    const r = await procesarPaquetes(db, log, tramo, porPkg, cfg, cerrar);
+    if (r.agotado) { log.errores++; log.detalle.push(`quedan ${tramo.length - r.hechos} paquete(s) para la próxima pasada (se repiten: esta no cuenta como correcta)`); }
   });
 }
 /* 7-dic-2026 (Miguel): «agrega al sistema todos los paquetes que fueron entregados hoy en Zoho y no están en la plataforma».
@@ -853,11 +909,18 @@ Deno.serve(async (req) => {
     const db = admin(); const { data: valido } = await db.rpc("zoho_cron_valido", { t: xc });
     if (!valido) return json({ error: "Cron no autorizado" }, 401);
     let b: any = {}; try { b = await req.json(); } catch { /* cuerpo vacío */ }
-    if (!["cron_pedidos", "cron_entregados", "importar_entregados", "reintentar_envios"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
+    if (!["cron_pedidos", "cron_entregados", "importar_entregados", "reintentar_envios", "cron_delta"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
     const c = await conexion(db); if (faltan(c).length) return json({ error: `Zoho no está listo: falta ${faltan(c).join(", ")}` }, 400);
     if (b.accion === "reintentar_envios") { try { return json(await reintentarEnvios(db, "Reintento de envíos", b.paquete_id ? String(b.paquete_id) : undefined, Number(b.limite) || 10)); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     if (b.accion === "importar_entregados") { try { return json(await importarEntregados(db, "Importación de entregados", /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha)) ? String(b.fecha) : hoyPanama())); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     if (b.accion === "cron_entregados") { try { return json(await marcarEntregados(db, "Entregas automáticas")); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
+    // 10-dic (F6): sincronización ligera de paquetes cada 15 min. Si la completa está en curso, no se pisa con ella.
+    if (b.accion === "cron_delta") {
+      const { data: viva } = await db.from("sync_log").select("id").in("sistema", ["zoho_books", "zoho_inventory"]).is("fin", null).gte("inicio", new Date(Date.now() - 3 * 60_000).toISOString()).limit(1);
+      if (viva && viva.length) return json({ ok: true, omitido: "sincronización completa en curso" });
+      const cfgI = await cfgDe(db, "zoho_inventory"); if (cfgI.unidad_planificacion !== "paquete") return json({ ok: true, omitido: "la planificación no es por paquete" });
+      try { return json(await syncPaquetesDelta(db, "Sincronización ligera", cfgI)); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); }
+    }
     const paso = ["clientes", "articulos", "pedidos", "compras", "coordenadas"].includes(b.paso) ? b.paso : "pedidos"; const pagina = Math.max(1, Number(b.pagina) || 1);
     const CADENA: Record<string, string | null> = { clientes: "articulos", articulos: "pedidos", pedidos: "compras", compras: "coordenadas", coordenadas: null };   // 3-dic: + compras y coordenadas
     const actor = "Sincronización automática"; const desde = new Date(Date.now() - 3 * 86400_000).toISOString().slice(0, 10);
@@ -880,7 +943,7 @@ Deno.serve(async (req) => {
   if (!perfil || !perfil.activo) return json({ error: "Sin sesión" }, 401);
   const p: string[] = perfil.permisos || []; const actor = perfil.nombre || perfil.email;
   let b: any; try { b = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
-  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "marcar_entregados" ? ["verificar", "integraciones.gestionar", "recepcion.registrar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : b.accion === "sync_compras" ? ["integraciones.gestionar", "planificar"] : ["integraciones.gestionar"];
+  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "marcar_entregados" ? ["verificar", "integraciones.gestionar", "recepcion.registrar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : b.accion === "sync_compras" || b.accion === "sync_paquetes_delta" ? ["integraciones.gestionar", "planificar"] : ["integraciones.gestionar"];
   if (!necesita.some((x) => p.includes(x))) return json({ error: "Tu rol no tiene permiso para esta acción" }, 403);
   const db = admin();
   try {
@@ -911,6 +974,7 @@ Deno.serve(async (req) => {
     if (b.accion === "completar_direcciones") return json(await completarDirecciones(db, actor, Number(b.lote) || 40));
     if (b.accion === "importar_entregados") return json(await importarEntregados(db, actor, /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha)) ? String(b.fecha) : hoyPanama()));
     if (b.accion === "sync_pedidos") return json(await syncPedidos(db, actor, b.desde, Math.max(1, Number(b.pagina) || 1)));
+    if (b.accion === "sync_paquetes_delta") { const cfgI = await cfgDe(db, "zoho_inventory"); if (cfgI.unidad_planificacion !== "paquete") return json({ error: "La sincronización ligera solo aplica con unidad_planificacion = paquete" }, 400); return json(await syncPaquetesDelta(db, actor, cfgI)); }
     if (b.accion === "registrar_envio") { const r: any = await registrarEnvio(db, actor, b.paquete_id); return json(r, r.en_curso ? 409 : 200); }
     if (b.accion === "crear_devoluciones") return json(await crearDevoluciones(db, actor, String(b.recepcion_id || "")));
     if (b.accion === "marcar_entregados") return json(await marcarEntregados(db, actor, Number(b.limite) || 40));
