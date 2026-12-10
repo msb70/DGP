@@ -91,3 +91,10 @@ create trigger tr_encomienda_propagar after update on public.encomiendas for eac
 
 -- La Ruta 9 sale en camión (mínimo y máximo como las demás)
 update public.zonas set tipo = 'entrega', nombre = 'Ruta 9 · Encomiendas' where codigo = 'R9';
+
+-- Paquetes abiertos de la Ruta 9 sin encomienda (eran «retiro en bodega»): a excepción, para que el motor no los cargue al
+-- camión hacia la dirección del cliente. Al sincronizar con Zoho toman su encomienda; «Validar elegibilidad» los libera.
+update public.pedidos set estado = 'en_excepcion',
+       causa = 'Ruta 9 (encomiendas): falta «Empresa de encomienda / Dirección» en «Método de entrega» de la orden · corregir en Zoho, sincronizar y validar',
+       updated_at = now()
+ where zona_codigo = 'R9' and ruta_id is null and encomienda_id is null and estado in ('pendiente_validar', 'elegible');
