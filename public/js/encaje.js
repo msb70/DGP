@@ -1,4 +1,5 @@
-/* encaje.js v1.2 · 10-dic-2026 (Miguel) · v1.1: con el plan cerrado o con paquetes tardíos (hora de corte, plancierre.js) pide causa.
+/* encaje.js v1.3 · 10-dic-2026 (Miguel) · v1.3: validación automática de los paquetes nuevos de Zoho (ver encValidarNuevos).
+   v1.2 · v1.1: con el plan cerrado o con paquetes tardíos (hora de corte, plancierre.js) pide causa.
    v1.2: el aviso también reacciona a la sincronización ligera (sync_log «zoho_delta», cada 15 min) cuando trae cambios. · Planificación continua, fase 1.
    La planificación del día siguiente arranca hacia las 10:00 y durante el día siguen llegando paquetes de Zoho (cada hora).
    Antes había dos caminos: anexarlos uno a uno o rehacer la propuesta (que volvía a repartir todo lo del motor).
@@ -162,6 +163,38 @@ async function encAplicar(F, sel, causa) {
   await loadAll(); render();
 }
 
+// ===================== VALIDACIÓN AUTOMÁTICA (v1.3) =====================
+/* 10-dic-2026 (Miguel): «que el sistema valide solo». Los paquetes que llegan de Zoho entran «Por validar» y, sin validar, no
+   cuentan para «Encajar nuevos» ni para el aviso. Se validan solos con la MISMA regla que el botón «Validar elegibilidad»
+   (evaluarCliente: crédito, dirección, ruta y monto mínimo con complemento de facturas del cliente):
+   - solo paquetes de Zoho «Por validar», sin camión y creados en los últimos 3 días (no toca diferidos ni excepciones resueltas);
+   - el cliente se evalúa con sus elegibles sin camión (para sumar complementarios), y solo se escriben las filas que cambian;
+   - lo hace el navegador de cualquier usuario con permiso pedidos.validar que tenga la aplicación abierta: al abrirla y tras
+     cada sincronización (cada 15 min). Si nadie la tiene abierta, se validan en cuanto alguien la abre. */
+const encPendValidar = () => { const t0 = new Date(Date.now() - 3 * 864e5).toISOString(); return (S.pedidos || []).filter(p => p.estado === 'pendiente_validar' && !p.ruta_id && p.zoho_salesorder_id && (!p.created_at || p.created_at >= t0)); };
+async function encValidarNuevos() {
+  if (ENC.validando || typeof puede !== 'function' || !puede('pedidos.validar') || typeof evaluarCliente !== 'function') return 0;
+  const pend = encPendValidar(); if (!pend.length) return 0;
+  ENC.validando = true;
+  try {
+    const min = +R('monto_minimo').valor || 40, nuevos = new Set(pend.map(p => p.id)), upd = [], alertas = [];
+    for (const cid of new Set(pend.map(p => p.cliente_id))) {
+      const ps = S.pedidos.filter(p => p.cliente_id === cid && !p.ruta_id && (nuevos.has(p.id) || p.estado === 'elegible'));
+      const antes = new Map(ps.map(p => [p.id, JSON.stringify([p.estado, p.causa || null, p.grupo || null])]));
+      const r = evaluarCliente(cli(cid) || {}, ps, min);
+      r.upd.forEach(u => { if (antes.get(u.id) !== JSON.stringify([u.estado, u.causa || null, u.grupo || null])) upd.push(u); });
+      const nums = new Set(ps.filter(p => nuevos.has(p.id)).map(p => p.numero_so));
+      alertas.push(...r.alertas.filter(a => [...nums].some(n => String(a[2]).startsWith(n + ' · '))));   // solo las de los paquetes nuevos
+    }
+    if (upd.length) await actualizarEnLote('pedidos', upd);
+    for (const a of alertas) await DB.alerta(a[0], a[1], a[2], a[3], 'pedido', a[4]);
+    const ex = pend.filter(p => p.estado === 'en_excepcion').length;
+    await DB.audit('pedidos', 'validacion', `Validación automática de ${pend.length} paquete(s) nuevo(s) de Zoho: ${pend.length - ex} elegibles, ${ex} a bandeja de excepciones`, 'motor de reglas', true);
+    return pend.length;
+  } catch (e) { console.warn('validación automática', e); return 0; }
+  finally { ENC.validando = false; }
+}
+
 // ===================== F3 · AVISO =====================
 /* Días que ya tienen propuesta (hoy o después) con paquetes elegibles sin camión. */
 function encPendientes() {
@@ -205,9 +238,10 @@ async function encVigilar() {
     }
     const d = await encUltimaDelta();                   // sincronización ligera: solo si trajo paquetes nuevos o cambiados
     if (d) { if (ENC.vistoDelta === null) ENC.vistoDelta = d.fin; else if (d.fin !== ENC.vistoDelta && (+d.creados || +d.actualizados)) cambio = cambio || 'ligera'; else if (d.fin !== ENC.vistoDelta && !$('modal').classList.contains('on')) ENC.vistoDelta = d.fin; }
-    if (!cambio || $('modal').classList.contains('on')) return;   // no pisar lo que el usuario está haciendo: se reintenta en 30 s
+    if ($('modal').classList.contains('on')) return;   // no pisar lo que el usuario está haciendo: se reintenta en 30 s
+    if (!cambio) { if (await encValidarNuevos()) { await loadAll(); render(); encFlotante(true); } return; }   // al abrir: paquetes que ya esperaban
     if (typeof ZB !== 'undefined' && ZB.ult) ENC.vistoUlt = ZB.ult; if (d) ENC.vistoDelta = d.fin;
-    await loadAll(); render(); encFlotante(true);
+    await loadAll(); if (await encValidarNuevos()) await loadAll(); render(); encFlotante(true);
   } catch (e) { console.warn('encaje aviso', e); }
   finally { clearTimeout(ENC.t); ENC.t = setTimeout(encVigilar, 30000); }
 }
