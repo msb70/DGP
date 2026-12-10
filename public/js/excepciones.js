@@ -41,13 +41,15 @@ const excLibre = v => !S.rutas.some(r => r.vehiculo_id === v.id && r.fecha === p
 const excN = x => Math.round(+x || 0).toLocaleString('es-PA');
 const excCap = (r, v) => `B/. ${fmt(monto(r))}/${fmt(maximoDe(v))}`;   // capacidad por monto (3-dic-2026)
 
-function resolverExcepcion(pedId) {
+function resolverExcepcion(pedId, fechaElegida) {
   if (!exige('planificar')) return;
   const p = S.pedidos.find(x => x.id === pedId); if (!p) return; const c = cli(p.cliente_id) || {}; const zp = zonaPed(p);
   // 9-dic-2026 (Miguel): se puede asignar a CUALQUIER camión del día: primero los de su ruta, luego los de otras rutas
   // (queda auditado como «otra ruta»). Sirve también para paquetes diferidos o elegibles («Asignar camión»).
   const esExc = p.estado === 'en_excepcion';
-  if (!esExc) { const fp = p.fecha_programada || p.fecha; if (fp && fp >= hoy() && fp !== planFecha()) S.planFecha = fp; }
+  // 10-dic-2026: la fecha que elige el usuario en «Día del viaje» manda (antes se volvía a poner la fecha programada del diferido)
+  if (fechaElegida) S.planFecha = fechaElegida;
+  else if (!esExc) { const fp = p.fecha_programada || p.fecha; if (fp && fp >= hoy() && fp !== planFecha()) S.planFecha = fp; }
   const F = planFecha();
   const rutas = destinosDe(p).concat(S.rutas.filter(r => editable(r) && r.fecha === F && zp && r.zona_codigo !== zp).sort((a, b) => a.codigo.localeCompare(b.codigo)));
   const zonas = S.zonas.filter(z => z.activa !== false && (!zp || z.codigo === zp)).sort((a, b) => (+a.orden || 99) - (+b.orden || 99) || a.codigo.localeCompare(b.codigo));
@@ -76,7 +78,7 @@ function resolverExcepcion(pedId) {
   const ub = $('ex-ubic'); if (ub) ub.oninput = () => { const g = excParseUbic(ub.value); $('ex-ubic-ok').innerHTML = !ub.value.trim() ? '' : !g ? '<span class="ind-no">No reconozco la ubicación</span>' : g.fuera ? '<span class="ind-no">Queda fuera de Panamá</span>' : `<span class="ind-ok">✓ ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}</span>`; const r = document.querySelector('input[name="ex-ub"][value="pegar"]'); if (r) r.checked = true; };
   $('ex-ruta').onfocus = () => { const r = document.querySelector('input[name="ex-acc"][value="ruta"]'); if (r && !r.disabled) r.checked = true; };
   $('ex-zona').onfocus = $('ex-veh').onfocus = () => { document.querySelector('input[name="ex-acc"][value="nueva"]').checked = true; };
-  $('ex-dia').onchange = e => { const v = e.target.value; if (!v || v < hoy()) return; S.planFecha = v; resolverExcepcion(pedId); };
+  $('ex-dia').onchange = e => { const v = e.target.value; if (!v || v < hoy()) return; resolverExcepcion(pedId, v); };
   $('ex-cancel').onclick = closeModal;
   $('ex-ok').onclick = () => aplicarResolucion(p.id, cliCoord);
 }
@@ -132,7 +134,8 @@ async function aplicarResolucion(pedId, cliCoord) {
   if (dest) { const otra = zonaPed(p) && dest.zona_codigo !== zonaPed(p); await moverPedido(p.id, dest.id, otra ? `${motivo} · camión de otra ruta (${dest.zona_codigo})` : motivo, forzar, otra); }
   else await crearViajeManual(p, nueva.v, nueva.z, motivo);
   const pf = S.pedidos.find(x => x.id === p.id) || {};
-  if (pf.estado !== 'planificado') return; // moverPedido ya avisó por qué no se pudo
+  if (pf.estado !== 'planificado') return;
+  { const rr = S.rutas.find(r => r.id === pf.ruta_id); if (rr && rr.fecha && pf.fecha_programada && pf.fecha_programada !== rr.fecha) { await DB.update('pedidos', { id: pf.id }, { fecha_programada: rr.fecha }); pf.fecha_programada = rr.fecha; } } // moverPedido ya avisó por qué no se pudo
   if (/crédito/i.test(p.causa || '')) await DB.alerta('credito', 'media', `Despachado con crédito bloqueado · ${c.nombre}`, `${p.numero_so} B/. ${fmt(p.valor)} agregado a ruta por ${ACTOR}: ${txtCausa}`, 'pedido', 'Cuentas por cobrar');
   await DB.audit('pedidos', 'excepcion_resuelta', `${p.numero_so}: ${dest ? 'agregado a ' + dest.codigo : 'viaje nuevo ' + (S.rutas.find(r => r.id === pf.ruta_id) || {}).codigo + ' con ' + nueva.v.placa}${forzar ? ' (capacidad forzada)' : ''}${ubic ? ` · ubicación ${ubic.fuente === 'cliente' ? 'del catálogo del cliente' : 'pegada a mano'} ${ubic.lat.toFixed(5)}, ${ubic.lng.toFixed(5)}` : ''} · causa: ${txtCausa} · motivo original: ${p.causa || '—'}`, ACTOR, false, p.id);
   closeModal(); render();
