@@ -92,7 +92,9 @@ async function loadRed() {
 }
 const cli = id => S.clientes.find(c => c.id === id) || {};
 const ped = id => S.pedidos.find(p => p.id === id) || {};
-const curStop = () => S.paradas.find(s => ['pendiente', 'en_sitio'].includes(s.estado));
+/* 10-dic-2026: orden libre. El conductor puede ir a cualquier cliente pendiente («Ir a este cliente»), no solo al siguiente de
+   la secuencia. La parada actual es la que tiene check-in; si no hay ninguna, la que eligió; si no eligió, la primera pendiente. */
+const curStop = () => S.paradas.find(s => s.estado === 'en_sitio') || (S.sel && S.paradas.find(s => s.id === S.sel && s.estado === 'pendiente')) || S.paradas.find(s => s.estado === 'pendiente');
 /* 7-dic: VISITA = entregas consecutivas del mismo cliente en la misma dirección (varios pedidos/facturas). Se muestran en una
    sola tarjeta, un único check-in vale para todas y no se avisa al siguiente cliente hasta resolver todas las facturas. */
 const visitaKey = s => { if (!s || s.tipo !== 'entrega' || !s.cliente_id) return null; const p = s.pedido_id ? ped(s.pedido_id) : {}; return s.cliente_id + '|' + (p.direccion_id || (s.lat != null ? (+s.lat).toFixed(4) + ',' + (+s.lng).toFixed(4) : '')); };
@@ -197,7 +199,7 @@ async function avisarSiguiente(hecha) {
   try {
     if (!avisoCliente('en_camino') || !S.ruta) return;
     if (hecha.id && visitaDe(hecha).some(x => x.id !== hecha.id && abierta(x))) return;   // faltan facturas de esta visita
-    const sig = S.paradas.filter(x => x.tipo === 'entrega' && x.estado === 'pendiente' && x.secuencia > hecha.secuencia).sort((a, b) => a.secuencia - b.secuencia)[0];
+    const sig = S.paradas.filter(x => x.tipo === 'entrega' && x.estado === 'pendiente' && x.id !== hecha.id)   /* 10-dic: orden libre → la próxima pendiente por secuencia */.sort((a, b) => a.secuencia - b.secuencia)[0];
     if (!sig || !sig.cliente_id || (hecha.cliente_id && sig.cliente_id === hecha.cliente_id)) return;
     const ya = avisados(); if (ya.has(sig.id)) return;
     const c = cli(sig.cliente_id); if (!c.nombre) return;
@@ -456,6 +458,8 @@ function render() {
     let body = `<div class="t"><div><b>${s.secuencia}. ${gi ? `Factura ${gi + 1} de ${gn}` : esc(title)}</b><div class="mini">${s.tipo === 'entrega' ? `${p.numero_factura} · ${p.cajas} bultos · B/. ${fmt(p.valor)}<br>${esc(((p && p.direccion_entrega) || c.direccion || '').slice(0, 70))}${c.ventana_inicio ? `<br>Ventana ${c.ventana_inicio}–${c.ventana_fin}` : ''} · ${esc(c.contacto || '')} ${esc(c.telefono || '')}` : esc(s.notas || '')}</div></div><div style="text-align:right">${gi ? '' : `<div class="eta">${s.eta || '—'}</div>`}<span class="pill ${{ pendiente: 'p-mut', en_sitio: 'p-info', atendida: 'p-ok', parcial: 'p-warn', no_entregada: 'p-crit' }[s.estado] || 'p-mut'}">${(s.tipo === 'servicio' ? Object.assign({ pendiente: 'Pendiente', en_sitio: 'En sitio' }, subDe(s).est) : { pendiente: 'Pendiente', en_sitio: 'En sitio', atendida: 'Atendida', parcial: 'Parcial', no_entregada: 'No entregada' })[s.estado] || s.estado}</span></div></div>`;
     const cobP = s.cliente_id ? cobrosDe(r).filter(c => c.cliente_id === s.cliente_id && c.estado === 'pendiente') : [];
     if (cobP.length && !isDone) body += `<div class="mini" style="margin-top:6px;color:#B45309"><b>💵 Cobrar B/. ${fmt(cobP.reduce((a, c) => a + +c.monto, 0))}</b> · ${cobP.map(c => esc(cbForma(c))).join(' · ')} (ver «Cobros de este viaje»)</div>`;
+    if (!isCur && s.estado === 'pendiente' && !(cur && cur.estado === 'en_sitio') && visitaDe(s).find(x => x.estado === 'pendiente') === s)
+      body += `<button class="big sec" data-elegir="${s.id}" style="margin-top:8px">Ir a este cliente</button>`;
     if (isCur && s.estado === 'pendiente') body += `<div class="row">${['entrega', 'servicio'].includes(s.tipo) ? `<a class="big sec" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat != null ? s.lat + ',' + s.lng : encodeURIComponent(((s.detalle || {}).direccion || (c && c.direccion) || '') + ', Panamá')}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-7 7-12a7 7 0 10-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Navegar</a>` : ''}<button class="big" data-ci="${s.id}">Check-in (GPS)${gn > 1 && !visitaDe(s).some(x => x.checkin_at) ? ` · ${gn - gi} facturas` : ''}</button></div>`;
     if (isCur && s.estado === 'en_sitio' && s.tipo === 'entrega') {
       const ls = S.lineas.filter(l => l.pedido_id === p.id);
@@ -489,6 +493,7 @@ function render() {
   if (!cur) html += `<div class="card"><h2>Llegada a bodega</h2><label>Kilometraje del tablero al llegar (odómetro, km) * <span class="mini">obligatorio para cerrar</span></label><input id="f-odo2" type="number" inputmode="numeric" min="1" step="1" required ${PROD ? `placeholder="${+r.odometro_salida ? 'Salió con ' + (+r.odometro_salida).toLocaleString('es-PA') + ' km' : 'Lectura actual'}"` : `value="${(+r.odometro_salida || 48212) + Math.round((+r.km_plan || 60) * 1.06)}"`}><label>Combustible al llegar * <span class="mini">· debe regresar lleno (llénalo antes de entrar)</span></label><select id="f-comb2"><option value="">— Marca el nivel —</option>${['Lleno', '3/4', '1/2', '1/4', 'Reserva'].map(n => `<option>${n}</option>`).join('')}</select>${esCamion(r) ? `<label>Pallets devueltos (salieron ${r.pallets_salida ?? '—'})</label><input id="f-palr" type="number" inputmode="numeric" value="${r.pallets_salida ?? ''}"><label class="row" style="align-items:center"><input type="checkbox" id="f-palb" checked style="width:22px;height:22px;margin:0"> Pallets en buen estado</label>` : ''}<button class="big" id="b-llegada">Cerrar ruta</button></div>`;
   M.innerHTML = html; initSig(); cobrosEventos(); const bh = document.querySelector('[data-home]'); if (bh) bh.onclick = () => { S.screen = 'home'; render(); };
   document.querySelectorAll('[data-ci]').forEach(b => b.onclick = () => checkin(S.paradas.find(s => s.id === b.dataset.ci)));
+  document.querySelectorAll('[data-elegir]').forEach(b => b.onclick = () => { S.sel = b.dataset.elegir; S.form = {}; render(); const el = document.querySelector('.card.cur'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   document.querySelectorAll('[data-ent]').forEach(b => b.onclick = () => cerrarParada(S.paradas.find(s => s.id === b.dataset.s), b.dataset.ent));
   document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => { const m = b.dataset.modo; const pp = $('pan-p'), pn = $('pan-n'); const abrir = m === 'p' ? pp : pn, cerrar = m === 'p' ? pn : pp;
     const eraConductor = !pn.hidden; abrir.hidden = !abrir.hidden; cerrar.hidden = true; const esConductor = !pn.hidden;
