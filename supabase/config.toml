@@ -1,0 +1,12 @@
+# Configuración mínima de la CLI de Supabase para el despliegue automático de Edge Functions.
+# Sin este archivo, `supabase functions deploy` publica TODAS las funciones con verify_jwt = true,
+# lo que rompería el webhook de Meta (whatsapp) y la función de diagnóstico de Zoho.
+# Mantener alineado con docs/PASE_A_PRODUCCION.md (sección 1).
+project_id = "zeejqutxvpmbozlkkfpe"
+
+[functions.whatsapp]
+# El webhook de Meta no trae JWT; la función valida firma HMAC, sesión o secreto de cron.
+verify_jwt = false
+
+[functions.zoho-diag]
+verify_jwt = false
