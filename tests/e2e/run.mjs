@@ -628,6 +628,15 @@ await prueba('Webhook de Meta: firma obligatoria y estados entregado/leído', as
   const vmal = await fetch(`${API}/functions/v1/whatsapp?hub.mode=subscribe&hub.verify_token=otro&hub.challenge=777`); assert(vmal.status === 403, 'verificación con token malo');
 });
 
+await prueba('Conductor en orden libre: puede ir a cualquier cliente pendiente (10-dic-2026)', async () => {
+  await cond.evaluate(() => { S.sel = null; render(); });
+  const n = await cond.locator('[data-elegir]').count(); assert(n >= 1, 'no aparece «Ir a este cliente» en las paradas pendientes');
+  const destino = await cond.locator('[data-elegir]').last().getAttribute('data-elegir');
+  await cond.locator('[data-elegir]').last().click();
+  assert(await cond.evaluate(() => curStop().id) === destino, 'la parada elegida no pasó a ser la actual');
+  assert(await cond.locator(`[data-ci="${destino}"]`).count() === 1, 'la parada elegida no muestra el check-in');
+  await cond.evaluate(() => { S.sel = null; render(); });   // la prueba siguiente sigue la secuencia
+}, cond);
 await prueba('Conductor entrega, registra no-entrega, combustible y demora sin errores de permisos', async () => {
   await cond.evaluate(async () => { const s = curStop(); await checkin(s); render(); });
   await cond.waitForSelector('#f-rec', { timeout: 15000 }); await cond.fill('#f-rec', 'Recepción tienda');
