@@ -41,3 +41,4 @@
 2026-12-10b_planificacion_margen_corte.sql
 2026-12-10c_zoho_delta_cron.sql
 2026-12-10d_rutas_orden_manual.sql
+2026-12-10e_recogida_conductor_detalle.sql
