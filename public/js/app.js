@@ -13,7 +13,7 @@ const ROL_N = { admin: 'Administración', planificador: 'Planificación', verifi
 const PERM = { 'conductor.cambiar': ['admin', 'gerente_operaciones'], 'cobros.gestionar': ['admin', 'cxc', 'gerente_comercial', 'gerente_operaciones', 'facturacion'], 'cobros.liquidar': ['admin', 'cxc', 'gerente_operaciones', 'encargado_bodega'], 'recepcion.registrar': ['admin', 'encargado_bodega', 'bodega', 'verificador', 'gerente_operaciones'], reglas: ['admin', 'facturacion', 'bodega', 'encargado_bodega'], planificar: ['planificador', 'admin', 'gerente_operaciones', 'encargado_bodega'], verificar: ['verificador', 'encargado_bodega', 'admin'], gd: ['encargado_bodega', 'gestion_documental', 'admin'], promesa: ['ejecutivo', 'cxc', 'gerente_comercial', 'admin'], incentivos: ['gerente_operaciones', 'admin', 'encargado_bodega'], costos: ['admin', 'facturacion', 'bodega', 'encargado_bodega', 'gerente_operaciones', 'gerente_comercial', 'planificador'] };
 const PROD = !!(window.DGP_CONFIG && window.DGP_CONFIG.produccion);
 /* v3: en producción los permisos vienen del perfil (Supabase Auth + roles/permisos en la base). Claves de la v2 → permiso. */
-const PERM_MAP = { reglas: 'reglas.editar', planificar: 'planificar', verificar: 'verificar', gd: 'gd', promesa: 'pedidos.promesa', incentivos: 'incentivos.gestionar', costos: 'costos.gestionar' };
+const PERM_MAP = { 'ver.rutascfg': 'ver.plan', reglas: 'reglas.editar', planificar: 'planificar', verificar: 'verificar', gd: 'gd', promesa: 'pedidos.promesa', incentivos: 'incentivos.gestionar', costos: 'costos.gestionar' };
 const DEMO_LIBRE = ['pedidos.validar', 'manifiesto.cargar', 'catalogo.editar', 'seguimiento.incidencias', 'ia.usar', 'notificaciones.enviar', 'sistema.reset', 'ver.config'];
 const rolActual = () => Auth.activo ? Auth.perfil.rol : ((S.personas.find(p => p.nombre === ACTOR) || {}).rol || 'admin');
 const puede = k => { const p = PERM_MAP[k] || k; if (Auth.activo) return Auth.puede(p); if (PERM[k]) return PERM[k].includes(rolActual()); return DEMO_LIBRE.includes(p) || p.startsWith('ver.') ? true : rolActual() === 'admin'; };
@@ -587,10 +587,16 @@ async function secuenciar(r) {
   const sinCoord = rest.filter(p => p._serv && (p._serv.lat == null || p._serv.lng == null)); rest = rest.filter(p => !sinCoord.includes(p));
   // 8-dic (Miguel): orden óptimo. 1) vecino más cercano respetando ventanas y urgentes (como antes); 2) mejora 2-opt: invierte
   // tramos si acorta los km sin dejar más paradas fuera de ventana ni urgentes tarde. Luego se arma el horario con ese orden.
-  const t0 = t, orden = []; while (rest.length) { const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); t += d / vel * 60; if (c.ventana_inicio && t < tmin(c.ventana_inicio)) t = tmin(c.ventana_inicio); t += c.tiempo_servicio_min || (p._serv ? 30 : 15); cur = c; orden.push(p); }
+  // 10-dic-2026 (Configuración de rutas): con orden_manual se conserva el orden que puso el usuario; los paquetes nuevos se
+  // insertan después donde menos km agregan (sin 2-opt, para no deshacer lo que se ordenó a mano).
+  const man = r.orden_manual ? (r._ordenManual || ordenGuardado(r)) : null, clave = p => p._serv ? 's:' + p._serv.id : 'p:' + p.id;
+  let nuevosMan = [];
+  if (man) { const pos = new Map(man.map((x, i) => [x, i])); nuevosMan = rest.filter(p => !pos.has(clave(p))); rest = rest.filter(p => pos.has(clave(p))).sort((a, b) => pos.get(clave(a)) - pos.get(clave(b))); }
+  const t0 = t, orden = man ? rest.splice(0) : []; while (rest.length) { const p = pick(); const c = dstS(p); const d = GEO.kmVia(cur, c); t += d / vel * 60; if (c.ventana_inicio && t < tmin(c.ventana_inicio)) t = tmin(c.ventana_inicio); t += c.tiempo_servicio_min || (p._serv ? 30 : 15); cur = c; orden.push(p); }
   const evalO = o => { let km = 0, v = 0, tt = t0, at = { lat: +B.lat, lng: +B.lng }; for (const p of o) { const c = dstS(p); const d = kmGeo(at, { lat: +c.lat, lng: +c.lng }); km += d; tt += d * 1.35 / vel * 60; if (c.ventana_inicio && tt < tmin(c.ventana_inicio)) tt = tmin(c.ventana_inicio); if (c.ventana_fin && tt > tmin(c.ventana_fin) + tol) v++; if (+p.prioridad === 1 && !c.ventana_fin && tt > 600) v++; tt += c.tiempo_servicio_min || (p._serv ? 30 : 15); at = { lat: +c.lat, lng: +c.lng }; } return { km: km + kmGeo(at, { lat: +B.lat, lng: +B.lng }), v }; };
+  for (const p of nuevosMan) { let mejor = 0, km = Infinity; for (let i = 0; i <= orden.length; i++) { const e = evalO(orden.slice(0, i).concat([p], orden.slice(i))).km; if (e < km) { km = e; mejor = i; } } orden.splice(mejor, 0, p); }
   let best = evalO(orden); const km0 = best.km;
-  for (let pas = 0, mejora = true; mejora && pas < 40 && orden.length > 3; pas++) { mejora = false;
+  for (let pas = 0, mejora = true; !man && mejora && pas < 40 && orden.length > 3; pas++) { mejora = false;
     for (let i = 0; i < orden.length - 1; i++) for (let j = i + 1; j < orden.length; j++) { const o2 = orden.slice(0, i).concat(orden.slice(i, j + 1).reverse(), orden.slice(j + 1)); const e = evalO(o2); if (e.v <= best.v && e.km < best.km - 0.05) { orden.splice(0, orden.length, ...o2); best = e; mejora = true; } } }
   for (const [k, v] of [['_km0', km0], ['_km1', best.km]]) Object.defineProperty(r, k, { value: v, enumerable: false, writable: true, configurable: true });   // no se guardan en la base
   cur = { lat: +B.lat, lng: +B.lng }; t = t0;
@@ -634,6 +640,8 @@ async function secuenciar(r) {
   sinCoord.forEach(p => { const v = p._serv; out.push({ tipo: 'servicio', compra_id: v.compra_id || null, subtipo: v.subtipo || 'servicio', referencia: v.referencia || null, lugar: v.lugar || null, detalle: v.detalle || null, pedido_id: null, cliente_id: v.cliente_id || null, lat: null, lng: null, eta: null, duracion_min: +v.duracion_min || 10, km_tramo: 0, estado: 'pendiente', notas: v.notas || null }); });
   r._stops = out.map((s, i) => Object.assign({ secuencia: i + 1 }, s)); r.km_plan = +kmt.toFixed(1); r.hora_fin_prevista = hhmm(t);
 }
+/* 10-dic-2026: orden de las paradas guardado (entregas por paquete y servicios por su parada), para respetar orden_manual */
+const ordenGuardado = r => S.paradas.filter(x => x.ruta_id === r.id && x.tipo !== 'almuerzo').sort((a, b) => a.secuencia - b.secuencia).map(x => x.tipo === 'servicio' ? 's:' + x.id : 'p:' + x.pedido_id);
 /* B8: una ruta planificada cambia hasta 7 veces al día (urgencias, anexo de clientes). Mover/anexar re-secuencia, versiona y avisa. */
 const editable = r => r && !['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado);
 async function rehacerRuta(r, motivo) {
@@ -963,7 +971,8 @@ function renderIaDir() {
 
 // ===================== RENDER =====================
 function nav(v) { if (!puede('ver.' + v)) { toast('Tu rol no tiene acceso a esta vista'); return; } S.view = v; document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v)); render();   // P1: la vista que se abre se pinta con los datos actuales
-  $('vtitle').textContent = { torre: 'Torre de control diaria', pedidos: 'Pedidos y elegibilidad', plan: 'Planificación y optimización', manif: 'Manifiesto maestro (picking)', seguimiento: 'Seguimiento en vivo', viajes: 'Viajes por conductor', conductores: 'Cambio de conductor', cobros: 'Cobros en ruta', recepcion: 'Recepción de camiones', picking: 'Picking masivo por ruta y paquetes', verif: 'Verificación de salida', gd: 'Gestión documental', incent: 'Programa de incentivos', avisos: 'Avisos y notificaciones', costos: 'Costos, combustible y flota', reglas: 'Reglas de negocio y auditoría', catalogo: 'Catálogo de datos maestros', config: PROD ? 'App móvil y sistema' : 'Conexión y app móvil', usuarios: 'Usuarios y permisos', integraciones: 'Integraciones · WhatsApp y Zoho' }[v];
+  $('vtitle').textContent = { torre: 'Torre de control diaria', pedidos: 'Pedidos y elegibilidad', plan: 'Planificación y optimización', manif: 'Manifiesto maestro (picking)', seguimiento: 'Seguimiento en vivo', viajes: 'Viajes por conductor', rutascfg: 'Configuración de rutas', conductores: 'Cambio de conductor', cobros: 'Cobros en ruta', recepcion: 'Recepción de camiones', picking: 'Picking masivo por ruta y paquetes', verif: 'Verificación de salida', gd: 'Gestión documental', incent: 'Programa de incentivos', avisos: 'Avisos y notificaciones', costos: 'Costos, combustible y flota', reglas: 'Reglas de negocio y auditoría', catalogo: 'Catálogo de datos maestros', config: PROD ? 'App móvil y sistema' : 'Conexión y app móvil', usuarios: 'Usuarios y permisos', integraciones: 'Integraciones · WhatsApp y Zoho' }[v];
+  if (v === 'rutascfg' && typeof renderRutasCfg === 'function') renderRutasCfg(true);
   if (v === 'viajes' && typeof renderViajes === 'function') renderViajes(true); if (v === 'conductores' && typeof renderConductores === 'function') { CC.hist = null; renderConductores(); refreshLive().catch(console.warn); } if (v === 'cobros' && typeof renderCobros === 'function') renderCobros(true); if (v === 'recepcion' && typeof renderRecepcion === 'function') renderRecepcion(true); if (v === 'usuarios' && window.USR) USR.render(); if (v === 'integraciones' && window.INTEG) INTEG.render(); window.scrollTo({ top: 0 }); if (v === 'torre' && map) setTimeout(() => map.invalidateSize(), 50); }
 const EST = { entregado_zoho: ['Cerrado en Zoho', 'p-mut'], pendiente_validar: ['Pendiente de validar', 'p-mut'], elegible: ['Elegible', 'p-ok'], en_excepcion: ['En excepción', 'p-crit'], planificado: ['Planificado', 'p-info'], diferido: ['Diferido', 'p-warn'], pendiente_autorizacion: ['Pend. autorización', 'p-warn'], entregado: ['Entregado', 'p-ok'], parcial: ['Parcial', 'p-warn'], no_entregado: ['No entregado', 'p-crit'], cancelado: ['Cancelado', 'p-mut'] };
 const pill = e => { const x = EST[e] || [e, 'p-mut']; return `<span class="pill ${x[1]}">${x[0]}</span>`; };
@@ -1090,6 +1099,7 @@ function render() {
   if (ver('manif')) { renderManif(); if (typeof renderManifDia === 'function') renderManifDia(); }
   if (S.view === 'conductores' && typeof renderConductores === 'function') renderConductores();
   if (ver('seguimiento')) renderSeguimiento(); if (ver('costos')) renderCostos(); if (ver('reglas')) renderReglas(); if (ver('catalogo')) renderCatalogo(); if (ver('config')) renderConfig(); renderUsuario();
+  if (ver('rutascfg') && typeof renderRutasCfg === 'function') renderRutasCfg();
   if (ver('picking')) renderPicking(); if (ver('gd')) renderGD(); if (ver('incent')) renderIncentivos();
   if (ver('verif')) renderVerif(); else { const pv = S.rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado)).length; $('n-verif').textContent = pv; $('n-verif').className = 'n' + (pv ? ' hot' : ''); }
   if (ver('avisos')) renderAvisos(); else $('n-avisos').textContent = S.notificaciones.length;

@@ -332,3 +332,21 @@ div.campo-error,label.campo-error{outline:2px solid #DC2626;outline-offset:2px}
 @keyframes zbbar{from{background-position:-40% 0}to{background-position:140% 0}}
 @media (max-width:720px){.zb-box{flex-wrap:wrap}.zb-txt{flex-basis:calc(100% - 60px)}#b-zoho{width:100%;box-sizing:border-box;justify-content:center}}
 @media (prefers-reduced-motion:reduce){.zb-box.run .zb-ico,.zb-box .zb-bar{animation-duration:4s}}
+
+/* 10-dic-2026 · Configuración de rutas: cabecera del camión, lista arrastrable y mapa */
+.rc-cab{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start;padding:12px 14px;margin:6px 0 10px;border:1px solid var(--line);border-radius:12px;background:var(--surface2)}
+.rc-barra{height:8px;border-radius:99px;background:var(--line);overflow:hidden;margin:6px 0 4px}.rc-barra i{display:block;height:100%;border-radius:99px}
+.rc-acc{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.rc-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:1000px){.rc-grid{grid-template-columns:1fr}}
+.rc-mapa{height:min(70vh,620px);border-radius:12px;border:1px solid var(--line);position:sticky;top:12px}
+.rc-lista{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:min(70vh,620px);overflow-y:auto;padding-right:4px}
+.rc-it{display:flex;gap:10px;align-items:center;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);transition:box-shadow .12s,border-color .12s}
+.rc-it[draggable]{cursor:grab}.rc-it[draggable]:hover{border-color:var(--brand);box-shadow:0 4px 12px -6px rgba(15,23,42,.35)}
+.rc-it.arr{opacity:.45}.rc-it.sobre{box-shadow:0 -3px 0 var(--brand)}.rc-it.sobre.abajo{box-shadow:0 3px 0 var(--brand)}
+.rc-it.fijo{background:var(--surface2);opacity:.8}
+.rc-asa{color:var(--muted,#94A3B8);font-size:18px;line-height:1;width:14px;text-align:center}
+.rc-n{flex:0 0 30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--brand);color:#fff;font-weight:700;font-size:13px}.rc-it.fijo .rc-n{background:#94A3B8}
+.rc-tx{flex:1;min-width:0}.rc-dir{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rc-der{text-align:right;display:flex;flex-direction:column;gap:4px;align-items:flex-end}
+.rc-fl{display:flex;gap:2px}.rc-fl button{all:unset;cursor:pointer;width:24px;height:22px;text-align:center;border:1px solid var(--line);border-radius:6px;font-size:10px;color:var(--ink)}.rc-fl button:hover{background:var(--surface2)}.rc-fl button:disabled{opacity:.3;cursor:default}
