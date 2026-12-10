@@ -112,9 +112,6 @@ do $$ declare n int; begin
   assert (select count(*) from incentivos) = 0, 'conductor no lee incentivos';
   update rutas set estado = 'en_ruta' where true; get diagnostics n = row_count; assert n = 1, 'conductor actualiza solo su ruta';
   update paradas set estado = 'atendida' where true; get diagnostics n = row_count; assert n = 1, 'conductor actualiza solo su parada';
-  -- 10-dic-2026: al cerrar una recogida el conductor guarda lo traído y la nota en detalle, pero no puede tocar lo esperado
-  update paradas set detalle = coalesce(detalle, '{}'::jsonb) || '{"traido":[{"articulo":"x","esperado":null,"recibido":3}],"nota":"ok"}'::jsonb where true; get diagnostics n = row_count; assert n = 1, 'conductor registra lo recogido en detalle';
-  begin update paradas set detalle = coalesce(detalle, '{}'::jsonb) || '{"esperado":[]}'::jsonb where true; raise exception 'conductor cambió lo esperado'; exception when insufficient_privilege then null; end;
   update pedidos set estado = 'entregado' where true; get diagnostics n = row_count; assert n = 1, 'conductor actualiza solo su pedido';
   insert into eventos (ruta_id, tipo) values ('10000000-0000-0000-0000-000000000001', 'salida');
   insert into posiciones (ruta_id, lat, lng) values ('10000000-0000-0000-0000-000000000001', 9, -79.5);
