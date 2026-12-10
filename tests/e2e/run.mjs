@@ -259,7 +259,7 @@ await prueba('Secuencia por ruta: cambio a camiones del mismo día (otra ruta en
   await admin.waitForSelector('[data-mover]', { timeout: 15000 });
   const malos = await admin.evaluate(() => [...document.querySelectorAll('[data-mover]')].flatMap(sel => { const p = S.pedidos.find(x => x.id === sel.dataset.mover); const r = S.rutas.find(x => x.id === p.ruta_id);
     // 10-dic-2026: también camiones de OTRA ruta, pero solo en su grupo («|otra») y siempre del mismo día
-    return [...sel.options].filter(o => o.value && o.value !== '__diferir').map(o => { const [id, otra] = o.value.split('|'); return { d: S.rutas.find(x => x.id === id), otra: !!otra }; })
+    return [...sel.options].filter(o => o.value && !['__diferir', '__quitar'].includes(o.value)).map(o => { const [id, otra] = o.value.split('|'); return { d: S.rutas.find(x => x.id === id), otra: !!otra }; })
       .filter(({ d, otra }) => !d || d.fecha !== r.fecha || (!otra && (d.zona_codigo || '') !== (r.zona_codigo || ''))).map(({ d }) => (d || {}).codigo); }));
   assert(!malos.length, 'el cambio ofrece camiones de otro día o de otra ruta fuera de su grupo: ' + malos.join(', '));
   // moverPedido rechaza pasar una factura a un camión de otra ruta
