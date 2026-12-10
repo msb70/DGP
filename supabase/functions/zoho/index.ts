@@ -306,7 +306,12 @@ async function guardarPedidoZoho(db: any, det: any, m: any, cid: string, c: { zo
   // disparador tr_pedido_encomienda pone el destino del paquete en esa encomienda (catálogo «encomiendas»).
   const met = String(det?.delivery_method ?? "").replace(/\s+/g, " ").trim().slice(0, 500) || null;
   if (g?.id) { const { error: me } = await db.from("pedidos").update({ metodo_entrega_orden: met }).eq("id", g.id); if (me) log.detalle.push(`${m.pedido.numero_so}: método de entrega no guardado (${me.message})`); }
-  if (ru.zona_codigo === "R9" && !(met && met.includes("/"))) log.detalle.push(`${m.pedido.numero_so}: Ruta 9 sin «Empresa de encomienda / Dirección» en el método de entrega de la orden`);
+  if (ru.zona_codigo === "R9" && !(met && met.includes("/"))) log.detalle.push(`${m.pedido.numero_so}: Ruta 9 sin «Empresa de encomienda / Dirección» en el método de entrega de la orden${met ? ` (trae «${met.slice(0, 60)}»)` : " (vacío en Zoho)"}`);
+  // Ya trae la encomienda: si estaba en excepción por faltarle, vuelve a «por validar» (la validación automática lo procesa)
+  if (g?.id && ru.zona_codigo === "R9" && met && met.includes("/")) {
+    const { data: lib } = await db.from("pedidos").update({ estado: "pendiente_validar", causa: null, updated_at: new Date().toISOString() }).eq("id", g.id).eq("estado", "en_excepcion").is("ruta_id", null).like("causa", "Ruta 9 (encomiendas)%").select("id");
+    if (lib?.length) log.detalle.push(`${m.pedido.numero_so}: Ruta 9 con encomienda «${met.slice(0, 60)}»: sale de excepción y queda por validar`);
+  }
 }
 /* F6 (8-dic-2026): un cliente nuevo en Zoho (p. ej. creado hoy) no estaba en la plataforma hasta la próxima sincronización de
    clientes y su orden/paquete fallaba («cliente no sincronizado»). Ahora se trae su ficha en ese momento y se crea. */
@@ -406,7 +411,7 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
     const corte = new Date(Date.now() - (Number(cfg.dias_pedidos) || 30) * 86400_000).toISOString().slice(0, 10);
     const lista = await listarPaquetes(db, corte);
     const ahora = () => new Date().toISOString();
-    const existentes = await todos(db, "pedidos", "id,zoho_salesorder_id,zoho_package_id,zoho_modificado,estado,ruta_id,numero_so", (q) => q.not("zoho_salesorder_id", "is", null));
+    const existentes = await todos(db, "pedidos", "id,zoho_salesorder_id,zoho_package_id,zoho_modificado,estado,ruta_id,numero_so,zona_codigo,encomienda_id", (q) => q.not("zoho_salesorder_id", "is", null));
     const porPkg = new Map<string, any>(existentes.filter((p: any) => p.zoho_package_id).map((p: any) => [String(p.zoho_package_id), p]));
     const soloOrden = existentes.filter((p: any) => !p.zoho_package_id);
     const ordenPlanificada = new Set(soloOrden.filter((p: any) => !ACTUALIZABLE.has(p.estado) && p.estado !== "entregado_zoho").map((p: any) => String(p.zoho_salesorder_id)));
@@ -440,7 +445,9 @@ async function syncPaquetes(db: any, actor: string, cfg: any, pagina = 1) {
     // Solo paquetes nuevos o modificados en Zoho (o aún sin pedido); el resto ya está al día.
     // Se pagina sobre la lista estable de paquetes vivos (ordenada por id); en cada tramo solo se procesan los que cambiaron.
     // (Paginar sobre «pendientes» saltaba paquetes: la lista se encoge a medida que se guardan.)
-    const aldia = (x: any) => { const p = porPkg.get(String(x.package_id)); return !!p && (!ACTUALIZABLE.has(p.estado) || String(p.zoho_modificado || "") === String(x.last_modified_time || "")); };
+    // 10-dic-2026: un paquete de la Ruta 9 sin encomienda se relee siempre: el «Método de entrega» se corrige en la ORDEN y eso
+    // no cambia la fecha de modificación del paquete (CD-PQT-56125 quedó sin releer).
+    const aldia = (x: any) => { const p = porPkg.get(String(x.package_id)); return !!p && (!ACTUALIZABLE.has(p.estado) || (String(p.zoho_modificado || "") === String(x.last_modified_time || "") && !(p.zona_codigo === "R9" && !p.encomienda_id && !p.ruta_id))); };
     vivos.sort((a: any, b: any) => String(a.package_id).localeCompare(String(b.package_id)));
     const total = vivos.length, ini = (Math.max(1, pagina) - 1) * ORDENES_POR_LLAMADA;
     const tramo = vivos.slice(ini, ini + ORDENES_POR_LLAMADA).filter((x: any) => !aldia(x));
@@ -524,7 +531,9 @@ async function syncPaquetesDelta(db: any, actor: string, cfg: any) {
       const p = porPkg.get(String(x.package_id)); if (p && ACTUALIZABLE.has(p.estado) && !p.ruta_id && await cerrar(p.id, "Paquete entregado en Zoho: no se planifica")) cerrados++;
     }
     if (cerrados) { log.actualizados += cerrados; log.detalle.push(`${cerrados} pedido(s) cerrados: entregados en Zoho`); }
-    const aldia = (x: any) => { const p = porPkg.get(String(x.package_id)); return !!p && (!ACTUALIZABLE.has(p.estado) || String(p.zoho_modificado || "") === String(x.last_modified_time || "")); };
+    // 10-dic-2026: un paquete de la Ruta 9 sin encomienda se relee siempre: el «Método de entrega» se corrige en la ORDEN y eso
+    // no cambia la fecha de modificación del paquete (CD-PQT-56125 quedó sin releer).
+    const aldia = (x: any) => { const p = porPkg.get(String(x.package_id)); return !!p && (!ACTUALIZABLE.has(p.estado) || (String(p.zoho_modificado || "") === String(x.last_modified_time || "") && !(p.zona_codigo === "R9" && !p.encomienda_id && !p.ruta_id))); };
     const tramo = cambiados.filter((x: any) => String(x.status || "").toLowerCase() !== "delivered" && !ordenPlanificada.has(String(x.salesorder_id)) && !aldia(x));
     log.leidos = tramo.length; log.detalle.push(`por crear o actualizar: ${tramo.length}`);
     if (!tramo.length) return;
