@@ -637,6 +637,18 @@ await prueba('Conductor en orden libre: puede ir a cualquier cliente pendiente (
   assert(await cond.locator(`[data-ci="${destino}"]`).count() === 1, 'la parada elegida no muestra el check-in');
   await cond.evaluate(() => { S.sel = null; render(); });   // la prueba siguiente sigue la secuencia
 }, cond);
+await prueba('Conductor cierra una recogida guardando lo traído (10-dic-2026, fallo 403 en 2R-01)', async () => {
+  const rid = await cond.evaluate(() => S.ruta.id);
+  const sp = sql(`insert into paradas (ruta_id, secuencia, tipo, subtipo, referencia, lugar, lat, lng, estado, detalle) values ('${rid}', 98, 'servicio', 'recogida', 'OC-QA-REC', 'Proveedor QA', 9.02, -79.49, 'en_sitio', '{"esperado":[{"articulo":"retirar 173","cantidad":null}]}') returning id`);
+  const r = await cond.evaluate(async id => { const out = {};
+    try { await DB.update('paradas', { id }, { estado: 'atendida', receptor: 'Tienda', detalle: { esperado: [{ articulo: 'retirar 173', cantidad: null }], traido: [{ articulo: 'retirar 173', esperado: null, recibido: 4 }], nota: null } }); out.ok = true; } catch (e) { out.ok = false; out.err = e.message; }
+    try { await DB.update('paradas', { id }, { detalle: { esperado: [] } }); out.cambioEsperado = true; } catch (e) { out.cambioEsperado = false; }
+    return out; }, sp);
+  assert(r.ok, 'el conductor no pudo cerrar la recogida: ' + r.err);
+  assert(r.cambioEsperado === false, 'el conductor pudo cambiar lo esperado de la recogida');
+  assert(sql(`select estado||'|'||(detalle->'traido'->0->>'recibido') from paradas where id='${sp}'`) === 'atendida|4', 'la recogida no quedó atendida con lo traído');
+  sql(`delete from paradas where id='${sp}'`);
+}, cond);
 await prueba('Conductor entrega, registra no-entrega, combustible y demora sin errores de permisos', async () => {
   await cond.evaluate(async () => { const s = curStop(); await checkin(s); render(); });
   await cond.waitForSelector('#f-rec', { timeout: 15000 }); await cond.fill('#f-rec', 'Recepción tienda');

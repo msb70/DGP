@@ -62,6 +62,28 @@ button.big.sel{outline:3px solid #0F172A;outline-offset:2px}
 #cam-ov{position:fixed;inset:0;background:#000;z-index:80;display:flex;flex-direction:column}
 #cam-ov video{flex:1;width:100%;object-fit:contain;background:#000}
 #cam-ov .cam-bar{display:flex;gap:10px;padding:12px;background:#0F172A}#cam-ov .cam-bar .big{margin:0}
+/* 10-dic-2026 (Miguel): pantalla compacta para que en el sitio del cliente se vean firma, fotos y los botones de entrega sin bajar */
+body{font-size:14px;line-height:1.35}
+.bar{padding:calc(7px + env(safe-area-inset-top,0px)) 12px 7px}.bar b{font-size:15px}.bar small{font-size:11px}
+.st{font-size:10px;padding:3px 8px}
+#hd-st.reint{cursor:pointer;text-decoration:underline dotted}
+main{padding:8px 8px calc(64px + env(safe-area-inset-bottom,0px))}
+.card{padding:10px 11px;margin-bottom:8px;border-radius:12px}
+h1{font-size:16px;margin-bottom:6px}
+.big{padding:10px;font-size:15px;margin-top:6px;border-radius:10px}.big svg{width:18px;height:18px}
+.row{gap:6px}
+.big{box-sizing:border-box;max-width:100%}
+.act3{display:grid;grid-template-columns:1.25fr 1fr 1.1fr;gap:6px;margin-top:6px}.act3 .big{margin:0;padding:11px 4px;font-size:13.5px;min-width:0;width:auto;gap:4px;text-align:center;line-height:1.15}.act3 .big svg{width:16px;height:16px;flex:0 0 auto}
+[data-firma-borrar]{width:auto!important;display:inline-flex!important;padding:4px 10px!important;font-size:12px!important;margin-top:4px!important}
+input,select,textarea{padding:8px 10px;margin-top:3px;border-radius:9px}
+label{margin-top:6px;font-size:11.5px}
+canvas.sig{height:105px;margin-top:3px}
+.q{padding:3px 0}
+.foto-btns .big{padding:8px;font-size:13px}
+.fotos img{width:22%}
+.bottom{padding:6px 8px calc(6px + env(safe-area-inset-bottom,0px));gap:6px}.bottom .big{padding:8px 6px;font-size:13px}
+.toast{bottom:calc(58px + env(safe-area-inset-bottom,0px))}
+.panel-ent{padding:2px 10px 10px;margin-top:8px}
 </style>
 <link rel="stylesheet" href="css/auth.css?v=3.1">
 </head>
@@ -80,7 +102,7 @@ button.big.sel{outline:3px solid #0F172A;outline-offset:2px}
 <script src="js/busy.js?v=3.0"></script>
 <script src="js/cobros-core.js?v=1.0"></script>
 <script src="js/catalogos-core.js?v=1.0"></script>
-<script src="js/conductor.js?v=4.7-r1210"></script>
+<script src="js/conductor.js?v=4.8-r1210"></script>
 
 </body>
 </html>
