@@ -616,6 +616,25 @@ await prueba('«Va en camino» al primer cliente al salir de bodega (aviso de sa
   for (const [t, e] of [['+507-+50764701214', '50764701214'], ['+507-50767845323', '50767845323'], ['+507-2259840', '5072259840'], ['6123-4567', '50761234567'], ['322-2022 ext 26906', '5073222022'], ['+507689461211', ''], ['0', ''], ['', '']])
     assert(sql(`select coalesce(dgp_private.tel_e164('${t}', '507'), '')`) === e, `tel_e164('${t}') ≠ ${e}`);
 }, cond);
+await prueba('Ruta 9 = encomiendas: el método de entrega de la orden manda el destino (10-dic-2026)', async () => {
+  const cid = sql(`select id from clientes order by codigo limit 1`);
+  const pid = sql(`insert into pedidos (numero_so, valor, cliente_id, zona_codigo, estado, metodo_entrega_orden) values ('QA-R9-1', 100, '${cid}', 'R9', 'pendiente_validar', 'Uno  Express / Vía España, local 3') returning id`);
+  assert(sql(`select tipo from zonas where codigo='R9'`) === 'entrega', 'la Ruta 9 sigue como retiro en bodega');
+  assert(sql(`select e.nombre||'|'||coalesce(e.direccion,'')||'|'||e.clave from pedidos p join encomiendas e on e.id=p.encomienda_id where p.id='${pid}'`) === 'Uno  Express|Vía España, local 3|uno express', 'no creó/enlazó la encomienda: ' + sql(`select to_jsonb(p)::text from pedidos p where id='${pid}'`));
+  assert(sql(`select direccion_entrega||'|'||coalesce(entrega_lat::text,'-')||'|'||entrega_geo_estado||'|'||coalesce(direccion_id::text,'-') from pedidos where id='${pid}'`) === 'Uno  Express · Vía España, local 3|-|pendiente|-', 'destino del paquete: ' + sql(`select direccion_entrega from pedidos where id='${pid}'`));
+  // La misma empresa con otra escritura (tildes/mayúsculas) se enlaza a la misma encomienda
+  const pid2 = sql(`insert into pedidos (numero_so, valor, cliente_id, zona_codigo, estado, metodo_entrega_orden) values ('QA-R9-2', 80, '${cid}', 'R9', 'pendiente_validar', 'UNO EXPRÉSS/ Otra sucursal') returning id`);
+  assert(sql(`select count(distinct encomienda_id) from pedidos where id in ('${pid}','${pid2}')`) === '1', 'creó dos encomiendas para la misma empresa');
+  // Completar la ubicación en el catálogo la pasa a sus paquetes abiertos
+  sql(`update encomiendas set lat = 8.99, lng = -79.52, geo_estado = 'manual' where clave = 'uno express'`);
+  assert(sql(`select entrega_lat||','||entrega_lng||'|'||entrega_geo_estado from pedidos where id='${pid}'`) === '8.99,-79.52|manual', 'la ubicación de la encomienda no llegó al paquete');
+  // Sin «Empresa / Dirección» queda sin encomienda (la validación lo manda a excepción); otra ruta no se toca
+  sql(`update pedidos set metodo_entrega_orden = '09 Retiro en Bodega' where id='${pid2}'`);
+  assert(sql(`select coalesce(encomienda_id::text,'-') from pedidos where id='${pid2}'`) === '-', 'un método sin «/» dejó encomienda');
+  sql(`update pedidos set zona_codigo = 'R1', metodo_entrega_orden = 'Uno Express / X' where id='${pid2}'`);
+  assert(sql(`select coalesce(encomienda_id::text,'-') from pedidos where id='${pid2}'`) === '-', 'otra ruta tomó encomienda');
+  sql(`delete from pedidos where id in ('${pid}','${pid2}')`); sql(`delete from encomiendas where clave = 'uno express'`);
+});
 await prueba('Webhook de Meta: firma obligatoria y estados entregado/leído', async () => {
   const wamid = sql(`select wa_message_id from notificaciones where wa_message_id is not null limit 1`);
   const body = JSON.stringify({ entry: [{ changes: [{ value: { statuses: [{ id: wamid, status: 'read', timestamp: String(Math.floor(Date.now() / 1000)) }], messages: [{ id: 'wamid.in1', from: '50766112233', type: 'text', text: { body: 'Gracias, aquí estamos' } }], contacts: [{ wa_id: '50766112233', profile: { name: 'Cliente' } }] } }] }] });

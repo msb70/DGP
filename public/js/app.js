@@ -40,7 +40,7 @@ const zona = code => S.zonas.find(z => z.codigo === code) || { nombre: code || '
 // Ruta del pedido: la preestablecida que viene de Zoho (campo «Rutas»); si no hay, la zona del cliente
 const zonaPed = p => p.zona_codigo || (cli(p.cliente_id) || {}).zona_codigo || null;
 // Punto de entrega del pedido: la dirección de envío de esa orden (un cliente puede tener varias); si no hay, la del cliente
-const dst = p => { const c = cli(p.cliente_id) || {}; return p.direccion_id || p.entrega_lat != null ? Object.assign({}, c, { lat: p.entrega_lat, lng: p.entrega_lng, direccion: p.direccion_entrega || c.direccion, geo_estado: p.entrega_geo_estado }) : c; };
+const dst = p => { const c = cli(p.cliente_id) || {}; return p.direccion_id || p.encomienda_id || p.entrega_lat != null ? Object.assign({}, c, { lat: p.entrega_lat, lng: p.entrega_lng, direccion: p.direccion_entrega || c.direccion, geo_estado: p.entrega_geo_estado }) : c; };
 // 6-dic-2026: el código del viaje lleva el número de su ruta delante (7R-01 = viaje 1 de la Ruta 7) para no confundir
 // viajes de rutas distintas. Se numera por ruta y día: el siguiente libre entre los viajes de ese día (+ los de la tanda en curso).
 const prefijoViaje = z => { const m = /^R(\d+)$/i.exec(String(z || '')); return m ? `${m[1]}R` : (z ? `${String(z).toUpperCase()}-R` : 'R'); };
@@ -241,13 +241,17 @@ function evaluarCliente(c, ps, min) {
   const retiro = p => zona(zonaPed(p)).tipo === 'retiro';                  // retiro en bodega: no necesita coordenada
   const dirMal = p => { if (retiro(p)) return false; const d = dst(p); return d.geo_estado === 'dudosa' || d.lat == null; };
   const sinRuta = p => !zonaPed(p) && !!p.zoho_salesorder_id;
-  const pasan = ps.filter(p => !(c.credito_bloqueado && !p.promesa_pago) && !dirMal(p) && !sinRuta(p));
+  // 10-dic-2026 (Miguel): Ruta 9 = encomiendas. Sin «Empresa de encomienda / Dirección» en el «Método de entrega» de la orden → excepción
+  const sinEnc = p => zonaPed(p) === 'R9' && !p.encomienda_id;
+  const pasan = ps.filter(p => !(c.credito_bloqueado && !p.promesa_pago) && !dirMal(p) && !sinRuta(p) && !sinEnc(p));
   const tot = pasan.reduce((s, p) => s + +p.valor, 0);
   ps.forEach(p => {
     p.estado = 'elegible'; p.causa = null; p.grupo = null;
     const notaCredito = c.credito_bloqueado && p.promesa_pago ? `Liberado con promesa de pago de ${p.promesa_pago.ejecutivo} para el ${fmtFecha(p.promesa_pago.fecha)}` : null;
     if (c.credito_bloqueado && !p.promesa_pago) { p.estado = 'en_excepcion'; p.causa = `Crédito: antigüedad de saldo o límite adicional excedido en Zoho Books · lo libera ${c.ejecutivo} registrando la promesa de pago`; alertas.push(['credito', 'alta', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
     else if (sinRuta(p)) { p.estado = 'en_excepcion'; p.causa = (p.ruta_zoho ? `Ruta de Zoho «${p.ruta_zoho}» no reconocida` : 'La orden no tiene ruta en Zoho (campo «Rutas»)') + ' · corregir en Zoho y volver a sincronizar' + (notaCredito ? ' · ' + notaCredito : ''); alertas.push(['direccion', 'alta', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
+    else if (sinEnc(p)) { p.estado = 'en_excepcion'; p.causa = `Ruta 9 (encomiendas): la orden no trae «Empresa de encomienda / Dirección» en «Método de entrega»${p.metodo_entrega_orden ? ' (trae «' + String(p.metodo_entrega_orden).slice(0, 60) + '»)' : ''} · corregir en Zoho y volver a sincronizar` + (notaCredito ? ' · ' + notaCredito : ''); }
+    else if (p.encomienda_id && dirMal(p)) { p.estado = 'en_excepcion'; p.causa = `Encomienda «${p.encomienda_empresa || ''}» sin ubicación · completarla en Catálogo de datos → Encomiendas y validar de nuevo` + (notaCredito ? ' · ' + notaCredito : ''); }
     else if (dirMal(p)) { p.estado = 'en_excepcion'; p.causa = `Dirección de entrega sin coordenadas${dst(p).direccion ? ' (' + String(dst(p).direccion).slice(0, 60) + ')' : ''} · geocodificar en Integraciones o confirmar a mano` + (notaCredito ? ' · ' + notaCredito : ''); alertas.push(['direccion', 'alta', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
     else if (+p.valor < min && !retiro(p)) {                          // retiro en bodega: no hay viaje, el mínimo no aplica
       if (tot >= min && pasan.length > 1) { p.grupo = c.codigo; p.causa = `Complementario: ${pasan.length} facturas del mismo cliente suman B/. ${fmt(tot)} ≥ ${min}` + (notaCredito ? ' · ' + notaCredito : ''); }
@@ -1183,6 +1187,7 @@ const CAT = { clientes: ['codigo', 'nombre', 'recibe_defecto', 'zona_codigo', 'd
 const KEY = { clientes: 'codigo', articulos: 'sku', vehiculos: 'placa', personas: 'nombre', pedidos: 'numero_so' };
 function renderCatalogo() {
   if (S.catTab === 'rutas') { $('ia-dir-panel').innerHTML = ''; return renderRutasCat(); }
+  if (S.catTab === 'encomiendas' && typeof renderEncomiendasCat === 'function') { $('ia-dir-panel').innerHTML = ''; return renderEncomiendasCat(); }
   if (S.catTab === 'causas') { $('ia-dir-panel').innerHTML = ''; return renderCausasCat(); }
   if (S.catTab === 'causas_cobro') { $('ia-dir-panel').innerHTML = ''; return renderCausasCobroCat(); }
   if (typeof CATX !== 'undefined' && CATX[S.catTab]) { $('ia-dir-panel').innerHTML = ''; return renderCatX(S.catTab); }
