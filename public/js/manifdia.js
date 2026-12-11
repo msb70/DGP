@@ -218,7 +218,7 @@ async function mdAvisarAdicional(rutaId, factura) {
 /* Todo el manifiesto del día sale en horizontal (sin «páginas con nombre»: en Chrome generaban una primera página en blanco). */
 function mdPrint(html) {
   let st = document.getElementById('md-page'); if (!st) { st = document.createElement('style'); st.id = 'md-page'; document.head.appendChild(st); }
-  st.textContent = '@media print{@page{size:letter landscape;margin:10mm}@page vert{size:letter portrait;margin:10mm}.pp.md.cam{page:vert}}';   // 11-dic (Miguel): el manifiesto por camión sale vertical
+  st.textContent = '@media print{@page{size:letter landscape;margin:10mm}@page vert{size:letter portrait;margin:10mm}.pp.md.cam{page:vert}}.pp.md.cam tbody tr:nth-child(even) td{background:#E5E7EB;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pp.md.cam tbody tr:nth-child(odd) td{background:#fff}';   // 11-dic: filas alternas gris claro / blanco   // 11-dic (Miguel): el manifiesto por camión sale vertical
   const fin = () => { st.textContent = ''; window.removeEventListener('afterprint', fin); }; window.addEventListener('afterprint', fin);
   imprimir(html);
 }
