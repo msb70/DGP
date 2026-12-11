@@ -41,7 +41,7 @@ async function rcDatos(r) {
   const entregas = ent.map(p => { const pd = ped(p.pedido_id); const k = cli(p.cliente_id) || {}; return { sec: p.secuencia, cliente: k.nombre || p.lugar || '', factura: p.tipo === 'servicio' ? (typeof svEtiqueta === 'function' ? svEtiqueta(p) : '🔧 Servicio') : (pd.numero_factura || pd.numero_so || ''), valor: +pd.valor || 0, estado: p.estado, resultado: p.resultado || '', receptor: p.receptor || '', firma: !!p.firma, fotos: (p.fotos || []).length || (p.foto ? 1 : 0), llegada: p.checkin_at, salida: p.checkout_at, distancia: p.distancia_checkin_m }; });
   // devoluciones: lo no entregado de parciales y no entregadas
   const devoluciones = [];
-  ent.filter(p => ['parcial', 'no_entregada'].includes(p.estado)).forEach(p => { const pd = ped(p.pedido_id); lineas.filter(l => l.pedido_id === p.pedido_id).forEach(l => { const ent2 = p.estado === 'no_entregada' ? 0 : (l.entregado ?? l.cantidad_cajas); const dev = (+l.cantidad_cajas || 0) - (+ent2 || 0); if (dev > 0) devoluciones.push({ pedido_id: pd.id || null, factura: pd.numero_factura || pd.numero_so || '', cliente: (cli(p.cliente_id) || {}).nombre || '', sku: l.sku, articulo: art(l.sku), esperado: dev, recibido: dev }); }); });
+  ent.filter(p => ['parcial', 'no_entregada'].includes(p.estado)).forEach(p => { const pd = ped(p.pedido_id); lineas.filter(l => l.pedido_id === p.pedido_id).forEach(l => { const ent2 = p.estado === 'no_entregada' ? 0 : (l.entregado ?? l.cantidad_cajas); const dev = (+l.cantidad_cajas || 0) - (+ent2 || 0); if (dev > 0) devoluciones.push({ pedido_id: pd.id || null, factura: pd.numero_factura || pd.numero_so || '', cliente: (cli(p.cliente_id) || {}).nombre || '', sku: l.sku, articulo: art(l.sku), esperado: dev, recibido: dev, ...(p.estado === 'no_entregada' ? { no_entregado: true } : {}) }); }); });
   // 27-nov: mercancía que ENTRA a bodega sin factura de venta: recogidas en proveedor (OC) y retiros en cliente (pedido anterior)
   const ingresos = [];
   ent.filter(p => p.tipo === 'servicio' && ['recogida', 'retiro'].includes(p.subtipo) && p.estado === 'atendida').forEach(p => {
@@ -121,7 +121,7 @@ async function rcRecibir(rid) {
         await DB.audit('recepciones', 'camion_recibido', `${r.codigo} · recibe ${rec} · ${dev.length} devoluciones${dif ? ' · ' + dif + ' con diferencia' : ''}`, ACTOR, false, id); res = { ok: true, id, diferencias: dif };
       }
     } catch (e) { $('rc-ok').disabled = false; return formError('rc-err', e.message || String(e)); }
-    closeModal(); toast(`Camión ${r.codigo} recibido${res.diferencias ? ` · ${res.diferencias} devolución(es) con diferencia (alerta enviada)` : ''}`);
+    closeModal(); toast(`Camión ${r.codigo} recibido${res.diferencias ? ` · ${res.diferencias} devolución(es) con diferencia (alerta enviada)` : ''}${+res.reintento ? ` · ${res.reintento} no entregado(s) vuelven a planificación` : ''}${+res.excepcion ? ` · ${res.excepcion} a excepción` : ''}`, 6000);
     RC.tab = 'hechas'; await renderRecepcion(true); rcImprimirActa(res.id);
   };
 }

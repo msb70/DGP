@@ -45,3 +45,4 @@
 2026-12-10f_ruta9_encomiendas.sql
 2026-12-10g_conductor_deshacer_llegada.sql
 2026-12-11_cierre_parada_administracion.sql
+2026-12-11b_recepcion_libera_no_entregados.sql
