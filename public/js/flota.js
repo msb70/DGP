@@ -356,3 +356,58 @@ async function recorrerUno(t, tok, retardo) {
 }
 if ($('b-sim')) $('b-sim').onclick = () => simAbrir(false);
 window.usarEnPlan = usarEnPlan; window.renderFlotaPlan = renderFlotaPlan; window.simAbrir = simAbrir;
+
+/* 11-dic-2026 (Miguel): editar (o crear) un vehículo completo desde el Catálogo. El conductor se cambia en «Cambio de conductor». */
+function editarVehiculo(id) {
+  if (!exige('catalogo.editar')) return;
+  const v = id ? veh(id) : { activo: true, tipo: 'panel_baja' }; if (!v) return;
+  const tx = (k, l, ph = '') => `<label class="mini" style="display:block">${l}<input id="ve-${k}" value="${esc(v[k] ?? '')}" placeholder="${esc(ph)}" style="width:100%"></label>`;
+  const nu = (k, l, step = 1) => `<label class="mini" style="display:block">${l}<input id="ve-${k}" type="number" min="0" step="${step}" value="${v[k] ?? ''}" style="width:100%"></label>`;
+  modal(`<h2 style="margin-bottom:4px">${id ? 'Editar vehículo ' + esc(v.placa) : 'Nuevo vehículo'}</h2>
+    <p class="mini" style="margin-top:0">La capacidad se mide en monto de las órdenes (B/., con ITBMS). Vacío = regla general. El conductor se cambia en «Cambio de conductor».</p>
+    <div class="grid g2" style="gap:10px">
+      ${id ? `<label class="mini" style="display:block">Placa<input value="${esc(v.placa)}" disabled style="width:100%"></label>` : tx('placa', 'Placa *', 'DE1234')}
+      ${tx('nombre', 'Nombre / modelo *', 'Nissan Urvan (1 t)')}
+      <label class="mini" style="display:block">Tipo *<select id="ve-tipo" style="width:100%">${['camion', 'panel_alta', 'panel_baja', 'otro'].map(t => `<option value="${t}" ${v.tipo === t ? 'selected' : ''}>${esc(tipoVeh(t))}</option>`).join('')}</select></label>
+      <label class="mini" style="display:block;padding-top:16px"><input type="checkbox" id="ve-activo" ${v.activo !== false ? 'checked' : ''}> Activo para planificar</label>
+      ${nu('min_valor', 'Venta mínima del viaje (B/.)')}${nu('cap_valor', 'Monto máximo de órdenes (B/.)')}
+      ${nu('cap_cajas', 'Cajas (referencia)')}${nu('cap_peso_kg', 'Peso kg (referencia)', 0.1)}
+      ${nu('cap_volumen_m3', 'Volumen m³ (referencia)', 0.01)}${nu('cap_posiciones', 'Posiciones / pallets')}
+      ${tx('ayudante', 'Ayudante')}${tx('color_nombre', 'Color (nombre)')}
+      ${nu('anio', 'Año')}${tx('combustible', 'Combustible', 'diésel / gasolina')}
+      ${nu('km_por_litro', 'Km por litro', 0.1)}${nu('costo_km', 'Costo por km (B/.)', 0.01)}
+      ${nu('odometro_km', 'Odómetro (km)')}${tx('panapass_tag', 'Panapass')}
+      ${tx('mes_placa', 'Mes de la placa')}${tx('municipio', 'Municipio')}
+    </div>
+    <div class="form-err" id="ve-err" hidden></div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="ve-ok">Guardar</button></div>`);
+  $('ve-ok').onclick = async () => {
+    const t = k => { const x = ($('ve-' + k).value || '').trim(); return x || null; };
+    const n = k => { const x = $('ve-' + k).value; return x === '' ? null : +x; };
+    const nv = { nombre: t('nombre'), tipo: $('ve-tipo').value, activo: $('ve-activo').checked, ayudante: t('ayudante'), color_nombre: t('color_nombre'), combustible: t('combustible'),
+      panapass_tag: t('panapass_tag'), mes_placa: t('mes_placa'), municipio: t('municipio'),
+      min_valor: n('min_valor'), cap_valor: n('cap_valor'), cap_cajas: n('cap_cajas'), cap_peso_kg: n('cap_peso_kg'), cap_volumen_m3: n('cap_volumen_m3'), cap_posiciones: n('cap_posiciones'),
+      anio: n('anio'), km_por_litro: n('km_por_litro'), costo_km: n('costo_km'), odometro_km: n('odometro_km') };
+    if (!nv.nombre) return formError('ve-err', 'Escribe el nombre o modelo.', 've-nombre');
+    for (const k of ['min_valor', 'cap_valor', 'cap_cajas', 'cap_peso_kg', 'cap_volumen_m3', 'cap_posiciones', 'anio', 'km_por_litro', 'costo_km', 'odometro_km']) if (nv[k] != null && (isNaN(nv[k]) || nv[k] < 0)) return formError('ve-err', 'Ningún número puede ser negativo.', 've-' + k);
+    if (nv.cap_valor != null && nv.cap_valor <= 0) return formError('ve-err', 'El monto máximo debe ser mayor que cero (vacío = regla general).', 've-cap_valor');
+    const mx = nv.cap_valor ?? maximoDe(Object.assign({}, v, nv, { cap_valor: null })), mn = nv.min_valor ?? minimoDe(Object.assign({}, v, nv, { min_valor: null }));
+    if (mx && mn > mx) return formError('ve-err', `El mínimo (B/. ${fmt(mn)}) no puede ser mayor que el máximo (B/. ${fmt(mx)}).`, 've-min_valor');
+    ['cap_cajas', 'cap_posiciones', 'anio'].forEach(k => { if (nv[k] != null) nv[k] = Math.round(nv[k]); });
+    try {
+      if (id) {
+        const cambios = Object.keys(nv).filter(k => String(v[k] ?? '') !== String(nv[k] ?? '')).map(k => `${k}: ${v[k] ?? '—'} → ${nv[k] ?? '—'}`);
+        if (!cambios.length) { closeModal(); return; }
+        const r = await DB.update('vehiculos', { id }, nv); if (DB.getMode() === 'supabase' && (!r || !r.length)) throw new Error('la base no aceptó el cambio');
+        await DB.audit('vehiculos', 'edicion', `${v.placa}: ${cambios.join(' · ')}`, ACTOR, false, id);
+      } else {
+        const placa = (t('placa') || '').toUpperCase().replace(/\s+/g, '');
+        if (placa.length < 3) return formError('ve-err', 'Escribe la placa.', 've-placa');
+        if (S.vehiculos.some(x => (x.placa || '').toUpperCase() === placa)) return formError('ve-err', 'Ya existe un vehículo con esa placa.', 've-placa');
+        const nid = DB.uuid(); await DB.insert('vehiculos', [Object.assign({ id: nid, placa }, nv)]);
+        await DB.audit('vehiculos', 'creado', `${placa} ${nv.nombre} (${tipoVeh(nv.tipo)})`, ACTOR, false, nid);
+      }
+    } catch (e) { return formError('ve-err', 'No se pudo guardar: ' + (e.message || e)); }
+    closeModal(); toast(id ? 'Vehículo guardado. Si cambiaste la capacidad o el tipo, vuelve a generar la propuesta.' : 'Vehículo creado'); await loadAll(); render();
+  };
+}
