@@ -549,6 +549,11 @@ const btnTorre = () => verTorre() ? `<a class="big info" href="index.html">‹ V
     if (DB.offline) { if (Auth.offline && !(await Auth.revalidar({ requiere: 'app.conductor' }))) return; if (Auth.offline) return; DB.offline = false; }   // volvió la señal sin evento "online"
     await Q.flush(); if (S.screen === 'home' || !S.ruta || S.ruta.estado === 'liberada') { const sig = JSON.stringify([S.todas.map(r => r.estado), S.incidencias.length]); await load(); if (JSON.stringify([S.todas.map(r => r.estado), S.incidencias.length]) !== sig) render(); }
     // 10-dic-2026: viaje en ruta reordenado desde «Configuración de rutas» (sube la versión): se recarga el orden si no hay un check-in abierto
-    else if (S.ruta.estado === 'en_ruta' && !S.paradas.some(x => x.estado === 'en_sitio')) { try { const [x] = await DB.all('rutas', { id: S.ruta.id }); if (x && +x.version !== +S.ruta.version) { await load(); render(); toast('El orden de tus paradas cambió desde la oficina'); } } catch (e) { } } }, 15000);
+    // 11-dic-2026: también cuando la oficina cierra un cliente (cierre desde administración): si la llegada abierta quedó cerrada, se recarga
+    else if (S.ruta.estado === 'en_ruta') { try { const [x] = await DB.all('rutas', { id: S.ruta.id }); if (x && +x.version !== +S.ruta.version) {
+      const abiertas = S.paradas.filter(y => y.estado === 'en_sitio');
+      if (!abiertas.length) { await load(); render(); toast('Tus paradas cambiaron desde la oficina'); }
+      else { const hoyBD = await DB.all('paradas', { id: abiertas.map(y => y.id) }); if (hoyBD.some(y => !['pendiente', 'en_sitio'].includes(y.estado))) { S.form = {}; S.sel = null; await load(); render(); toast('La oficina cerró la parada en la que estabas'); } }
+    } } catch (e) { } } }, 15000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
 })();
