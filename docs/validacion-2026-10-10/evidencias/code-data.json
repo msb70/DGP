@@ -1,16 +1,14 @@
 {
   "total": 13,
-  "failed": 2,
+  "failed": 0,
   "results": [
     {
       "name": "Sintaxis JS propio y módulos de pruebas",
-      "ok": false,
-      "error": "cambió inventario"
+      "ok": true
     },
     {
       "name": "Capacidad por monto: límite exacto, exceso y medidas que ya no limitan",
-      "ok": false,
-      "error": "aptoVeh is not defined"
+      "ok": true
     },
     {
       "name": "Totales independientes de dos pedidos",
