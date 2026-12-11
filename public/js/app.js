@@ -1177,10 +1177,13 @@ function render() {
   if (ver('avisos')) renderAvisos(); else $('n-avisos').textContent = S.notificaciones.length;
   S.pintada = S.view;
 }
+// 11-dic-2026 (Miguel): artículos de los manifiestos en orden alfabético por nombre
+const mlNom = l => ((S.articulos.find(x => x.sku === l.sku) || {}).nombre || l.sku || '');
+const mlAlfa = (a, b) => mlNom(a).localeCompare(mlNom(b), 'es', { sensitivity: 'base' });
 const consManif = (L, ped) => L.map(l => ({ l, a: S.articulos.find(x => x.sku === l.sku) || {}, facs: [...new Set(ped.filter(p => S.lineas.some(x => x.pedido_id === p.id && x.sku === l.sku)).map(p => p.numero_factura))] }));
 function imprimirManifiesto() {
   const r = S.rutas.find(x => x.id === $('m-ruta').value); const man = r && S.manifiestos.find(m => m.ruta_id === r.id); if (!man) { toast('Elige una ruta publicada'); return; }
-  const v = veh(r.vehiculo_id) || {}; const ped = S.pedidos.filter(p => p.ruta_id === r.id); const L = S.mlineas.filter(l => l.manifiesto_id === man.id).sort((a, b) => (a.ubicacion || '').localeCompare(b.ubicacion || ''));
+  const v = veh(r.vehiculo_id) || {}; const ped = S.pedidos.filter(p => p.ruta_id === r.id); const L = S.mlineas.filter(l => l.manifiesto_id === man.id).sort(mlAlfa);
   const col = r.color || zona(r.zona_codigo).color || '#64748B'; const tot = L.reduce((s, l) => s + +l.requerido, 0);
   const stops = S.paradas.filter(p => p.ruta_id === r.id && p.tipo === 'entrega').sort((a, b) => a.secuencia - b.secuencia);
   const det = stops.map(s => ({ s, p: S.pedidos.find(x => x.id === s.pedido_id), c: cli(s.cliente_id) || {} })).filter(o => o.p);
@@ -1193,7 +1196,7 @@ function renderManif() {
   const pub = S.rutas.filter(r => S.manifiestos.some(m => m.ruta_id === r.id)); const sel = $('m-ruta'); const prev = sel.value; sel.innerHTML = pub.map(r => `<option value="${r.id}">${r.codigo} · ${(veh(r.vehiculo_id) || {}).placa} · ${zona(r.zona_codigo).nombre}</option>`).join('') || '<option value="">Sin rutas publicadas</option>'; if (pub.some(r => r.id === prev)) sel.value = prev;
   const r = pub.find(x => x.id === sel.value);
   if (!r) { $('m-kpis').innerHTML = '<div class="empty" style="grid-column:1/-1">Aprueba y publica las rutas en Planificación para generar los manifiestos.</div>'; $('tb-cons').innerHTML = ''; $('tb-det').innerHTML = ''; $('b-liberar').disabled = true; return; }
-  const man = S.manifiestos.find(m => m.ruta_id === r.id); const L = S.mlineas.filter(l => l.manifiesto_id === man.id).sort((a, b) => (a.ubicacion || '').localeCompare(b.ubicacion || '')); const ped = S.pedidos.filter(p => p.ruta_id === r.id);
+  const man = S.manifiestos.find(m => m.ruta_id === r.id); const L = S.mlineas.filter(l => l.manifiesto_id === man.id).sort(mlAlfa); const ped = S.pedidos.filter(p => p.ruta_id === r.id);
   $('m-kpis').innerHTML = [['Manifiesto', man.numero, r.codigo], ['Facturas', ped.length, 'sin fusionar'], ['Artículos / cajas', `${L.length} / ${L.reduce((s, l) => s + l.requerido, 0)}`, 'consolidado para picking'], ['Paquetes firmados', `${S.paquetes.filter(q => q.ruta_id === r.id && q.estado === 'firmado').length} / ${S.paquetes.filter(q => q.ruta_id === r.id).length}`, 'en Verificación de salida']].map(k => `<div class="tile"><div class="l">${k[0]}</div><div class="v" style="font-size:20px">${k[1]}</div><div class="s">${k[2]}</div></div>`).join('');
   $('m-estado').textContent = 'Ruta ' + r.estado; $('m-estado').className = 'pill ' + (['liberada', 'en_ruta', 'cerrada', 'conciliada'].includes(r.estado) ? 'p-ok' : 'p-info');
   $('tb-cons').innerHTML = consManif(L, ped).map(o => `<tr><td class="code">${esc(o.l.ubicacion || '')}</td><td class="code">${o.l.sku}</td><td>${esc(o.a.nombre)}<br><span class="mini">${o.facs.join(', ')}</span></td><td class="num"><b>${o.l.requerido}</b></td></tr>`).join('');

@@ -37,7 +37,7 @@ function mdConsolidar(rutas, clave, solo = null) {   // solo: Set de pedidos (ma
   }));
   const art = sku => S.articulos.find(a => mdSku(a.sku) === sku) || {};
   const filas = [...m.values()].map(x => Object.assign(x, { a: art(x.sku) }))
-    .sort((x, y) => (x.a.ubicacion || 'ZZZ').localeCompare(y.a.ubicacion || 'ZZZ') || x.sku.localeCompare(y.sku));
+    .sort((x, y) => (x.a.nombre || x.sku || '').localeCompare(y.a.nombre || y.sku || '', 'es', { sensitivity: 'base' }) || x.sku.localeCompare(y.sku));   // 11-dic (Miguel): artículos en orden alfabético
   return { filas, total: filas.reduce((s, x) => s + x.total, 0), paquetes: facs.size, facturas: fact.size, porCol };
 }
 const mdMarcados = () => mdCamiones(MD.fecha).filter(c => !MD.excl.has(c.id));
@@ -298,7 +298,7 @@ function mdHtmlFactura(p) {
   const r = S.rutas.find(x => x.id === p.ruta_id) || {}; const v = veh(r.vehiculo_id) || {}; const c = cli(p.cliente_id) || {}; const d = dst(p);
   const col = r.id ? rutaColor(r) : '#0F172A'; const txt = claro(col) ? 'color:#000' : '';
   const ls = S.lineas.filter(l => l.pedido_id === p.id).map(l => ({ sku: mdSku(l.sku), q: +l.cantidad_cajas || 0, a: S.articulos.find(a => mdSku(a.sku) === mdSku(l.sku)) || {} }))
-    .sort((x, y) => (x.a.ubicacion || 'ZZZ').localeCompare(y.a.ubicacion || 'ZZZ') || x.sku.localeCompare(y.sku));
+    .sort((x, y) => (x.a.nombre || x.sku || '').localeCompare(y.a.nombre || y.sku || '', 'es', { sensitivity: 'base' }) || x.sku.localeCompare(y.sku));   // 11-dic (Miguel): artículos en orden alfabético
   const tot = ls.reduce((s, x) => s + x.q, 0); const U = ls.some(x => x.a.ubicacion); const seq = (S.paradas.find(s => s.pedido_id === p.id) || {}).secuencia;
   return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(p.numero_factura || p.numero_so || '')}</div>Manifiesto de factura · ${esc(r.codigo || 'sin ruta')} ${esc(r.color_nombre || '')} · ${esc(fmtFecha(r.fecha || MD.fecha || ''))}</div><div style="text-align:right"><div class="big">${mdN(tot)}</div>${ls.length} SKUs · camión ${esc(v.placa || '—')}</div></div>
    <div class="meta"><b>Cliente</b><span>${esc(c.nombre || '')} ${c.codigo ? '(' + esc(c.codigo) + ')' : ''}</span><b>Orden</b><span>${esc(String(p.numero_so || '').split(' · ')[0])}</span><b>Paquete</b><span>${esc(mdPaq(p) || '—')}</span><b>Entrega</b><span style="grid-column:2/-1">${esc(String(d.direccion || c.direccion || '').slice(0, 200))}${seq ? ` · parada ${seq}` : ''}</span>
