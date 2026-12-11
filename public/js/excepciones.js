@@ -51,7 +51,9 @@ function resolverExcepcion(pedId, fechaElegida) {
   if (fechaElegida) S.planFecha = fechaElegida;
   else if (!esExc) { const fp = p.fecha_programada || p.fecha; if (fp && fp >= hoy() && fp !== planFecha()) S.planFecha = fp; }
   const F = planFecha();
-  const rutas = destinosDe(p).concat(S.rutas.filter(r => editable(r) && r.fecha === F && zp && r.zona_codigo !== zp).sort((a, b) => a.codigo.localeCompare(b.codigo)));
+  const rutas = destinosDe(p).concat(S.rutas.filter(r => editable(r) && r.fecha === F && zp && r.zona_codigo !== zp).sort((a, b) => a.codigo.localeCompare(b.codigo)))
+    // 11-dic-2026 (Miguel): también los camiones ya LIBERADOS del día (cargados a mano): el paquete entra como última parada
+    .concat(S.rutas.filter(r => r.estado === 'liberada' && r.fecha === F).sort((a, b) => (zp && b.zona_codigo === zp) - (zp && a.zona_codigo === zp) || a.codigo.localeCompare(b.codigo)));
   const zonas = S.zonas.filter(z => z.activa !== false && (!zp || z.codigo === zp)).sort((a, b) => (+a.orden || 99) - (+b.orden || 99) || a.codigo.localeCompare(b.codigo));
   const vehs = S.vehiculos.filter(v => v.activo !== false && maximoDe(v) > 0).sort((a, b) => excLibre(b) - excLibre(a) || (a.placa || '').localeCompare(b.placa || ''));
   const sinCoord = excSinCoord(p); const d = dst(p); const cliCoord = p.direccion_id && c.lat != null ? { lat: +c.lat, lng: +c.lng } : null; // la dirección del pedido no tiene coordenada pero el cliente sí
@@ -66,13 +68,13 @@ function resolverExcepcion(pedId, fechaElegida) {
     <input id="ex-ubic" placeholder="8.9824, -79.5199  ó  https://maps.google.com/…" style="margin-top:6px;width:100%"><div class="mini" id="ex-ubic-ok" style="margin-top:4px"></div></div>` : ''}
   <div id="ex-acc-box" style="margin-top:12px;padding:6px 8px;border-radius:10px"><b>Acción</b>
   <label class="mini" style="display:block;margin-top:6px"><input type="radio" name="ex-acc" value="ruta" ${rutas.length ? 'checked' : 'disabled'}> Agregar a un camión ya planificado${rutas.length ? '' : ` <span class="pill p-mut nodot">no hay camiones el ${esc(fechaLarga(F))}</span>`}</label>
-  <select id="ex-ruta" style="width:100%;margin-top:4px" ${rutas.length ? '' : 'disabled'}>${rutas.map(r => { const v = veh(r.vehiculo_id) || {}; return `<option value="${r.id}">${r.zona_codigo !== zp ? '↪ otra ruta · ' : ''}${esc(r.codigo)} · ${esc(v.placa || '')} ${esc(v.nombre || tipoVeh(v.tipo))} · ${excCap(r, v)} · ${esc(r.estado)}</option>`; }).join('')}</select>
+  <select id="ex-ruta" style="width:100%;margin-top:4px" ${rutas.length ? '' : 'disabled'}>${rutas.map(r => { const v = veh(r.vehiculo_id) || {}; return `<option value="${r.id}">${r.estado === 'liberada' ? '🚚 ya liberado (carga manual) · ' : ''}${zp && r.zona_codigo !== zp ? '↪ otra ruta · ' : ''}${esc(r.codigo)} · ${esc(v.placa || '')} ${esc(v.nombre || tipoVeh(v.tipo))} · ${excCap(r, v)} · ${esc(r.estado)}</option>`; }).join('')}</select>
   <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="nueva" ${rutas.length ? '' : 'checked'}> Crear un viaje nuevo con un camión</label>
   <div class="row" style="margin-top:4px;gap:8px"><select id="ex-zona" style="flex:1;min-width:0">${zonas.map(z => `<option value="${z.codigo}" ${z.codigo === zp ? 'selected' : ''}>${esc(z.codigo)} · ${esc(z.nombre)}</option>`).join('')}</select>
     <select id="ex-veh" style="flex:1;min-width:0">${vehs.map(v => `<option value="${v.id}">${esc(v.placa)} ${esc(v.nombre || '')} · ${esc(tipoVeh(v.tipo))} · máx. B/. ${fmt(maximoDe(v))}${excLibre(v) ? ' · libre' : ' · ya sale ese día (otro viaje)'}</option>`).join('')}</select></div>
   <label class="mini" style="display:block;margin-top:10px"><input type="radio" name="ex-acc" value="diferir"> Diferir a la próxima salida de su ruta (${esc(fechaLarga(proximaSalida(zp, planFecha())))})</label></div>
   <label class="mini" id="ex-forzar-box" style="display:block;margin-top:10px;padding:4px 6px;border-radius:8px"><input type="checkbox" id="ex-forzar"> Agregar aunque supere la capacidad del camión (queda marcado y auditado)</label>
-  <div class="mini" style="margin-top:8px">Camiones del ${esc(fechaLarga(F))}: primero los de su ruta${zp ? ` (${esc(((zona(zp) || {}).nombre || zp).split(' ·')[0])})` : ''}, luego los de otras rutas (↪). El viaje nuevo puede ser con cualquier camión. ${p.zoho_salesorder_id ? 'La ruta de la orden en Zoho no cambia.' : ''}</div>
+  <div class="mini" style="margin-top:8px">Camiones del ${esc(fechaLarga(F))}: primero los de su ruta${zp ? ` (${esc(((zona(zp) || {}).nombre || zp).split(' ·')[0])})` : ''}, luego los de otras rutas (↪) y al final los ya liberados (🚚: el paquete se suma como última parada, sin rehacer la ruta; nota obligatoria). El viaje nuevo puede ser con cualquier camión. ${p.zoho_salesorder_id ? 'La ruta de la orden en Zoho no cambia.' : ''}</div>
   <div class="form-err" id="ex-err" hidden></div>
   <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn sec" id="ex-cancel">Cancelar</button><button class="btn" id="ex-ok">Aplicar</button></div>`);
   const ub = $('ex-ubic'); if (ub) ub.oninput = () => { const g = excParseUbic(ub.value); $('ex-ubic-ok').innerHTML = !ub.value.trim() ? '' : !g ? '<span class="ind-no">No reconozco la ubicación</span>' : g.fuera ? '<span class="ind-no">Queda fuera de Panamá</span>' : `<span class="ind-ok">✓ ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}</span>`; const r = document.querySelector('input[name="ex-ub"][value="pegar"]'); if (r) r.checked = true; };
@@ -108,7 +110,8 @@ async function aplicarResolucion(pedId, cliCoord) {
   }
   // destino
   let dest = null, nueva = null;
-  if (acc === 'ruta') { dest = S.rutas.find(r => r.id === $('ex-ruta').value); if (!dest || !editable(dest)) return formError('ex-err', 'Esa ruta ya salió o ya no existe. Elige otra.', 'ex-ruta'); }
+  if (acc === 'ruta') { dest = S.rutas.find(r => r.id === $('ex-ruta').value); if (!dest || !(editable(dest) || dest.estado === 'liberada')) return formError('ex-err', 'Ese camión ya está en ruta o ya no existe. Elige otro.', 'ex-ruta');
+    if (dest.estado === 'liberada' && nota.length < 3) return formError('ex-err', 'El camión ya está liberado: escribe en la nota por qué se agrega a mano (p. ej. se cargó en bodega).', 'ex-nota'); }
   else {
     const v = veh($('ex-veh').value), z = $('ex-zona').value; if (!v || !z) return formError('ex-err', 'Elige la ruta de Zoho y el camión del viaje nuevo.', $('ex-veh').value ? 'ex-zona' : 'ex-veh');
     if (zonaPed(p) && z !== zonaPed(p)) return formError('ex-err', 'El viaje nuevo tiene que ser de la ruta del pedido.', 'ex-zona');
@@ -131,13 +134,14 @@ async function aplicarResolucion(pedId, cliCoord) {
     }
   }
   // 2. agregar a la ruta o crear el viaje
-  if (dest) { const otra = zonaPed(p) && dest.zona_codigo !== zonaPed(p); await moverPedido(p.id, dest.id, otra ? `${motivo} · camión de otra ruta (${dest.zona_codigo})` : motivo, forzar, otra); }
+  if (dest && dest.estado === 'liberada') await anexarALiberada(p, dest, motivo);
+  else if (dest) { const otra = zonaPed(p) && dest.zona_codigo !== zonaPed(p); await moverPedido(p.id, dest.id, otra ? `${motivo} · camión de otra ruta (${dest.zona_codigo})` : motivo, forzar, otra); }
   else await crearViajeManual(p, nueva.v, nueva.z, motivo);
   const pf = S.pedidos.find(x => x.id === p.id) || {};
   if (pf.estado !== 'planificado') return;
   { const rr = S.rutas.find(r => r.id === pf.ruta_id); if (rr && rr.fecha && pf.fecha_programada && pf.fecha_programada !== rr.fecha) { await DB.update('pedidos', { id: pf.id }, { fecha_programada: rr.fecha }); pf.fecha_programada = rr.fecha; } } // moverPedido ya avisó por qué no se pudo
   if (/crédito/i.test(p.causa || '')) await DB.alerta('credito', 'media', `Despachado con crédito bloqueado · ${c.nombre}`, `${p.numero_so} B/. ${fmt(p.valor)} agregado a ruta por ${ACTOR}: ${txtCausa}`, 'pedido', 'Cuentas por cobrar');
-  await DB.audit('pedidos', 'excepcion_resuelta', `${p.numero_so}: ${dest ? 'agregado a ' + dest.codigo : 'viaje nuevo ' + (S.rutas.find(r => r.id === pf.ruta_id) || {}).codigo + ' con ' + nueva.v.placa}${forzar ? ' (capacidad forzada)' : ''}${ubic ? ` · ubicación ${ubic.fuente === 'cliente' ? 'del catálogo del cliente' : 'pegada a mano'} ${ubic.lat.toFixed(5)}, ${ubic.lng.toFixed(5)}` : ''} · causa: ${txtCausa} · motivo original: ${p.causa || '—'}`, ACTOR, false, p.id);
+  await DB.audit('pedidos', 'excepcion_resuelta', `${p.numero_so}: ${dest ? (dest.estado === 'liberada' ? 'agregado a mano (camión ya liberado) a ' : 'agregado a ') + dest.codigo : 'viaje nuevo ' + (S.rutas.find(r => r.id === pf.ruta_id) || {}).codigo + ' con ' + nueva.v.placa}${forzar ? ' (capacidad forzada)' : ''}${ubic ? ` · ubicación ${ubic.fuente === 'cliente' ? 'del catálogo del cliente' : 'pegada a mano'} ${ubic.lat.toFixed(5)}, ${ubic.lng.toFixed(5)}` : ''} · causa: ${txtCausa} · motivo original: ${p.causa || '—'}`, ACTOR, false, p.id);
   closeModal(); render();
 }
 
@@ -289,3 +293,26 @@ function renderPedFiltro(delDia, vis) {
   el.querySelectorAll('[data-pfx]').forEach(a => a.onclick = e => { e.preventDefault(); const s = new Set(PEDF.sel || []); s.delete(a.dataset.pfx); PEDF.sel = s.size ? s : null; aplicar(); });
 }
 document.addEventListener('click', e => { if (!e.target.isConnected) return; /* el clic redibujó el filtro */ const d = document.querySelector('#ped-filtro details[open]'); if (d && !d.contains(e.target)) d.open = false; });
+
+/* 11-dic-2026 (Miguel): agregar a mano un paquete a un camión ya LIBERADO (se cargó en bodega por fuera del sistema).
+   No se rehace la ruta ni se regenera el manifiesto: el paquete entra como ÚLTIMA parada en la app del conductor. */
+async function anexarALiberada(p, dest, motivo) {
+  if (!exige('planificar')) return;
+  const orig = S.rutas.find(r => r.id === p.ruta_id);
+  if (orig && orig.id !== dest.id && !editable(orig)) { toast('La ruta origen ya fue liberada'); return; }
+  const d = dst(p), c = cli(p.cliente_id) || {};
+  const fij = { fijado: true, fijado_por: ACTOR, fijado_en: new Date().toISOString() };
+  await DB.update('pedidos', { id: p.id }, { ruta_id: dest.id, estado: 'planificado', causa: `Agregado a mano a ${dest.codigo} ya liberado (${motivo})`, ...fij });
+  Object.assign(p, { ruta_id: dest.id, estado: 'planificado' }, fij);
+  if (orig && orig.id !== dest.id) await rehacerRuta(orig, motivo);
+  await DB.remove('paradas', { ruta_id: dest.id, pedido_id: p.id });
+  const seq = S.paradas.filter(x => x.ruta_id === dest.id && x.pedido_id !== p.id).reduce((m, x) => Math.max(m, +x.secuencia || 0), 0) + 1;
+  await DB.insert('paradas', [{ ruta_id: dest.id, secuencia: seq, tipo: 'entrega', pedido_id: p.id, cliente_id: c.id || p.cliente_id, lat: d.lat != null ? +d.lat : null, lng: d.lng != null ? +d.lng : null, eta: null, ventana_inicio: c.ventana_inicio || null, ventana_fin: c.ventana_fin || null, duracion_min: c.tiempo_servicio_min || 15, km_tramo: 0, estado: 'pendiente', notas: `Agregado a mano después de liberar (${ACTOR}).` }]);
+  const t = totalesDe(S.pedidos.filter(x => x.ruta_id === dest.id)); const v = veh(dest.vehiculo_id) || {};
+  const row = Object.assign({}, t, { version: (+dest.version || 1) + 1, cambios: (+dest.cambios || 0) + 1, limite: cts(t.valor) > cts(maximoDe(v)) ? `excede el monto máximo (B/. ${fmt(t.valor)} de ${fmt(maximoDe(v))})` : null });
+  await DB.update('rutas', { id: dest.id }, row); Object.assign(dest, row);
+  await DB.notificar('telegram', dest.conductor, 'conductor', `${dest.codigo} cambió (v${dest.version})`, `${dest.codigo} v${dest.version}: ${p.numero_factura || p.numero_so} (${c.nombre || ''}) se agregó a tu ruta como última parada.`, 'agregado a camión liberado', dest.id);
+  await DB.audit('pedidos', 'reasignacion', `${p.numero_so} ${orig && orig.id !== dest.id ? orig.codigo + ' → ' : 'agregado a mano a '}${dest.codigo} (camión ya liberado, última parada ${seq}) · motivo: ${motivo}`, ACTOR, false, p.id);
+  if (typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(dest.id, p.numero_factura || p.numero_so);
+  toast(`${p.numero_factura || p.numero_so} → ${dest.codigo} (última parada)`); await loadAll(); render();
+}
