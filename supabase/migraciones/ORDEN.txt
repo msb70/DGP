@@ -44,3 +44,4 @@
 2026-12-10e_recogida_conductor_detalle.sql
 2026-12-10f_ruta9_encomiendas.sql
 2026-12-10g_conductor_deshacer_llegada.sql
+2026-12-11_cierre_parada_administracion.sql
