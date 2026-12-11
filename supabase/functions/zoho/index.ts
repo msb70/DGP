@@ -694,6 +694,60 @@ async function guardarLocal(q: PromiseLike<{ error: any }>, que: string) {
    Se crea la devolución (RMA) enlazada a la orden de venta, SIN recibirla en inventario y SIN nota de crédito: DGP la revisa,
    registra la recepción de la mercancía y emite la nota de crédito en Zoho (equivale a dejarla «en borrador»).
    Idempotente: una fila por (recepción, pedido) en devoluciones_zoho; si ya está «creada» no se repite. */
+/* 11-dic-2026 (DGP): las fotos que el conductor toma al entregar (o al no poder entregar) se suben a Zoho. La API de Zoho no
+   permite adjuntar archivos a un ENVÍO, así que van a la ORDEN DE VENTA del paquete (Miguel). Las firmas NO se suben. Solo las
+   paradas cerradas desde la puesta en marcha (las anteriores quedan con fotos_zoho = 'previa'). Por lotes y con reintento. */
+async function subirArchivoZoho(db: any, ruta: string, nombre: string, bytes: Uint8Array, tipo: string) {
+  const { t, api, org } = await token(db);
+  const url = `${api}/books/v3${ruta}?organization_id=${encodeURIComponent(org)}`;
+  for (let i = 0; i < 4; i++) {
+    const fd = new FormData(); fd.append("attachment", new Blob([bytes], { type: tipo }), nombre); fd.append("can_send_in_mail", "false");
+    const r = await fetch(url, { method: "POST", headers: { Authorization: `Zoho-oauthtoken ${t}` }, body: fd });
+    if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 2000 * (i + 1))); continue; }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || (j.code !== undefined && j.code !== 0)) throw new Error(`Zoho ${ruta}: ${j.message || r.status}`);
+    return j;
+  }
+  throw new Error("Zoho: límite de tasa excedido, reintenta en un minuto");
+}
+async function subirFotos(db: any, actor: string, limite = 8) {
+  const { data: pend, error } = await db.from("paradas").select("id,ruta_id,secuencia,estado,foto,fotos,pedido_id,checkout_at")
+    .is("fotos_zoho", null).in("estado", ["atendida", "parcial", "no_entregada"]).eq("tipo", "entrega").order("checkout_at", { ascending: true }).limit(limite);
+  if (error) throw new Error(error.message);
+  // reintento: las que fallaron hace más de 30 min, hasta 3 intentos
+  if ((pend || []).length < limite) {
+    const { data: rep } = await db.from("paradas").select("id,ruta_id,secuencia,estado,foto,fotos,pedido_id,checkout_at,fotos_zoho_intentos").eq("fotos_zoho", "error")
+      .lt("fotos_zoho_intentos", 3).lt("fotos_zoho_at", new Date(Date.now() - 30 * 60_000).toISOString()).limit(limite - (pend || []).length);
+    (pend || []).push(...(rep || []));
+  }
+  if (!pend?.length) return { ok: true, subidas: 0, mensaje: "sin fotos pendientes" };
+  return conLog(db, "zoho_books", "fotos_entrega", "salida", actor, async (log) => {
+    for (const s of pend) {
+      log.leidos++;
+      const fotos: string[] = (Array.isArray(s.fotos) ? s.fotos : s.foto ? [s.foto] : []).filter((x: any) => typeof x === "string" && /^data:image\/(jpeg|jpg|png|webp);base64,/.test(x));
+      const marca = async (estado: string, extra: any = {}) => { await db.from("paradas").update({ fotos_zoho: estado, fotos_zoho_at: new Date().toISOString(), ...extra }).eq("id", s.id); };
+      if (!fotos.length) { await marca("sin_fotos"); continue; }
+      const { data: p } = await db.from("pedidos").select("numero_so,numero_envio,zoho_salesorder_id").eq("id", s.pedido_id).maybeSingle();
+      if (!p?.zoho_salesorder_id) { await marca("sin_orden", { fotos_zoho_error: "el paquete no viene de una orden de Zoho" }); continue; }
+      const pqt = String(p.numero_so || "").split("·").pop()?.trim().replace(/[^A-Za-z0-9-]/g, "") || "paquete";
+      const env = String(p.numero_envio || "").replace(/[^A-Za-z0-9-]/g, "");
+      const tipo = s.estado === "no_entregada" ? "no_entrega" : s.estado === "parcial" ? "entrega_parcial" : "entrega";
+      try {
+        let k = 0;
+        for (const f of fotos) {
+          k++; const [cab, b64] = f.split(","); const mime = (cab.match(/^data:([^;]+)/) || [])[1] || "image/jpeg";
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+          const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+          await subirArchivoZoho(db, `/salesorders/${p.zoho_salesorder_id}/attachment`, `${pqt}${env ? "_" + env : ""}_${tipo}_${k}.${ext}`, bytes, mime);
+        }
+        await marca("subida", { fotos_zoho_error: null }); log.creados++; log.detalle.push(`${pqt}: ${fotos.length} foto(s) de ${tipo.replace("_", " ")} en la orden`);
+      } catch (e) {
+        const m = (e as any)?.message || String(e); log.errores++; log.detalle.push(`${pqt}: ${m}`);
+        await marca("error", { fotos_zoho_error: m.slice(0, 500), fotos_zoho_intentos: (Number((s as any).fotos_zoho_intentos) || 0) + 1 });
+      }
+    }
+  });
+}
 async function crearDevoluciones(db: any, actor: string, recId: string) {
   if (PROD() !== "inventory") throw new Error("Las devoluciones de venta se crean en Zoho Inventory y la conexión está en modo solo Books");
   const { data: rec } = await db.from("recepciones").select("id,ruta_id,ruta_codigo,ruta_fecha,devoluciones").eq("id", recId).maybeSingle();
@@ -927,10 +981,11 @@ Deno.serve(async (req) => {
     const db = admin(); const { data: valido } = await db.rpc("zoho_cron_valido", { t: xc });
     if (!valido) return json({ error: "Cron no autorizado" }, 401);
     let b: any = {}; try { b = await req.json(); } catch { /* cuerpo vacío */ }
-    if (!["cron_pedidos", "cron_entregados", "importar_entregados", "reintentar_envios", "cron_delta"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
+    if (!["cron_pedidos", "cron_entregados", "importar_entregados", "reintentar_envios", "cron_delta", "cron_fotos"].includes(b.accion)) return json({ error: "Acción no permitida para el cron" }, 400);
     const c = await conexion(db); if (faltan(c).length) return json({ error: `Zoho no está listo: falta ${faltan(c).join(", ")}` }, 400);
     if (b.accion === "reintentar_envios") { try { return json(await reintentarEnvios(db, "Reintento de envíos", b.paquete_id ? String(b.paquete_id) : undefined, Number(b.limite) || 10)); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     if (b.accion === "importar_entregados") { try { return json(await importarEntregados(db, "Importación de entregados", /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha)) ? String(b.fecha) : hoyPanama())); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
+    if (b.accion === "cron_fotos") { try { return json(await subirFotos(db, "Fotos de entrega a Zoho")); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     if (b.accion === "cron_entregados") { try { return json(await marcarEntregados(db, "Entregas automáticas")); } catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); } }
     // 10-dic (F6): sincronización ligera de paquetes cada 15 min. Si la completa está en curso, no se pisa con ella.
     if (b.accion === "cron_delta") {
