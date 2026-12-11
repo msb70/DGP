@@ -701,7 +701,7 @@ async function subirArchivoZoho(db: any, ruta: string, nombre: string, bytes: Ui
   const { t, api, org } = await token(db);
   const url = `${api}/books/v3${ruta}?organization_id=${encodeURIComponent(org)}`;
   for (let i = 0; i < 4; i++) {
-    const fd = new FormData(); fd.append("attachment", new Blob([bytes], { type: tipo }), nombre); fd.append("can_send_in_mail", "false");
+    const fd = new FormData(); fd.append("attachment", new Blob([bytes as unknown as BlobPart], { type: tipo }), nombre); fd.append("can_send_in_mail", "false");
     const r = await fetch(url, { method: "POST", headers: { Authorization: `Zoho-oauthtoken ${t}` }, body: fd });
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 2000 * (i + 1))); continue; }
     const j = await r.json().catch(() => ({}));
