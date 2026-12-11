@@ -42,12 +42,16 @@ async function fijarPaquete(id) {
 // ===================== F2 · ENCAJAR NUEVOS =====================
 /* Candidatos del día F: elegibles, sin camión, cuya fecha de entrega no es posterior a F y cuya ruta sale F (no retiro).
    «Sale F» = marcada en Rutas de este día (o por su día), o con algún camión de esa ruta el día F que aún se puede cambiar. */
-function encCandidatos(F) {
+/* 11-dic-2026 (Miguel) · otras = true: «Encajar de otras fechas»: paquetes sin camión de OTROS días que podrían ir en los
+   viajes de F: elegibles con fecha de entrega posterior (se adelantan) y diferidos programados a otro día. */
+function encCandidatos(F, otras = false) {
   const conCamion = new Set(encDestinos(F).map(r => r.zona_codigo));
   return S.pedidos.filter(p => {
-    if (p.ruta_id || p.estado !== 'elegible') return false;
-    const fe = fechaEntregaPed(p); if (fe && fe > F) return false;
-    const zc = zonaPed(p); if (!zc) return true;   // sin ruta: se lista en «No cabe» para resolverlo a mano
+    if (p.ruta_id) return false;
+    const fe = fechaEntregaPed(p);
+    if (otras) { if (!((p.estado === 'elegible' && fe && fe > F) || (p.estado === 'diferido' && (p.fecha_programada || '') !== F))) return false; }
+    else { if (p.estado !== 'elegible') return false; if (fe && fe > F) return false; }
+    const zc = zonaPed(p); if (!zc) return !otras;   // sin ruta: se lista en «No cabe» para resolverlo a mano
     const z = zona(zc); return !!z && z.tipo !== 'retiro' && (saleDia(z, F) || conCamion.has(zc));
   });
 }
@@ -58,8 +62,8 @@ const encInicioPlan = F => { const t = encDestinos(F).map(r => r.created_at).fil
 const encEsNuevo = (p, F) => { const t0 = encInicioPlan(F); return !!(t0 && p.created_at && p.created_at > t0); };
 
 /* Calcula dónde va cada paquete. soloIds: limita los candidatos (al aplicar, los que marcó el usuario). */
-function encCalcular(F, soloIds) {
-  let cands = encCandidatos(F); if (soloIds) cands = cands.filter(p => soloIds.has(p.id));
+function encCalcular(F, soloIds, otras = false) {
+  let cands = encCandidatos(F, otras); if (soloIds) cands = cands.filter(p => soloIds.has(p.id));
   cands.sort((a, b) => (+a.prioridad || 3) - (+b.prioridad || 3) || monto(b) - monto(a));   // urgentes y grandes primero
   const viajes = encDestinos(F).map(r => { const base = S.pedidos.filter(p => p.ruta_id === r.id); return { r, v: veh(r.vehiculo_id) || {}, zona: r.zona_codigo || '', base, nuevos: [], t: totalesDe(base) }; });
   const ocup = new Set(S.rutas.filter(r => (r.fecha === F && !CERRADAS.includes(r.estado)) || ocupaVehiculo(r, F)).map(r => r.vehiculo_id));
@@ -86,25 +90,26 @@ function encCalcular(F, soloIds) {
   return { viajes: viajes.filter(x => x.nuevos.length), noCabe, total: cands.length };
 }
 
-function encAbrir() {
+function encAbrir(otras = false) {
+  if (otras !== true) otras = false;   // como onclick llega el evento
   if (!exige('planificar')) return;
   const F = planFecha(); if (F < hoy()) return toast('No se encaja en un día pasado.');
   if (!encDestinos(F).length) return toast('Ese día aún no tiene propuesta: usa «Generar propuesta».');
-  const plan = encCalcular(F);
-  if (!plan.total) return toast('No hay paquetes elegibles sin camión para ese día.');
+  const plan = encCalcular(F, null, otras);
+  if (!plan.total) return toast(otras ? 'No hay paquetes de otras fechas que puedan ir ese día.' : 'No hay paquetes elegibles sin camión para ese día.');
   const nomZ = zc => ((zona(zc) || {}).nombre || zc || '').split(' ·')[0];
   const tardio = p => typeof pdTardio === 'function' && pdTardio(p, F), cerrado = typeof pdCerrado === 'function' && pdCerrado(F);
   const todos = plan.viajes.flatMap(x => x.nuevos), nTard = todos.filter(tardio).length, pideCausa = cerrado || nTard > 0;
   const lleno = (t, v) => `B/. ${fmt(monto(t))} de ${fmt(maximoDe(v))}`;
-  const fila = (p, extra = '') => `<tr><td><input type="checkbox" data-encsel="${p.id}" checked></td><td><b>${esc((cli(p.cliente_id) || {}).nombre || '')}</b> <span class="mini">${esc([paqDe(p), facDe(p)].filter(Boolean).join(' · '))}</span>${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}${encEsNuevo(p, F) ? ' <span class="pill p-info nodot">nuevo</span>' : ''}${tardio(p) ? ' <span class="pill p-warn nodot" title="Entró después de la hora de corte">tardío</span>' : ''}</td><td class="num">B/. ${fmt(monto(p))}</td>${extra}</tr>`;
+  const fila = (p, extra = '') => `<tr><td><input type="checkbox" data-encsel="${p.id}" ${otras ? '' : 'checked'}></td><td><b>${esc((cli(p.cliente_id) || {}).nombre || '')}</b> <span class="mini">${esc([paqDe(p), facDe(p)].filter(Boolean).join(' · '))}</span>${otras ? ` <span class="pill p-warn nodot">${p.estado === 'diferido' ? 'diferido' : 'entrega'} ${esc(fmtFecha(p.fecha_programada || fechaEntregaPed(p) || ''))}</span>` : ''}${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}${encEsNuevo(p, F) ? ' <span class="pill p-info nodot">nuevo</span>' : ''}${tardio(p) ? ' <span class="pill p-warn nodot" title="Entró después de la hora de corte">tardío</span>' : ''}</td><td class="num">B/. ${fmt(monto(p))}</td>${extra}</tr>`;
   const bloque = x => { const antes = x.r ? totalesDe(x.base) : { valor: 0 };
     const tit = x.r ? `${esc(x.r.codigo)} · ${esc(x.v.placa || '')} · ${esc(nomZ(x.zona))}${x.r.estado !== 'simulada' ? ` <span class="pill p-warn nodot">${esc(x.r.estado)}: se avisa al conductor</span>` : ''}` : `Viaje nuevo · ${esc(nomZ(x.zona))} · ${esc(x.v.placa || '')} ${esc(x.v.nombre || tipoVeh(x.v.tipo))}`;
     return `<div style="margin-top:10px"><div><b>${tit}</b> <span class="mini">${x.r ? lleno(antes, x.v) + ' → ' : ''}<b>${lleno(x.t, x.v)}</b></span></div>
       <div class="tw"><table><tbody>${x.nuevos.map(p => fila(p)).join('')}</tbody></table></div></div>`; };
   const exist = plan.viajes.filter(x => x.r), nuevos = plan.viajes.filter(x => !x.r);
   const nEnc = exist.reduce((s, x) => s + x.nuevos.length, 0), nNue = nuevos.reduce((s, x) => s + x.nuevos.length, 0);
-  modal(`<h2 style="margin-bottom:2px">Encajar paquetes nuevos · ${esc(fechaLarga(F))}</h2>
-    <div class="mini">Se meten en los viajes de su ruta que tienen espacio, sin mover nada de lo que ya está asignado. Desmarca lo que no quieras aplicar.</div>
+  modal(`<h2 style="margin-bottom:2px">${otras ? 'Encajar de otras fechas' : 'Encajar paquetes nuevos'} · ${esc(fechaLarga(F))}</h2>
+    <div class="mini">${otras ? 'Paquetes sin camión de otros días (con entrega posterior o diferidos) que caben en los viajes de su ruta de este día. <b>Marca los que quieras adelantar</b>: pasan a este día, sin mover nada de lo ya asignado.' : 'Se meten en los viajes de su ruta que tienen espacio, sin mover nada de lo que ya está asignado. Desmarca lo que no quieras aplicar.'}</div>
     ${exist.length ? `<h3 style="margin:14px 0 0">Se encajan en viajes existentes (${nEnc})</h3>${exist.map(bloque).join('')}` : ''}
     ${nuevos.length ? `<h3 style="margin:14px 0 0">Viajes nuevos (${nNue} ${nNue === 1 ? 'paquete' : 'paquetes'} en ${nuevos.length} ${nuevos.length === 1 ? 'viaje' : 'viajes'})</h3>${nuevos.map(bloque).join('')}` : ''}
     ${plan.noCabe.length ? `<h3 style="margin:14px 0 0">No cabe (${plan.noCabe.length})</h3><div class="mini">Resuélvelos a mano: «Asignar camión…» permite cualquier camión del día, también de otra ruta.</div>
@@ -119,24 +124,24 @@ function encAbrir() {
     if (!sel.size) return formError('enc-err', 'Marca al menos un paquete.');
     const causa = $('enc-causa') ? $('enc-causa').value.trim() : '';
     if ((cerrado || todos.some(p => sel.has(p.id) && tardio(p))) && causa.length < 3) return formError('enc-err', 'Escribe la causa.', 'enc-causa');
-    go.disabled = true; closeModal(); await encAplicar(F, sel, causa);
+    go.disabled = true; closeModal(); await encAplicar(F, sel, causa, otras);
   };
 }
 
-async function encAplicar(F, sel, causa) {
-  const cz = causa ? ` · ${causa}` : '';
+async function encAplicar(F, sel, causa, otras = false) {
+  const cz = (otras ? ' de otras fechas' : '') + (causa ? ` · ${causa}` : '');
   if (!exige('planificar')) return;
   const msg = $('plan-msg'); if (msg) msg.innerHTML = '<div class="note">Encajando paquetes y recalculando las secuencias…</div>';
   try {
     await loadAll();                                   // datos frescos: otro usuario pudo liberar un viaje o asignar un paquete
-    const plan = encCalcular(F, sel);
+    const plan = encCalcular(F, sel, otras); const fp = otras ? { fecha_programada: F } : {};   // adelantados: su fecha pasa a F
     const aplicados = new Set(plan.viajes.flatMap(x => x.nuevos.map(p => p.id)));
     const rechazados = [...sel].filter(id => !aplicados.has(id));
     const publicar = S.rutas.some(r => r.fecha === F && r.estado !== 'simulada' && !CERRADAS.includes(r.estado));
     const creadas = [], tocadas = [];
     for (const x of plan.viajes) {
       if (x.r) {
-        await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: x.r.id, estado: 'planificado', causa: `Encajado en ${x.r.codigo} (encajar nuevos${cz})`, fijado: false })));
+        await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: x.r.id, estado: 'planificado', causa: `Encajado en ${x.r.codigo} (encajar nuevos${cz})`, fijado: false, ...fp })));
         tocadas.push(x.r.id); continue;
       }
       // viaje nuevo: misma forma que los del motor (origen motor, sin fijar)
@@ -145,7 +150,7 @@ async function encAplicar(F, sel, causa) {
       Object.assign(r, totalesDe(x.nuevos)); r._ped = x.nuevos; r.bajo_minimo = cts(r.valor) < cts(r.minimo);
       await secuenciar(r); const paradas = r._stops; const { _ped, _stops, _serv, _km0, _km1, ...row } = r;
       await DB.insert('rutas', [row]); await DB.insert('paradas', paradas.map(s => Object.assign({ ruta_id: r.id }, s)));
-      await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: r.id, estado: 'planificado', causa: `Encajado en el viaje nuevo ${r.codigo} con ${v.placa} (encajar nuevos${cz})`, fijado: false })));
+      await actualizarEnLote('pedidos', x.nuevos.map(p => ({ id: p.id, ruta_id: r.id, estado: 'planificado', causa: `Encajado en el viaje nuevo ${r.codigo} con ${v.placa} (encajar nuevos${cz})`, fijado: false, ...fp })));
       creadas.push(r);
     }
     await loadAll();
@@ -160,7 +165,7 @@ async function encAplicar(F, sel, causa) {
     }
     if (publicar) { await loadAll(); for (const c of creadas) { const rr = S.rutas.find(x => x.id === c.id); if (!rr) continue; await generarDocsRuta(rr); if (typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(rr.id, c._ped.map(p => p.numero_factura || p.numero_so).join(', ')); } }
     const nA = aplicados.size;
-    await DB.audit('rutas', 'encajar_nuevos', `${fmtFecha(F)}: ${nA} paquete(s) encajados · ${plan.viajes.filter(x => x.r).map(x => `${x.r.codigo} +${x.nuevos.length}`).join(', ') || 'ninguno en viajes existentes'}${creadas.length ? ` · viajes nuevos: ${creadas.map(r => r.codigo).join(', ')}` : ''}${rechazados.length ? ` · ${rechazados.length} no aplicados (cambió el estado o ya no cabían)` : ''}${causa ? ` · causa: ${causa}` : ''}`, ACTOR, false);
+    await DB.audit('rutas', 'encajar_nuevos', `${fmtFecha(F)}${otras ? ' (de otras fechas)' : ''}: ${nA} paquete(s) encajados · ${plan.viajes.filter(x => x.r).map(x => `${x.r.codigo} +${x.nuevos.length}`).join(', ') || 'ninguno en viajes existentes'}${creadas.length ? ` · viajes nuevos: ${creadas.map(r => r.codigo).join(', ')}` : ''}${rechazados.length ? ` · ${rechazados.length} no aplicados (cambió el estado o ya no cabían)` : ''}${causa ? ` · causa: ${causa}` : ''}`, ACTOR, false);
     if (msg) msg.innerHTML = `<div class="note">Encajados ${nA} paquete(s)${creadas.length ? ` · ${creadas.length} viaje(s) nuevo(s): ${esc(creadas.map(r => r.codigo).join(', '))}` : ''}${rechazados.length ? ` · <b>${rechazados.length} no se aplicaron</b>: alguien los asignó o liberó su viaje mientras tanto, o ya no cabían. Revisa «Elegibles sin camión».` : ''}</div>`;
     toast(`Encajados ${nA} paquete(s)`);
   } catch (e) { if (msg) msg.innerHTML = ''; toast('No se pudo encajar: ' + (e.message || e)); }
@@ -208,7 +213,9 @@ function encPendientes() {
 function encRender() {
   const F = planFecha(), b = $('b-encajar'), av = $('enc-aviso');
   const hay = F >= hoy() && encDestinos(F).length > 0, n = hay ? encCandidatos(F).length : 0;
-  if (b) { b.hidden = !(hay && n && puede('planificar')); b.textContent = `Encajar nuevos (${n})`; if (!b.dataset.ok) { b.dataset.ok = 1; b.onclick = encAbrir; } }
+  if (b) { b.hidden = !(hay && n && puede('planificar')); b.textContent = `Encajar nuevos (${n})`; if (!b.dataset.ok) { b.dataset.ok = 1; b.onclick = () => encAbrir(false); } }
+  const bo = $('b-encajar-otras'), no = hay ? encCandidatos(F, true).length : 0;   // 11-dic-2026: de otras fechas
+  if (bo) { bo.hidden = !(hay && no && puede('planificar')); bo.textContent = `Encajar de otras fechas (${no})`; if (!bo.dataset.ok) { bo.dataset.ok = 1; bo.onclick = () => encAbrir(true); } }
   if (av) {
     const nN = hay ? encCandidatos(F).filter(p => encEsNuevo(p, F)).length : 0;
     av.innerHTML = hay && n && puede('planificar') ? `<div class="alert info" style="margin-top:8px"><span class="dot"></span><div><b>${n} ${n === 1 ? 'paquete elegible' : 'paquetes elegibles'} sin camión para el ${esc(fmtFecha(F))}</b>${nN ? ` · ${nN} llegaron después de crear la propuesta` : ''}<div class="mini">«Encajar nuevos» los mete en los viajes de su ruta con espacio sin mover lo ya asignado. ${typeof pdCerrado === 'function' && pdCerrado(F) ? 'El plan está cerrado: encajar pide causa.' : '«Generar propuesta» reparte de nuevo todo lo que no esté fijado.'}</div></div></div>` : '';
