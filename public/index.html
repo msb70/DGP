@@ -31,6 +31,7 @@
       <button data-v="conductores"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="7" r="4"/><path d="M2 21v-1a7 7 0 0 1 11-5.7"/><path d="M16 15h6M19 12l3 3-3 3"/></svg>Cambio de conductor</button>
       <button data-v="cobros"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 10v4M18 10v4"/></svg>Cobros en ruta</button>
       <button data-v="costos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M7 8h7a3 3 0 010 6H8a3 3 0 000 6h9"/></svg>Costos y flota</button>
+      <button data-v="reportes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Reportes</button>
       <button data-v="incent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="5"/><path d="M8.5 12.5L7 22l5-3 5 3-1.5-9.5"/></svg>Incentivos</button>
       <button data-v="avisos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg>Avisos <span class="n" id="n-avisos">0</span></button>
       <button data-v="reglas"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="7" cy="18" r="2" fill="currentColor"/></svg>Reglas y auditoría</button>
@@ -123,6 +124,13 @@
       <div class="grid g2">
         <div class="card"><div class="hd"><h2>Paquetes firmados por ruta</h2></div><div id="gd-rutas" class="stack"></div></div>
         <div class="card"><div class="hd"><h2>Actas de entrega</h2></div><div class="tw"><table><thead><tr><th>Acta</th><th>Hora</th><th>Entrega</th><th>Recibe</th><th class="num">Paquetes</th><th>Rutas</th><th></th></tr></thead><tbody id="gd-actas"></tbody></table></div></div>
+      </div>
+    </section>
+
+    <!-- REPORTES (11-dic-2026) -->
+    <section class="view" id="v-reportes">
+      <div class="card"><div class="hd"><div><h2>Envíos realizados a clientes</h2><div class="sub">Una fila por visita (viaje y cliente). Pulsa una fila para ver los paquetes, la firma de aceptación y las fotos.</div></div></div>
+        <div id="rp-box"></div>
       </div>
     </section>
 
@@ -282,10 +290,11 @@
 <script src="js/geo.js?v=3.1"></script>
 <script src="js/ai.js?v=3.1-r1208b"></script>
 <script src="js/busy.js?v=3.1"></script>
-<script src="js/app.js?v=3.69-r1211"></script>
+<script src="js/app.js?v=3.70-r1211"></script>
 <script src="js/diferidos.js?v=1.1"></script>
 <script src="js/zohoboton.js?v=1.2"></script>
 <script src="js/flota.js?v=3.11-r1211"></script>
+<script src="js/reportes.js?v=1.0-r1211"></script>
 <script src="js/rutas.js?v=1.0-r1208b"></script>
 <script src="js/salida.js?v=3.15-r1209"></script>
 <script src="js/manifdia.js?v=2.4-r1211"></script>
