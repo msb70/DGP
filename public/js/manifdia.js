@@ -218,7 +218,7 @@ async function mdAvisarAdicional(rutaId, factura) {
 /* Todo el manifiesto del día sale en horizontal (sin «páginas con nombre»: en Chrome generaban una primera página en blanco). */
 function mdPrint(html) {
   let st = document.getElementById('md-page'); if (!st) { st = document.createElement('style'); st.id = 'md-page'; document.head.appendChild(st); }
-  st.textContent = '@media print{@page{size:letter landscape;margin:10mm}}';
+  st.textContent = '@media print{@page{size:letter landscape;margin:10mm}@page vert{size:letter portrait;margin:10mm}.pp.md.cam{page:vert}}';   // 11-dic (Miguel): el manifiesto por camión sale vertical
   const fin = () => { st.textContent = ''; window.removeEventListener('afterprint', fin); }; window.addEventListener('afterprint', fin);
   imprimir(html);
 }
@@ -245,7 +245,7 @@ function mdHtmlCamion(c, a = null) {
     .map(p => ({ cli: (cli(p.cliente_id) || {}).nombre || '—', fac: p.numero_factura || mdFac(p) || p.numero_so || '' }));
   // 11-dic (Miguel): todo el encabezado en la franja de color (con ruta y armador), sin montos ni bloque aparte
   const rutasTxt = c.rutas.map(r => `${esc(r.codigo)} ${esc(r.color_nombre || zona(r.zona_codigo).nombre || '')} (${facsRuta(r).length} paq.)`).join(' · ');
-  return `<div class="pp md"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(c.v.placa || '—')}</div>${adic ? `MANIFIESTO ADICIONAL #${a.numero}` : hayAdic ? 'Manifiesto principal' : 'Manifiesto por camión'} · Entrega <b>${esc(mdFechaTxt(MD.fecha))}</b> · ${esc(c.v.nombre || '')}<br>${varios ? 'Rutas' : 'Ruta'}: <b>${rutasTxt}</b></div><div style="text-align:right"><div class="big">${mdN(K.total)}</div>${K.filas.length} SKUs · ${K.paquetes} paquetes · ${K.facturas} facturas · ${c.rutas.length} ${varios ? 'viajes' : 'viaje'}<br>Conductor: <b>${esc(mdConductores(c) || 'sin conductor')}</b> · Armador: <b>${esc((arm || {}).armador || '—')}</b></div></div>
+  return `<div class="pp md cam"><div class="band" style="background:${col};${txt}"><div><div class="big">${esc(c.v.placa || '—')}</div>${adic ? `MANIFIESTO ADICIONAL #${a.numero}` : hayAdic ? 'Manifiesto principal' : 'Manifiesto por camión'} · Entrega <b>${esc(mdFechaTxt(MD.fecha))}</b> · ${esc(c.v.nombre || '')}<br>${varios ? 'Rutas' : 'Ruta'}: <b>${rutasTxt}</b></div><div style="text-align:right"><div class="big">${mdN(K.total)}</div>${K.filas.length} SKUs · ${K.paquetes} paquetes · ${K.facturas} facturas · ${c.rutas.length} ${varios ? 'viajes' : 'viaje'}<br>Conductor: <b>${esc(mdConductores(c) || 'sin conductor')}</b> · Armador: <b>${esc((arm || {}).armador || '—')}</b></div></div>
    <table>${mdColgroup([...(U ? [6] : []), null, ...(varios ? c.rutas.map(() => Math.min(8, 30 / c.rutas.length)) : []), 8, 7])}<thead><tr>${U ? '<th>Ubic.</th>' : ''}<th>Artículo</th>${varios ? c.rutas.map(r => `<th class="n">${esc(r.codigo)}</th>`).join('') : ''}<th class="n">Total</th><th>Sacado</th></tr></thead>
    <tbody>${K.filas.map(x => `<tr>${U ? `<td>${esc(x.a.ubicacion || '')}</td>` : ''}<td>${esc(x.a.nombre || x.sku || '')}</td>${varios ? c.rutas.map(r => `<td class="n">${x.por[r.id] ? mdN(x.por[r.id]) : ''}</td>`).join('') : ''}<td class="n"><b>${mdN(x.total)}</b></td><td class="ck"><span class="chk"></span></td></tr>`).join('')}</tbody>
    <tfoot><tr><td colspan="${U ? 2 : 1}">Total</td>${varios ? c.rutas.map(r => `<td class="n">${mdN(K.porCol[r.id] || 0)}</td>`).join('') : ''}<td class="n">${mdN(K.total)}</td><td></td></tr></tfoot></table>
