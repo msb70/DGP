@@ -698,7 +698,11 @@ async function crearDevoluciones(db: any, actor: string, recId: string) {
   if (PROD() !== "inventory") throw new Error("Las devoluciones de venta se crean en Zoho Inventory y la conexión está en modo solo Books");
   const { data: rec } = await db.from("recepciones").select("id,ruta_id,ruta_codigo,ruta_fecha,devoluciones").eq("id", recId).maybeSingle();
   if (!rec) throw new Error("Recepción no encontrada");
-  const devs = (rec.devoluciones || []).filter((d: any) => Number(d.recibido) > 0);
+  // 11-dic-2026: lo que vuelve de un paquete NO ENTREGADO no es una devolución de venta (en Zoho nunca se entregó): no se envía.
+  // Se reconoce por la marca de la recepción o, en recepciones anteriores, por la parada no entregada del viaje.
+  const { data: noEnt } = await db.from("paradas").select("pedido_id").eq("ruta_id", rec.ruta_id).eq("estado", "no_entregada");
+  const sinEntregar = new Set((noEnt || []).map((x: any) => x.pedido_id).filter(Boolean));
+  const devs = (rec.devoluciones || []).filter((d: any) => Number(d.recibido) > 0 && !d.no_entregado && !(d.pedido_id && sinEntregar.has(d.pedido_id)));
   if (!devs.length) return { ok: true, creadas: 0, mensaje: "La recepción no tiene mercancía devuelta" };
   const { data: peds } = await db.from("pedidos").select("id,numero_factura,numero_so,zoho_salesorder_id,ruta_id").eq("ruta_id", rec.ruta_id);
   const { data: hechas } = await db.from("devoluciones_zoho").select("*").eq("recepcion_id", rec.id);
