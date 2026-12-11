@@ -219,7 +219,8 @@ await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adic
   // 7-dic: cada camión muestra conductor y monto en dólares (pantalla, manifiesto por camión y total)
   const mm = await admin.evaluate(vid => { const c = mdCamiones(MD.fecha).find(x => x.id === vid); const usd = mdUsd(mdValor(c)); return { usd, cond: mdConductores(c), pant: document.getElementById('md-cams').textContent, cam: mdHtmlCamion(c), tot: mdHtmlTotal([c]) }; }, vid);
   assert(/Monto \$/.test(mm.pant) && mm.pant.includes(mm.usd), 'la pantalla no muestra el monto $ del camión');
-  assert(mm.cam.includes(mm.usd) && mm.cam.includes(mm.cond), 'el manifiesto por camión no trae monto $ y conductor');
+  // 11-dic-2026 (Miguel): el manifiesto por camión va sin montos, con todo en la franja (conductor, armador, ruta) y sin columna SKU
+  assert(!mm.cam.includes(mm.usd) && mm.cam.includes(mm.cond) && mm.cam.includes('Armador:') && !/<th>SKU<\/th>/.test(mm.cam), 'el manifiesto por camión debe ir sin monto $ y con conductor y armador en la franja, sin columna SKU');
   assert(mm.tot.includes(mm.usd) && mm.tot.includes(mm.cond), 'el manifiesto total no trae monto $ y conductor por camión');
   await admin.selectOption(`[data-mdarm="${vid}"]`, 'Marta Rojas');
   await hasta(() => sql(`select armador||'|'||numero from armados where vehiculo_id='${vid}'`) === 'Marta Rojas|1', 15000, 'armador principal no asignado');
@@ -429,7 +430,7 @@ await prueba('Zoho: sincroniza clientes, artículos y órdenes de venta', async 
   // 16-nov-2026: ruta preestablecida y dirección de envío de la orden (geocodificada al importar)
   assert(sql(`select zona_codigo||'|'||ruta_zoho||'|'||direccion_entrega||'|'||(entrega_lat is not null)||'|'||entrega_geo_estado from pedidos where zoho_salesorder_id='5001'`) === 'R8|Ruta 8 Viernes Penonomé Antón Rio Hato|Vía Interamericana, Penonomé, Coclé|true|automatica', 'ruta o dirección de la orden: ' + sql(`select zona_codigo||'|'||coalesce(ruta_zoho,'')||'|'||coalesce(direccion_entrega,'')||'|'||coalesce(entrega_geo_estado,'') from pedidos where zoho_salesorder_id='5001'`));
   assert(sql(`select count(*)||'|'||min(clave)||'|'||min(atencion) from cliente_direcciones d join clientes c on c.id=d.cliente_id where c.zoho_contact_id='9001'`) === '1|z:A77|Supermercado Zoho Uno Sucursal Penonomé', 'dirección del cliente no guardada');
-  await hasta(() => sql(`select coalesce(estado,'') from sync_log where entidad='pedidos' order by id desc limit 1`) !== '', 30000, 'la sincronización de pedidos no terminó');
+  await hasta(() => !['', 'en_curso'].includes(sql(`select coalesce(estado,'') from sync_log where entidad='pedidos' order by id desc limit 1`)), 30000, 'la sincronización de pedidos no terminó');   // 11-dic: «en_curso» aún no terminó (fallo intermitente)
   assert(sql(`select estado from sync_log where entidad='pedidos' order by id desc limit 1`) === 'parcial', 'el pedido con cliente desconocido debe dejar el lote como parcial: ' + sql(`select estado||' '||coalesce(detalle::text,'') from sync_log where entidad='pedidos' order by id desc limit 1`).slice(0, 900));
   // repetir la sincronización no duplica
   await admin.click('[data-sync=sync_pedidos]'); await espera(3000); assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5001'`) === '1', 'duplicó el pedido');
