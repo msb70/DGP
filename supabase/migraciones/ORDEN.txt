@@ -48,3 +48,4 @@
 2026-12-11b_recepcion_libera_no_entregados.sql
 2026-12-11c_reporte_envios.sql
 2026-12-11d_capota_instalacion_fijos.sql
+2026-12-11e_fotos_entrega_zoho.sql
