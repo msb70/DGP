@@ -379,24 +379,45 @@ function editarVehiculo(id) {
       ${nu('odometro_km', 'Odómetro (km)')}${tx('panapass_tag', 'Panapass')}
       ${tx('mes_placa', 'Mes de la placa')}${tx('municipio', 'Municipio')}
     </div>
+    <h3 style="margin:14px 0 4px">Reglas de carga</h3>
+    <div class="mini" style="margin-bottom:6px">Capota baja: los pedidos con «Capota Baja» en Zoho solo van en vehículos de tipo «Panel capota baja».</div>
+    <label class="mini" style="display:block"><input type="checkbox" id="ve-prioriza_instalacion" ${v.prioriza_instalacion ? 'checked' : ''}> Toma primero los pedidos con «Instalación» (dispensadores)</label>
+    <div class="mini" style="margin-top:8px"><b>Clientes fijos</b> · van primero en este vehículo (un viaje al día: el grupo de rutas donde más suman)</div>
+    <div id="ve-fijos" class="row" style="gap:6px;flex-wrap:wrap;margin:4px 0"></div>
+    <div class="row" style="gap:6px"><input id="ve-fijo-busca" list="ve-fijo-dl" placeholder="Escribe el nombre del cliente y pulsa Agregar" style="flex:1"><datalist id="ve-fijo-dl">${S.clientes.slice().sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es')).map(c => `<option value="${esc(c.nombre || '')}">`).join('')}</datalist><button class="btn sec xs" id="ve-fijo-add">Agregar</button></div>
+    <div class="grid g2" style="gap:10px;margin-top:8px">
+      <label class="mini" style="display:block;padding-top:6px"><input type="checkbox" id="ve-fijos_sin_maximo" ${v.fijos_sin_maximo ? 'checked' : ''}> Los clientes fijos no respetan el monto máximo</label>
+      ${tx('rutas_juntas', 'Rutas que puede juntar en un viaje', 'R1+R2 (varios grupos: R1+R2, R3+R4)')}
+      ${nu('relleno_hasta', 'Completar con otros pedidos hasta (B/.) · vacío = su máximo')}
+    </div>
     <div class="form-err" id="ve-err" hidden></div>
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="ve-ok">Guardar</button></div>`);
+  let fijos = Array.isArray(v.clientes_fijos) ? v.clientes_fijos.slice() : [];
+  const pintaFijos = () => { $('ve-fijos').innerHTML = fijos.map(id => `<span class="pill p-info nodot">${esc((cli(id) || {}).nombre || id)} <a href="#" data-vefq="${id}" title="Quitar">✕</a></span>`).join('') || '<span class="mini">Ninguno</span>';
+    document.querySelectorAll('[data-vefq]').forEach(a => a.onclick = e => { e.preventDefault(); fijos = fijos.filter(x => x !== a.dataset.vefq); pintaFijos(); }); };
+  pintaFijos();
+  $('ve-fijo-add').onclick = () => { const n = $('ve-fijo-busca').value.trim(); const c = S.clientes.find(x => (x.nombre || '') === n) || S.clientes.find(x => (x.nombre || '').toLowerCase() === n.toLowerCase());
+    if (!c) return toast('Elige un cliente de la lista'); if (!fijos.includes(c.id)) fijos.push(c.id); $('ve-fijo-busca').value = ''; pintaFijos(); };
   $('ve-ok').onclick = async () => {
     const t = k => { const x = ($('ve-' + k).value || '').trim(); return x || null; };
     const n = k => { const x = $('ve-' + k).value; return x === '' ? null : +x; };
     const nv = { nombre: t('nombre'), tipo: $('ve-tipo').value, activo: $('ve-activo').checked, ayudante: t('ayudante'), color_nombre: t('color_nombre'), combustible: t('combustible'),
       panapass_tag: t('panapass_tag'), mes_placa: t('mes_placa'), municipio: t('municipio'),
       min_valor: n('min_valor'), cap_valor: n('cap_valor'), cap_cajas: n('cap_cajas'), cap_peso_kg: n('cap_peso_kg'), cap_volumen_m3: n('cap_volumen_m3'), cap_posiciones: n('cap_posiciones'),
-      anio: n('anio'), km_por_litro: n('km_por_litro'), costo_km: n('costo_km'), odometro_km: n('odometro_km') };
+      anio: n('anio'), km_por_litro: n('km_por_litro'), costo_km: n('costo_km'), odometro_km: n('odometro_km'),
+      relleno_hasta: n('relleno_hasta'), prioriza_instalacion: $('ve-prioriza_instalacion').checked, fijos_sin_maximo: $('ve-fijos_sin_maximo').checked, clientes_fijos: fijos,
+      rutas_juntas: (t('rutas_juntas') || '').toUpperCase().replace(/\s+/g, '') || null };
+    if (nv.rutas_juntas && !/^R\d+(\+R\d+)+(,R\d+(\+R\d+)+)*$/.test(nv.rutas_juntas)) return formError('ve-err', 'Rutas que puede juntar: usa el formato R1+R2 (varios grupos separados por coma).', 've-rutas_juntas');
     if (!nv.nombre) return formError('ve-err', 'Escribe el nombre o modelo.', 've-nombre');
-    for (const k of ['min_valor', 'cap_valor', 'cap_cajas', 'cap_peso_kg', 'cap_volumen_m3', 'cap_posiciones', 'anio', 'km_por_litro', 'costo_km', 'odometro_km']) if (nv[k] != null && (isNaN(nv[k]) || nv[k] < 0)) return formError('ve-err', 'Ningún número puede ser negativo.', 've-' + k);
+    for (const k of ['relleno_hasta', 'min_valor', 'cap_valor', 'cap_cajas', 'cap_peso_kg', 'cap_volumen_m3', 'cap_posiciones', 'anio', 'km_por_litro', 'costo_km', 'odometro_km']) if (nv[k] != null && (isNaN(nv[k]) || nv[k] < 0)) return formError('ve-err', 'Ningún número puede ser negativo.', 've-' + k);
     if (nv.cap_valor != null && nv.cap_valor <= 0) return formError('ve-err', 'El monto máximo debe ser mayor que cero (vacío = regla general).', 've-cap_valor');
     const mx = nv.cap_valor ?? maximoDe(Object.assign({}, v, nv, { cap_valor: null })), mn = nv.min_valor ?? minimoDe(Object.assign({}, v, nv, { min_valor: null }));
     if (mx && mn > mx) return formError('ve-err', `El mínimo (B/. ${fmt(mn)}) no puede ser mayor que el máximo (B/. ${fmt(mx)}).`, 've-min_valor');
     ['cap_cajas', 'cap_posiciones', 'anio'].forEach(k => { if (nv[k] != null) nv[k] = Math.round(nv[k]); });
     try {
       if (id) {
-        const cambios = Object.keys(nv).filter(k => String(v[k] ?? '') !== String(nv[k] ?? '')).map(k => `${k}: ${v[k] ?? '—'} → ${nv[k] ?? '—'}`);
+        const txt = (k, x) => k === 'clientes_fijos' ? (x || []).map(id => (cli(id) || {}).nombre || id).join(', ') || '—' : x ?? '—';
+        const cambios = Object.keys(nv).filter(k => JSON.stringify(v[k] ?? (k === 'clientes_fijos' ? [] : null)) !== JSON.stringify(nv[k] ?? (k === 'clientes_fijos' ? [] : null)) && String(v[k] ?? '') !== String(nv[k] ?? '')).map(k => `${k}: ${txt(k, v[k])} → ${txt(k, nv[k])}`);
         if (!cambios.length) { closeModal(); return; }
         const r = await DB.update('vehiculos', { id }, nv); if (DB.getMode() === 'supabase' && (!r || !r.length)) throw new Error('la base no aceptó el cambio');
         await DB.audit('vehiculos', 'edicion', `${v.placa}: ${cambios.join(' · ')}`, ACTOR, false, id);

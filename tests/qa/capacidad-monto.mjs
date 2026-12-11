@@ -12,7 +12,7 @@ const assert = (c, m) => { if (!c) throw Error(m); };
 
 // ---- piezas reales del código ----
 const linea = (src, re) => { const l = src.split('\n').find(x => re.test(x)); if (!l) throw Error('no encontrado ' + re); return l; };
-const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'fmtFecha', 'rutasDiaSel', 'rutasDiaGuardar', 'saleDiaPorRegla', 'saleDia', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS', 'esViajeManualCausa', 'esViajeManual', 'viajeFijado', 'pedFijado'];   // +F1 (10-dic-2026)
+const consts = ['fmt', 'f1', 'cli', 'veh', 'zona', 'zonaPed', 'dst', 'DIAS', 'diasTxt', 'diaIso', 'planFecha', 'fechaEntregaPed', 'ocupaVehiculo', 'fechaLarga', 'fmtFecha', 'rutasDiaSel', 'rutasDiaGuardar', 'saleDiaPorRegla', 'saleDia', 'minimoDe', 'maximoDe', 'cts', 'neto', 'monto', 'tipoVeh', 'QN', 'ordenPedidos', 'CERRADAS', 'esViajeManualCausa', 'esViajeManual', 'viajeFijado', 'pedFijado', 'aptoVeh'];   // +F1 (10-dic-2026)
 const piezas = consts.map(n => linea(app, new RegExp(`^const ${n} = `)));
 piezas.push(linea(app, /^function cabe\(/), linea(app, /^function totalesDe\(/), linea(app, /^function sugerenciaAnexo\(/));
 piezas.push(app.slice(app.indexOf('const prefijoViaje ='), app.indexOf('const claroHex =')));   // código del viaje (7R-01)
@@ -59,7 +59,7 @@ await test('cabe(): límite exacto en céntimos y exceso por un céntimo', () =>
   assert(ctx.cabe({ valor: 3499.9 }, v, { valor: 0.1 }).valor === true, '0,1 + 3.499,9 = 3.500 rechazado (coma flotante)');
   assert(ctx.cabe({ valor: 3499.99 }, v, { valor: 0.02 }).valor === false, 'exceso de 1 céntimo aceptado');
   assert(ctx.cabe({ valor: 0 }, v, { valor: 1, cajas: 9999, peso_kg: 99999, volumen_m3: 999 }).valor === true, 'cajas/peso/volumen todavía limitan');
-  assert(Object.keys(ctx.cabe({ valor: 0 }, v, { valor: 1 })).join() === 'valor', 'cabe() debe medir solo monto');
+  assert(Object.keys(ctx.cabe({ valor: 0 }, v, { valor: 1 })).join() === 'valor,capota', 'cabe() debe medir solo monto (y la capota baja desde el 11-dic)');
 });
 await test('Simulación: fracción de llenado = monto / máximo', () => {
   const { ctx } = motor({ vehiculos: [], pedidos: [] });
@@ -224,6 +224,59 @@ await test('F4: la propuesta deja libre el margen de reserva (10 %) y un paquete
   for (const r of db.rutas) { const solo = db.pedidos.filter(u => [].concat(u.id).length && u.ruta_id === r.id).flatMap(u => [].concat(u.id)).length === 1;
     assert(solo || r.valor <= max(r) * 0.9 + 0.01, `${r.codigo} lleva B/. ${r.valor} de ${max(r)} (más del 90 %)`); }
   assert(db.rutas.some(r => r.zona_codigo === 'R2' && r.valor === 3400), 'el paquete de B/. 3.400 (97 % de un panel) quedó fuera');
+});
+
+// 11-dic-2026 (DGP): capota baja, clientes fijos del Isuzu y prioridad de instalación
+const rutaDe = (db, id) => { const u = db.pedidos.filter(u => [].concat(u.id).includes(id) && 'ruta_id' in u).pop(); return u && db.rutas.find(r => r.id === u.ruta_id); };
+const estadoDe = (db, id) => { const u = db.pedidos.filter(u => [].concat(u.id).includes(id) && 'estado' in u).pop(); return u && u.estado; };
+await test('Capota baja: el pedido marcado solo va en un panel de capota baja', async () => {
+  const cap = ped(500, 'R1', { capota_baja: true }); const pedidos = [...Array(8)].map(() => ped(800)).concat([cap]);
+  const flota = flotaDGP(); const { ctx, db } = motor({ vehiculos: flota, pedidos }); await ctx.planificar();
+  const r = rutaDe(db, cap.id); assert(r, 'el pedido de capota baja quedó sin viaje');
+  assert(flota.find(v => v.id === r.vehiculo_id).tipo === 'panel_baja', `fue en ${flota.find(v => v.id === r.vehiculo_id).placa} (no es capota baja)`);
+});
+await test('Capota baja: sin panel de capota baja libre queda en excepción (no diferido)', async () => {
+  const cap = ped(500, 'R1', { capota_baja: true }); const pedidos = [ped(900), cap];
+  const flota = flotaDGP().filter(v => v.tipo !== 'panel_baja'); const { ctx, db } = motor({ vehiculos: flota, pedidos }); await ctx.planificar();
+  assert(!rutaDe(db, cap.id), 'el pedido de capota baja se subió a un vehículo de capota alta');
+  assert(estadoDe(db, cap.id) === 'en_excepcion', 'debía quedar en excepción: ' + estadoDe(db, cap.id));
+});
+await test('Isuzu: clientes fijos de R1+R2 en un solo viaje, sin máximo', async () => {
+  const flota = flotaDGP(); Object.assign(flota[0], { clientes_fijos: ['sysco', 'femsa'], fijos_sin_maximo: true, rutas_juntas: 'R1+R2' });
+  const sysco = ped(10000, 'R2', { cliente_id: 'sysco' }), femsa = ped(1000, 'R1', { cliente_id: 'femsa' });
+  const pedidos = [sysco, femsa, ...[...Array(4)].map(() => ped(700))];
+  const { ctx, db } = motor({ vehiculos: flota, pedidos }); await ctx.planificar();
+  const r1 = rutaDe(db, sysco.id), r2 = rutaDe(db, femsa.id);
+  assert(r1 && r2 && r1 === r2 && r1.vehiculo_id === 'v1', 'Sysco y FEMSA no van juntos en el Isuzu');
+  assert(Math.round(r1.valor) === 11000, 'el Isuzu debía llevar B/. 11.000 (sin máximo para fijos) y lleva ' + r1.valor);
+});
+await test('Isuzu: con poca carga fija se completa hasta su máximo con pedidos de sus rutas', async () => {
+  const flota = flotaDGP(); Object.assign(flota[0], { clientes_fijos: ['femsa'], fijos_sin_maximo: true, rutas_juntas: 'R1+R2' });
+  const femsa = ped(1000, 'R1', { cliente_id: 'femsa' }); const pedidos = [femsa, ...[...Array(6)].map(() => ped(1000)), ped(1000, 'R2'), ped(1000, 'R2'), ped(1000, 'R2')];
+  const { ctx, db } = motor({ vehiculos: flota, pedidos }); await ctx.planificar();
+  const r = rutaDe(db, femsa.id); assert(r && r.vehiculo_id === 'v1', 'FEMSA no fue en el Isuzu');
+  assert(r.valor <= 8000 + 0.01 && r.valor >= 7000, 'el Isuzu debía completarse hasta ~8.000 y lleva ' + r.valor);
+});
+await test('Isuzu: con máximo 15.000 el relleno se detiene en su tope de 8.000', async () => {
+  const flota = flotaDGP(); Object.assign(flota[0], { cap_valor: 15000, relleno_hasta: 8000, clientes_fijos: ['femsa'], fijos_sin_maximo: true, rutas_juntas: 'R1+R2' });
+  const femsa = ped(1000, 'R1', { cliente_id: 'femsa' }); const pedidos = [femsa, ...[...Array(12)].map(() => ped(1000))];
+  const { ctx, db } = motor({ vehiculos: flota, pedidos }); await ctx.planificar();
+  const r = rutaDe(db, femsa.id); assert(r && r.vehiculo_id === 'v1' && r.valor <= 8000.01 && r.valor >= 7000, 'el Isuzu debía completarse hasta 8.000 y lleva ' + (r && r.valor));
+});
+await test('Isuzu: con fijos en rutas distintas lleva el grupo de mayor carga; el otro va en otro camión', async () => {
+  const flota = flotaDGP(); Object.assign(flota[0], { clientes_fijos: ['acp', 'sysco'], fijos_sin_maximo: true, rutas_juntas: null });
+  const acp = ped(3000, 'R1', { cliente_id: 'acp' }), sysco = ped(9000, 'R2', { cliente_id: 'sysco' });
+  const { ctx, db } = motor({ vehiculos: flota, pedidos: [acp, sysco] }); await ctx.planificar();
+  assert((rutaDe(db, sysco.id) || {}).vehiculo_id === 'v1', 'Sysco (mayor carga) no fue en el Isuzu');
+  const ra = rutaDe(db, acp.id); assert(ra && ra.vehiculo_id !== 'v1', 'ACP debía ir en otro camión');
+});
+await test('Forthing: toma primero los pedidos con instalación de la ruta donde más suman', async () => {
+  const flota = flotaDGP().concat([{ id: 'v5', placa: 'DI5594', tipo: 'panel_baja', cap_valor: 2500, min_valor: 1100, prioriza_instalacion: true }]);
+  const i1 = ped(600, 'R2', { instalacion: true }), i2 = ped(500, 'R2', { instalacion: true });
+  const pedidos = [i1, i2, ...[...Array(6)].map(() => ped(900)), ped(800, 'R2'), ped(700, 'R2')];
+  const { ctx, db } = motor({ vehiculos: flota, pedidos }); await ctx.planificar();
+  assert((rutaDe(db, i1.id) || {}).vehiculo_id === 'v5' && (rutaDe(db, i2.id) || {}).vehiculo_id === 'v5', 'los pedidos con instalación no fueron en la Forthing');
+  assert(rutaDe(db, i1.id).valor <= 2500 + 0.01, 'la Forthing pasó su máximo');
 });
 
 for (const r of results) console.log((r.ok ? 'PASS ' : 'FAIL ') + r.name + (r.error ? ' — ' + r.error : ''));

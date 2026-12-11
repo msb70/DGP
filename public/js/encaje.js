@@ -74,7 +74,7 @@ function encCalcular(F, soloIds, otras = false) {
     pend.splice(pend.indexOf(p), 1);
     const zc = zonaPed(p);
     if (!zc) { noCabe.push({ p, motivo: 'no tiene ruta de Zoho' }); continue; }
-    const opts = viajes.filter(x => x.zona === zc && cabe(x.t, x.v, p).valor);
+    const opts = viajes.filter(x => x.zona === zc && cabe(x.t, x.v, p).valor && aptoVeh(x.v, p));   // 11-dic: capota baja solo en panel de capota baja
     if (opts.length) {   // el que queda más justo (best fit): no se fragmenta el espacio libre
       const x = opts.sort((a, b) => (maximoDe(a.v) - monto(a.t)) - (maximoDe(b.v) - monto(b.t)))[0];
       x.nuevos.push(p); x.t = totalesDe(x.base.concat(x.nuevos)); continue;
@@ -82,8 +82,8 @@ function encCalcular(F, soloIds, otras = false) {
     if (!flota.some(v => cts(monto(p)) <= cts(maximoDe(v)))) { noCabe.push({ p, motivo: `la orden suma B/. ${fmt(monto(p))} y supera el máximo de cualquier camión seleccionado` }); continue; }
     // viaje nuevo: el vehículo libre más pequeño que lleve lo que falta de esa ruta; si ninguno, el más pequeño que lleve este paquete
     const resto = totalesDe([p, ...pend.filter(q => zonaPed(q) === zc)]);
-    const v = libres.find(w => cts(monto(resto)) <= cts(maximoDe(w))) || libres.find(w => cts(monto(p)) <= cts(maximoDe(w)));
-    if (!v) { noCabe.push({ p, motivo: 'sus camiones del día van llenos y no queda un vehículo libre seleccionado' }); continue; }
+    const v = libres.find(w => aptoVeh(w, p) && cts(monto(resto)) <= cts(maximoDe(w))) || libres.find(w => aptoVeh(w, p) && cts(monto(p)) <= cts(maximoDe(w)));
+    if (!v) { noCabe.push({ p, motivo: p.capota_baja ? 'capota baja: no queda un vehículo de capota baja con espacio' : 'sus camiones del día van llenos y no queda un vehículo libre seleccionado' }); continue; }
     libres.splice(libres.indexOf(v), 1);
     viajes.push({ r: null, v, zona: zc, base: [], nuevos: [p], t: totalesDe([p]) });
   }

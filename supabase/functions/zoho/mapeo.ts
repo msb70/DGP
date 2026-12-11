@@ -24,6 +24,9 @@ export const cf = (obj: any, campo?: string) => {
   return Array.isArray(l.value) ? l.value : (l.value_formatted ?? l.value);
 };
 
+// Casilla de Zoho (check_box): true, "true", "Sí", 1 → true
+export const siNo = (v: unknown) => v === true || v === 1 || /^(true|s[ií]|yes|1)$/i.test(String(v ?? "").trim());
+
 // Ruta preestablecida de la orden (campo «Rutas» de Zoho Books). zonas: [{codigo, zoho_valor, activa}].
 // Se reconoce por el texto exacto guardado o, si DGP lo reescribe, por el número: "Ruta 8 …" / "Ruta3 …" → R8 / R3.
 export function rutaDeOrden(so: any, zonas: any[], cfg: any = {}) {
@@ -132,6 +135,9 @@ export function mapPedido(so: any, clienteId: string, arts: Record<string, any>,
       fecha: so.shipment_date || so.date, valor: Number(so.total) || 0, valor_neto: netoSinItbms(so), peso_kg: +peso.toFixed(2), volumen_m3: +vol.toFixed(4), cajas,
       numero_factura: limpio((so.invoices || [])[0]?.invoice_number) || null, zoho_invoice_id: (so.invoices || [])[0]?.invoice_id ? String(so.invoices[0].invoice_id) : null,
       zoho_customer_id: so.customer_id ? String(so.customer_id) : null, origen: "zoho",
+      // 11-dic-2026 (DGP): casillas de la orden de venta. «Capota Baja» = edificio con sótano (solo vehículos de capota baja);
+      // «Instalación» = cliente con dispensadores (va primero en el vehículo que prioriza instalación: la Forthing)
+      capota_baja: siNo(cf(so, "cf_capota_baja") ?? cf(so, "Capota Baja")), instalacion: siNo(cf(so, "cf_instalaci_n") ?? cf(so, "Instalación")),
     },
     lineas, omitidas,
     desconocidos: lineas.filter((l) => !l.conocido).map((l) => l.sku),

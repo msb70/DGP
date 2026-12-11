@@ -320,8 +320,10 @@ const cts = x => Math.round((+x || 0) * 100);                     // comparar mo
 const neto = x => !x ? 0 : x.valor_neto != null && x.valor_neto !== '' ? +x.valor_neto : +x.valor || 0;   // sin ITBMS: solo informativo
 const monto = x => +(x && x.valor) || 0;                          // capacidad: total de la orden o ruta CON ITBMS
 const tipoVeh = t => ({ camion: 'Camión', panel_alta: 'Panel capota alta', panel_baja: 'Panel capota baja', otro: 'Otro (no carga)' }[t] || t || '');
-function cabe(r, v, p) { const m = (typeof S !== 'undefined' && +S.margenPlan) || 0; const lim = m > 0 && cts(monto(r)) > 0 ? maximoDe(v) * (1 - m / 100) : maximoDe(v); return { valor: cts(monto(r)) + cts(monto(p)) <= cts(lim) }; }   // 10-dic (F4): S.margenPlan solo vale durante planificar(); un paquete solo en un viaje vacío usa el 100 %
-const QN = { valor: 'el monto máximo' };
+/* 11-dic-2026 (DGP): pedido con la casilla «Capota Baja» de Zoho (edificio con sótano) solo en vehículos de capota baja. */
+const aptoVeh = (v, p) => !(p && p.capota_baja) || !!(v && v.tipo === 'panel_baja');
+function cabe(r, v, p) { const m = (typeof S !== 'undefined' && +S.margenPlan) || 0; const lim = m > 0 && cts(monto(r)) > 0 ? maximoDe(v) * (1 - m / 100) : maximoDe(v); return { valor: cts(monto(r)) + cts(monto(p)) <= cts(lim), capota: aptoVeh(v, p) }; }   // 10-dic (F4): S.margenPlan solo vale durante planificar(); un paquete solo en un viaje vacío usa el 100 %
+const QN = { valor: 'el monto máximo', capota: 'la capota baja (el pedido va a un edificio con sótano: solo vehículos de capota baja)' };
 const ordenPedidos = (a, b) => (+a.prioridad || 3) - (+b.prioridad || 3) || (cli(a.cliente_id).ventana_inicio ? 0 : 1) - (cli(b.cliente_id).ventana_inicio ? 0 : 1) || a.numero_so.localeCompare(b.numero_so);
 function totalesDe(peds) { const t = peds.reduce((t, p) => ({ valor: t.valor + +p.valor, valor_neto: t.valor_neto + neto(p), peso_kg: t.peso_kg + +p.peso_kg, volumen_m3: t.volumen_m3 + +p.volumen_m3, cajas: t.cajas + +p.cajas }), { valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0 }); t.valor_neto = cts(t.valor_neto) / 100; return t; }
 /* 3-dic-2026 (DGP: «que se repartan»): un viaje bajo su mínimo recibe órdenes de otros viajes de la misma ruta, siempre que
@@ -336,7 +338,7 @@ function repartirMinimos(viajes) {
       for (const don of viajes) {
         if (don === rec) continue; const holgura = tot(don) - minimoDe(don.v); if (cts(holgura) <= 0) continue;
         for (const p of don.peds) {
-          const x = monto(p); if (cts(x) > cts(holgura) || cts(tot(rec)) + cts(x) > cts(maximoDe(rec.v))) continue;
+          const x = monto(p); if (!aptoVeh(rec.v, p) || cts(x) > cts(holgura) || cts(tot(rec)) + cts(x) > cts(maximoDe(rec.v))) continue;
           const nota = x >= falta ? x - falta : 1e9 - x; if (!mov || nota < mov.nota) mov = { rec, don, p, nota };
         }
       }
@@ -373,7 +375,7 @@ function pulirViajes(viajes) {
     let cambio = false; const cs = viajes.map(centroViaje);
     for (const [ia, A] of viajes.entries()) for (const p of A.peds.slice()) {
       const d = dst(p); if (!d || d.lat == null || !cs[ia]) continue; const pt = { lat: +d.lat, lng: +d.lng }; const dA = kmGeo(pt, cs[ia]);
-      let mejor = null; for (const [ib, B] of viajes.entries()) { if (ib === ia || !cs[ib]) continue; const dB = kmGeo(pt, cs[ib]); if (dB < dA * 0.75 && dA - dB >= 1.5 && cabe(B.t, B.v, p).valor && (!mejor || dB < mejor.dB)) mejor = { B, dB }; }
+      let mejor = null; for (const [ib, B] of viajes.entries()) { if (ib === ia || !cs[ib]) continue; const dB = kmGeo(pt, cs[ib]); if (dB < dA * 0.75 && dA - dB >= 1.5 && cabe(B.t, B.v, p).valor && aptoVeh(B.v, p) && (!mejor || dB < mejor.dB)) mejor = { B, dB }; }
       if (!mejor) continue;
       const quedaA = A.t.valor - monto(p); if (A.peds.length === 1 || (cts(A.t.valor) >= cts(minimoDe(A.v)) && cts(quedaA) < cts(minimoDe(A.v)))) continue;
       A.peds.splice(A.peds.indexOf(p), 1); A.t = totalesDe(A.peds); mejor.B.peds.push(p); mejor.B.t = totalesDe(mejor.B.peds); movs++; cambio = true;
@@ -482,7 +484,7 @@ async function planificarMotor(confirmado) {
       const w = veh(r.vehiculo_id) || {}, t = { peds: S.pedidos.filter(p => p.ruta_id === r.id) }; let tot = totalesDe(t.peds); const c = centroViaje(t);
       const dist = p => { const d = dst(p); return c && d && d.lat != null ? kmGeo({ lat: +d.lat, lng: +d.lng }, c) : 999; };
       for (const p of elegibles.filter(p => zonaPed(p) === r.zona_codigo).sort((a, b) => (+a.prioridad || 3) - (+b.prioridad || 3) || dist(a) - dist(b))) {
-        if (!cabe(tot, w, p).valor) continue;
+        if (!cabe(tot, w, p).valor || !aptoVeh(w, p)) continue;
         p.ruta_id = r.id; p.estado = 'planificado'; p.causa = null; tot = totalesDe(t.peds.concat(rell.filter(x => x.ruta_id === r.id), [p])); rell.push(p);
       }
     }
@@ -499,22 +501,53 @@ async function planificarMotor(confirmado) {
   // Por qué un pedido no cabe en ningún vehículo seleccionado: su monto supera el máximo del vehículo de mayor capacidad
   const porQueNoCabe = p => { const vm = flotaSel.reduce((m, v) => maximoDe(v) > maximoDe(m) ? v : m, flotaSel[0]);
     return `la orden suma B/. ${fmt(monto(p))} y el máximo por vehículo es B/. ${fmt(maximoDe(vm))} (${vm.placa}). Dividir la orden en dos entregas`; };
+  // 11-dic-2026 (DGP): vehículos dedicados, antes del reparto por ruta.
+  //  · Clientes fijos (Isuzu: Sysco, FEMSA, Supply Serv, Minera, ACP): UN viaje al día con el grupo de rutas (rutas_juntas, p. ej.
+  //    R1+R2) donde esos clientes suman más carga; sus pedidos no respetan el máximo (fijos_sin_maximo); luego se completa hasta su
+  //    máximo con pedidos de esas rutas, los más cercanos. Los fijos de otras rutas van en otros camiones.
+  //  · Prioriza instalación (Forthing): toma primero los pedidos con «Instalación» de la ruta donde más suman, hasta su máximo.
+  //  Capota baja: un vehículo dedicado solo lleva pedidos de capota baja si él lo es.
+  const preViajes = [], fijosDe = v => Array.isArray(v.clientes_fijos) ? v.clientes_fijos : [];
+  const anclaDe = (v, p) => aptoVeh(v, p) && (fijosDe(v).includes(p.cliente_id) || (!!v.prioriza_instalacion && !!p.instalacion));
+  const dedic = libres.filter(v => fijosDe(v).length || v.prioriza_instalacion).sort((a, b) => (fijosDe(b).length ? 1 : 0) - (fijosDe(a).length ? 1 : 0) || maximoDe(b) - maximoDe(a));
+  for (const v of dedic) {
+    const ancla = elegibles.filter(p => anclaDe(v, p)); if (!ancla.length) continue;
+    const grupos = String(v.rutas_juntas || '').split(',').map(g => g.split('+').map(x => x.trim().toUpperCase()).filter(Boolean)).filter(g => g.length > 1);
+    const grupoDe = z => (grupos.find(g => g.includes(z)) || [z]).join('+');
+    const porG = {}; ancla.forEach(p => { const g = grupoDe(zonaPed(p)); (porG[g] = porG[g] || []).push(p); });
+    const gk = Object.keys(porG).sort((a, b) => totalesDe(porG[b]).valor - totalesDe(porG[a]).valor)[0]; const zg = gk.split('+');
+    const lleva = [];
+    for (const p of porG[gk].slice().sort((a, b) => monto(b) - monto(a))) if ((v.fijos_sin_maximo && fijosDe(v).includes(p.cliente_id)) || cabe(totalesDe(lleva), v, p).valor) lleva.push(p);
+    if (!lleva.length) continue;
+    const c = centroViaje({ peds: lleva }); const dist = p => { const d = dst(p); return c && d && d.lat != null ? kmGeo({ lat: +d.lat, lng: +d.lng }, c) : 999; };
+    const deOtro = p => dedic.some(w => w !== v && libres.includes(w) && anclaDe(w, p));
+    const tope = +v.relleno_hasta > 0 ? Math.min(+v.relleno_hasta, maximoDe(v)) : maximoDe(v);   // DGP: el Isuzu se completa hasta 8.000 aunque su máximo sea mayor
+    for (const p of elegibles.filter(p => !lleva.includes(p) && zg.includes(zonaPed(p)) && aptoVeh(v, p) && !deOtro(p)).sort((a, b) => (+a.prioridad || 3) - (+b.prioridad || 3) || dist(a) - dist(b)))
+      if (cabe(totalesDe(lleva), v, p).valor && cts(totalesDe(lleva).valor) + cts(monto(p)) <= cts(tope)) lleva.push(p);
+    const porZ = {}; lleva.forEach(p => { const z = zonaPed(p); porZ[z] = (porZ[z] || 0) + monto(p); });
+    const z0 = Object.keys(porZ).sort((a, b) => porZ[b] - porZ[a])[0];
+    const nAncla = lleva.filter(p => anclaDe(v, p)).length, quedan = ancla.length - nAncla;
+    preViajes.push({ v, peds: lleva, t: totalesDe(lleva), zona: z0, dedicado: true });
+    libres.splice(libres.indexOf(v), 1); elegibles = elegibles.filter(p => !lleva.includes(p));
+    await DB.audit('rutas', 'regla_vehiculo_dedicado', `${v.placa}: ${fijosDe(v).length ? 'clientes fijos' : 'instalación'} · ${gk} · ${nAncla} prioritarios + ${lleva.length - nAncla} de relleno = B/. ${fmt(totalesDe(lleva).valor)}${v.fijos_sin_maximo && cts(totalesDe(lleva).valor) > cts(maximoDe(v)) ? ` (sobre su máximo de ${fmt(maximoDe(v))}: clientes fijos sin máximo)` : ''}${quedan ? ` · ${quedan} prioritario(s) de otras rutas van en otros camiones` : ''}`, 'motor de reglas', true);
+  }
   const porZona = {}; elegibles.forEach(p => { const z = zonaPed(p); (porZona[z] = porZona[z] || []).push(p); });
+  for (const pv of preViajes) if (!porZona[pv.zona]) porZona[pv.zona] = [];   // ruta del viaje dedicado aunque no le queden más pedidos
   const zonas = Object.keys(porZona).sort((a, b) => totalesDe(porZona[b]).valor - totalesDe(porZona[a]).valor);
   const nuevas = [], pedUpd = [], optim = { mov: 0, km0: 0, km1: 0 };   // 8-dic: lo que ganó la optimización
   for (const [iz, z] of zonas.entries()) {
-    const quedanRutas = zonas.length - iz - 1;                       // cada ruta que falta por planificar se reserva un vehículo
+    const quedanRutas = zonas.slice(iz + 1).filter(z2 => porZona[z2].length).length;   // 11-dic: una ruta que solo lleva su viaje dedicado no reserva vehículo                       // cada ruta que falta por planificar se reserva un vehículo
     // Viajes de la ruta: si toda la ruta cabe en un vehículo libre, el más pequeño que la lleva entera. Si no, barrido
     // geográfico: los pedidos se ordenan por el ángulo desde la bodega y se llenan los viajes en ese orden (cada viaje cubre
     // un sector contiguo de la ruta, no clientes dispersos). El último viaje, si quedó pequeño, se reparte en los anteriores
     // con espacio. Al final cada viaje baja al vehículo más pequeño que lleva su carga.
     const peds = porZona[z].slice().sort(ordenPedidos), dem = totalesDe(peds);
     const cabeCarga = (v, t, solo) => cts(t.valor) <= cts(solo || !(+S.margenPlan) ? maximoDe(v) : maximoDe(v) * (1 - S.margenPlan / 100));   // 10-dic (F4): margen de reserva
-    const entra = (t, p) => cabe(t.t, t.v, p).valor;
+    const entra = (t, p) => { const o = cabe(t.t, t.v, p); return o.valor && o.capota; };
     const viajes = []; const sinVeh = [], grandes = []; let reservados = false;
-    const unico = libres.filter(v => cabeCarga(v, dem)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
+    const unico = peds.length ? libres.filter(v => cabeCarga(v, dem) && peds.every(p => aptoVeh(v, p))).sort((a, b) => maximoDe(a) - maximoDe(b))[0] : null;
     if (unico) { libres.splice(libres.indexOf(unico), 1); viajes.push({ v: unico, peds: peds.slice(), t: dem }); }
-    else {
+    else if (peds.length) {
       const B = S.bodega || {}; const ang = p => { const d = dst(p); return d.lat == null ? 99 : Math.atan2(+d.lat - +B.lat, +d.lng - +B.lng); };
       const a0 = inicioBarrido(peds.map(ang)); const angR = p => { const a = ang(p); return a >= 50 ? 99 : (a - a0 + 4 * Math.PI) % (2 * Math.PI); };   // 8-dic: empieza tras el mayor hueco
       const barrido = peds.slice().sort((a, b) => angR(a) - angR(b) || (+a.prioridad || 3) - (+b.prioridad || 3));
@@ -524,10 +557,10 @@ async function planificarMotor(confirmado) {
         const dp = dst(p), cerca = x => { const c = centroViaje(x); return c && dp && dp.lat != null ? kmGeo({ lat: +dp.lat, lng: +dp.lng }, c) : 0; };
         const otro = viajes.filter(x => x !== t && entra(x, p)).sort((a, b) => cerca(a) - cerca(b))[0];   // hueco en el viaje anterior MÁS CERCANO (8-dic)
         if (otro) { otro.peds.push(p); otro.t = totalesDe(otro.peds); continue; }
-        const v = libres[0];                                                   // libres: de mayor a menor capacidad
+        const v = libres.find(w => aptoVeh(w, p));                            // libres: de mayor a menor capacidad (capota baja: solo panel_baja)
         if (!v || (viajes.length && libres.length <= quedanRutas)) { if (v) reservados = true; sinVeh.push(p); continue; }
-        if (!cabeCarga(v, totalesDe([p]), true)) { if (flotaSel.some(w => cabeCarga(w, totalesDe([p]), true))) sinVeh.push(p); else grandes.push(p); continue; }
-        libres.shift(); t = { v, peds: [p], t: totalesDe([p]) }; viajes.push(t);
+        if (!cabeCarga(v, totalesDe([p]), true)) { if (flotaSel.some(w => aptoVeh(w, p) && cabeCarga(w, totalesDe([p]), true))) sinVeh.push(p); else grandes.push(p); continue; }
+        libres.splice(libres.indexOf(v), 1); t = { v, peds: [p], t: totalesDe([p]) }; viajes.push(t);
       }
       const ult = viajes[viajes.length - 1];                                   // repartir el último viaje si cabe en los demás
       if (viajes.length > 1 && ult.peds.every(p => viajes.slice(0, -1).some(x => entra(x, p)))) {
@@ -536,21 +569,24 @@ async function planificarMotor(confirmado) {
       }
     }
     for (const t of viajes) {                                       // cada viaje en el vehículo más pequeño que lleva su carga
-      const menor = libres.filter(v => cabeCarga(v, t.t, t.peds.length === 1) && maximoDe(v) < maximoDe(t.v)).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
+      const menor = libres.filter(v => cabeCarga(v, t.t, t.peds.length === 1) && maximoDe(v) < maximoDe(t.v) && t.peds.every(p => aptoVeh(v, p))).sort((a, b) => maximoDe(a) - maximoDe(b))[0];
       if (menor) { libres.splice(libres.indexOf(menor), 1, t.v); libres.sort((a, b) => maximoDe(b) - maximoDe(a)); t.v = menor; }
     }
     if (viajes.length > 1) { const mv = pulirViajes(viajes); if (mv) optim.mov += mv; repartirMinimos(viajes); }   // sectores compactos y ningún viaje bajo su mínimo
     const nomR = zona(z).nombre.split(' ·')[0];
-    for (const p of grandes) { p.estado = 'diferido'; p.causa = `No cabe en ningún vehículo seleccionado: ${porQueNoCabe(p)}.`; pedUpd.push(p); }
+    // 11-dic (DGP): un pedido de capota baja sin vehículo de capota baja libre (o que no cabe en ninguno) queda en excepción
+    const capExc = p => { p.estado = 'en_excepcion'; p.causa = `Capota baja (edificio con sótano): no quedó un vehículo de capota baja libre que lo lleve el ${fmtFecha(F)}. Asígnalo a mano a un panel de capota baja o difiérelo.`; pedUpd.push(p); };
+    for (const p of grandes) { if (p.capota_baja) { capExc(p); continue; } p.estado = 'diferido'; p.causa = `No cabe en ningún vehículo seleccionado: ${porQueNoCabe(p)}.`; pedUpd.push(p); }
     if (sinVeh.length) {
       const fuera = totalesDe(sinVeh), usados = viajes.map(t => `${t.v.placa} B/. ${fmt(t.t.valor)} de ${fmt(maximoDe(t.v))}`).join(', ');
       const porque = `${nomR} suma B/. ${fmt(dem.valor)} en órdenes; ${viajes.length ? (viajes.length === 1 ? `su único viaje va lleno (${usados})` : `sus ${viajes.length} viajes van llenos (${usados})`) : 'no quedó ningún vehículo libre'}${reservados ? (libres.length === 1 ? ' y el vehículo que queda se reserva para otra ruta que sale hoy' : ` y los ${libres.length} vehículos que quedan se reservan para las otras rutas que salen hoy`) : ''}. Quedan fuera B/. ${fmt(fuera.valor)}`;
-      for (const p of sinVeh) { p.estado = 'diferido'; p.causa = `Sin vehículo libre: ${porque}. Activa o marca más vehículos, anéxalo a una ruta con espacio o difiérelo.`; pedUpd.push(p); }
+      for (const p of sinVeh) { if (p.capota_baja) { capExc(p); continue; } p.estado = 'diferido'; p.causa = `Sin vehículo libre: ${porque}. Activa o marca más vehículos, anéxalo a una ruta con espacio o difiérelo.`; pedUpd.push(p); }
       await DB.alerta('flota', 'alta', `${nomR}: ${sinVeh.length} pedidos sin vehículo`, porque + '.', 'ruta', ACTOR);
     }
     const preest = /^R\d+$/.test(z), nomZ = zona(z).nombre.split(' ·')[0];
     const recog = recogidasDe(z, F);
     if (recog.sinUbic.length) await DB.alerta('compras', 'media', `${nomR}: ${recog.sinUbic.length} orden(es) de compra sin ubicación del proveedor`, `${recog.sinUbic.map(c => c.numero + ' · ' + (c.proveedor || '')).join('; ')}. Fija la ubicación del proveedor en «Órdenes de compra por recoger» para que entren en la ruta.`, 'ruta', ACTOR);
+    viajes.unshift(...preViajes.filter(x => x.zona === z));   // 11-dic: el viaje dedicado (Isuzu/Forthing) va primero en su ruta
     viajes.forEach((t, k) => {
       const cand = t.v;
       const r = { id: DB.uuid(), codigo: codigoViaje(z, F, S.rutas.filter(r => r.estado !== 'simulada' || idsCons.has(r.id)), nuevas), fecha: F, vehiculo_id: cand.id, conductor: cand.conductor, ayudante: cand.ayudante, zona_codigo: z, bodega_codigo: (S.bodega || {}).codigo || 'VA', estado: 'simulada', version: 1, cambios: 0, valor: 0, valor_neto: 0, peso_kg: 0, volumen_m3: 0, cajas: 0, posiciones: 0, limite: viajes.length > 1 ? 'capacidad por monto: la ruta se reparte en ' + viajes.length + ' viajes' : null, hora_salida: R('hora_salida').valor || '07:00', color: preest && zona(z).color ? zona(z).color : cand.color, color_nombre: preest ? nomZ + (viajes.length > 1 ? ` · Camión ${k + 1} de ${viajes.length} · ${cand.placa || ''}${cand.nombre ? ' (' + cand.nombre + ')' : ''}` : '') : (cand.color_nombre || ''), minimo: minimoDe(cand) }; // rutas preestablecidas: color de su etiqueta en Zoho
@@ -1101,7 +1137,7 @@ function render() {
   const enRepro = S.pedTab === 'diferido' && typeof renderReprogramar === 'function';   // 9-dic (Miguel): Diferidos = reprogramar (todos los días, selección múltiple)
   if (typeof renderReprogramar === 'function') renderReprogramar(enRepro);
   if (!enRepro && typeof renderPedFiltro === 'function') renderPedFiltro(delDia, PB.length);
-  $('tb-ped').innerHTML = rows.map(p => { const c = cli(p.cliente_id) || {}; const z = zona(zonaPed(p)); const d = dst(p); const r = S.rutas.find(x => x.id === p.ruta_id); return `<tr><td class="code">${typeof asgPuede === 'function' && puede('planificar') && asgPuede(p) ? `<input type="checkbox" data-pedsel="${p.id}" ${S.pedSel && S.pedSel.has(p.id) ? 'checked' : ''} title="Marcar para asignar camión en bloque" style="margin-right:6px">` : ''}${p.numero_so}${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}<br><span class="mini">${esc(p.numero_factura || 'sin factura')}${p.numero_envio ? ' · ' + esc(p.numero_envio) + (p.metodo_entrega ? ' (' + esc(p.metodo_entrega) + ')' : '') : p.zoho_package_id ? ' · sin envío' : ''}</span></td><td><b>${esc(c.nombre)}</b>${p.grupo ? ' <span class="pill p-info nodot">grupo</span>' : ''}<br><span class="mini">${esc((d.direccion || '').slice(0, 60))}${z.tipo === 'retiro' ? ' <span class="pill p-info nodot">retiro en bodega</span>' : p.direccion_id && d.lat == null ? ' <span class="pill p-warn nodot">sin coordenadas</span>' : d.geo_estado === 'validada' ? ' <span class="pill p-ok nodot">GPS</span>' : ''}${z.tipo !== 'retiro' && puede('planificar') ? ` <a href="#" data-ubic="${p.id}" title="Corregir la ubicación de esta dirección de entrega (pegar de Google Maps o WhatsApp)">📍</a>` : ''}${p.fecha_programada ? ` <span class="pill p-info nodot">entrega ${esc(fmtFecha(p.fecha_programada))}</span>` : ''}</span></td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}" title="${esc(p.ruta_zoho || z.nombre)}${z.dias ? ' · sale ' + diasTxt(z.dias) : ''}">${esc(z.nombre.split(' ·')[0])}</span></td><td>${esc(c.ejecutivo)}</td><td class="code">${c.ventana_inicio ? c.ventana_inicio + '–' + c.ventana_fin : '—'}</td><td class="num">${fmt(p.valor)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${(+p.volumen_m3).toFixed(2)}</td><td class="num">${p.cajas}</td><td>${pill(p.estado)}${r ? ` <span class="code" style="color:${r.color}">${r.codigo}</span>` : ''}</td><td class="note">${esc(p.causa || '')}${c.credito_bloqueado && p.estado === 'en_excepcion' ? ` <div class="row" style="margin-top:4px"><button class="btn xs" data-pp="${p.id}">Registrar promesa de pago</button></div>` : ''}${['elegible', 'diferido'].includes(p.estado) && !p.ruta_id && destinosDe(p).length ? ` <div class="row" style="margin-top:4px"><select class="xs" data-anexar="${p.id}" title="Solo camiones de su ruta del ${esc(planFecha())}"><option value="">Anexar a un camión de ${esc((z.nombre || 'su ruta').split(' ·')[0])}…</option>${destinosDe(p).map(x => optCamion(x, p)).join('')}</select></div>` : ''}${p.estado === 'en_excepcion' ? ` <div class="row" style="margin-top:4px"><button class="btn xs" data-resolver="${p.id}">Resolver: agregar a ruta / camión</button></div>` : ['elegible', 'diferido'].includes(p.estado) && !p.ruta_id && puede('planificar') ? ` <div class="row" style="margin-top:4px"><button class="btn xs sec" data-resolver="${p.id}" title="Cualquier camión del día o un viaje nuevo con cualquier camión">Asignar camión…</button></div>` : ''}</td></tr>`; }).join('') || `<tr><td colspan="11" class="note">Nada en esta vista.</td></tr>`;
+  $('tb-ped').innerHTML = rows.map(p => { const c = cli(p.cliente_id) || {}; const z = zona(zonaPed(p)); const d = dst(p); const r = S.rutas.find(x => x.id === p.ruta_id); return `<tr><td class="code">${typeof asgPuede === 'function' && puede('planificar') && asgPuede(p) ? `<input type="checkbox" data-pedsel="${p.id}" ${S.pedSel && S.pedSel.has(p.id) ? 'checked' : ''} title="Marcar para asignar camión en bloque" style="margin-right:6px">` : ''}${p.numero_so}${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">urgente</span>' : ''}<br><span class="mini">${esc(p.numero_factura || 'sin factura')}${p.numero_envio ? ' · ' + esc(p.numero_envio) + (p.metodo_entrega ? ' (' + esc(p.metodo_entrega) + ')' : '') : p.zoho_package_id ? ' · sin envío' : ''}</span></td><td><b>${esc(c.nombre)}</b>${p.grupo ? ' <span class="pill p-info nodot">grupo</span>' : ''}${p.capota_baja ? ' <span class="pill p-warn nodot" title="Zoho: edificio con sótano, solo vehículos de capota baja">capota baja</span>' : ''}${p.instalacion ? ' <span class="pill p-info nodot" title="Zoho: cliente con dispensadores">instalación</span>' : ''}<br><span class="mini">${esc((d.direccion || '').slice(0, 60))}${z.tipo === 'retiro' ? ' <span class="pill p-info nodot">retiro en bodega</span>' : p.direccion_id && d.lat == null ? ' <span class="pill p-warn nodot">sin coordenadas</span>' : d.geo_estado === 'validada' ? ' <span class="pill p-ok nodot">GPS</span>' : ''}${z.tipo !== 'retiro' && puede('planificar') ? ` <a href="#" data-ubic="${p.id}" title="Corregir la ubicación de esta dirección de entrega (pegar de Google Maps o WhatsApp)">📍</a>` : ''}${p.fecha_programada ? ` <span class="pill p-info nodot">entrega ${esc(fmtFecha(p.fecha_programada))}</span>` : ''}</span></td><td><span class="pill nodot" style="background:${z.color};color:${claroHex(z.color) ? '#0F172A' : '#fff'}" title="${esc(p.ruta_zoho || z.nombre)}${z.dias ? ' · sale ' + diasTxt(z.dias) : ''}">${esc(z.nombre.split(' ·')[0])}</span></td><td>${esc(c.ejecutivo)}</td><td class="code">${c.ventana_inicio ? c.ventana_inicio + '–' + c.ventana_fin : '—'}</td><td class="num">${fmt(p.valor)}</td><td class="num">${f1(p.peso_kg)}</td><td class="num">${(+p.volumen_m3).toFixed(2)}</td><td class="num">${p.cajas}</td><td>${pill(p.estado)}${r ? ` <span class="code" style="color:${r.color}">${r.codigo}</span>` : ''}</td><td class="note">${esc(p.causa || '')}${c.credito_bloqueado && p.estado === 'en_excepcion' ? ` <div class="row" style="margin-top:4px"><button class="btn xs" data-pp="${p.id}">Registrar promesa de pago</button></div>` : ''}${['elegible', 'diferido'].includes(p.estado) && !p.ruta_id && destinosDe(p).length ? ` <div class="row" style="margin-top:4px"><select class="xs" data-anexar="${p.id}" title="Solo camiones de su ruta del ${esc(planFecha())}"><option value="">Anexar a un camión de ${esc((z.nombre || 'su ruta').split(' ·')[0])}…</option>${destinosDe(p).map(x => optCamion(x, p)).join('')}</select></div>` : ''}${p.estado === 'en_excepcion' ? ` <div class="row" style="margin-top:4px"><button class="btn xs" data-resolver="${p.id}">Resolver: agregar a ruta / camión</button></div>` : ['elegible', 'diferido'].includes(p.estado) && !p.ruta_id && puede('planificar') ? ` <div class="row" style="margin-top:4px"><button class="btn xs sec" data-resolver="${p.id}" title="Cualquier camión del día o un viaje nuevo con cualquier camión">Asignar camión…</button></div>` : ''}</td></tr>`; }).join('') || `<tr><td colspan="11" class="note">Nada en esta vista.</td></tr>`;
   if (typeof asgEventos === 'function') asgEventos();
   }
   // plan

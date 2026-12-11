@@ -117,10 +117,11 @@ async function aplicarResolucion(pedId, cliCoord) {
     if (zonaPed(p) && z !== zonaPed(p)) return formError('ex-err', 'El viaje nuevo tiene que ser de la ruta del pedido.', 'ex-zona');
     if (planFecha() < hoy()) return formError('ex-err', 'No se crean viajes en un día pasado: cambia el día arriba.', 'ex-veh');
     const ok = cabe({ valor: 0 }, v, p); const f = Object.keys(ok).find(k => !ok[k]);
+    if (f === 'capota' && !forzar) return formError('ex-err', `${v.placa} no es de capota baja y este pedido tiene marcada «Capota Baja» en Zoho (edificio con sótano). Elige un panel de capota baja o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box');
     if (f && !forzar) return formError('ex-err', `No cabe en ${v.placa}: la orden (B/. ${fmt(monto(p))}) supera ${QN[f]} de B/. ${fmt(maximoDe(v))}. Elige otro camión o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box');
     nueva = { v, z };
   }
-  if (dest && !forzar) { const w = veh(dest.vehiculo_id); const ok = cabe(dest, w, p); const f = Object.keys(ok).find(k => !ok[k]); if (f) return formError('ex-err', `No cabe en ${dest.codigo} (${w.placa}): B/. ${fmt(monto(dest) + monto(p))} supera ${QN[f]} de B/. ${fmt(maximoDe(w))}. Elige otra ruta o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box'); }
+  if (dest && !forzar) { const w = veh(dest.vehiculo_id); const ok = cabe(dest, w, p); const f = Object.keys(ok).find(k => !ok[k]); if (f === 'capota') return formError('ex-err', `${dest.codigo} (${w.placa}) no es de capota baja y este pedido tiene marcada «Capota Baja» en Zoho (edificio con sótano). Elige un viaje con panel de capota baja o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box'); if (f) return formError('ex-err', `No cabe en ${dest.codigo} (${w.placa}): B/. ${fmt(monto(dest) + monto(p))} supera ${QN[f]} de B/. ${fmt(maximoDe(w))}. Elige otra ruta o marca «Agregar aunque supere la capacidad».`, 'ex-forzar-box'); }
   // 1. guardar la ubicación en la dirección (el trigger de la base la copia a los pedidos de esa dirección)
   if (ubic) {
     const e = { entrega_lat: ubic.lat, entrega_lng: ubic.lng, entrega_geo_estado: 'aproximada' };
