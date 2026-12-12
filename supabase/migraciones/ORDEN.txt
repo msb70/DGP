@@ -51,3 +51,4 @@
 2026-12-11e_fotos_entrega_zoho.sql
 2026-12-11f_guardia_conductor_cascadas.sql
 2026-12-12_eventos_sin_html.sql
+2026-12-12b_firma_y_eventos.sql
