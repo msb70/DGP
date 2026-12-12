@@ -994,6 +994,28 @@ await prueba('C1/A1: datos maliciosos (nombres, direcciones, notas) se ven como 
     sql(`update zonas set nombre='${zAntes.replace(/'/g, "''")}' where codigo='${z}'`); sql(`update vehiculos set nombre='${vAntes.replace(/'/g, "''")}' where id='${v}'`);
   }
 });
+await prueba('C1 (12-dic): el tipo de un evento con HTML se guarda sin < > y la bitácora de Seguimiento lo pinta como texto', async () => {
+  const P = `<img src=x onerror="window.__xss=1">QA-C1-EV`;
+  const rid = sql(`select id from rutas where estado <> 'simulada' order by created_at desc limit 1`);
+  assert(rid, 'no hay ruta para colgar el evento de prueba');
+  const ids = [];
+  try {
+    // Capa base de datos: el trigger tr_sin_html de eventos quita < y >.
+    const [id1, tipo1] = sql(`insert into eventos (ruta_id, tipo, actor) values ('${rid}', '${P}', '${P}') returning id||'\x01'||tipo`).split('\x01'); ids.push(id1);
+    assert(!/[<>]/.test(tipo1), `eventos.tipo guardó HTML: ${tipo1}`);
+    assert(!/[<>]/.test(sql(`select actor from eventos where id='${id1}'`)), 'eventos.actor guardó HTML');
+    // Capa interfaz: aunque llegue HTML (fila antigua o trigger ausente), app.js lo escapa.
+    sql(`alter table eventos disable trigger tr_sin_html`);
+    try { ids.push(sql(`insert into eventos (ruta_id, tipo) values ('${rid}', '${P}') returning id`)); } finally { sql(`alter table eventos enable trigger tr_sin_html`); }
+    await admin.reload(); await torreLista(admin);
+    await admin.click('.nav button[data-v=seguimiento]');
+    await admin.waitForFunction(() => /<img[^]*QA-C1-EV/.test(document.getElementById('seg-log')?.textContent || ''), null, { timeout: 20000 });
+    assert(!(await admin.evaluate(() => !!document.querySelector('#seg-log img'))), 'la bitácora de Seguimiento creó un <img> desde eventos.tipo');
+    assert(!(await admin.evaluate(() => window.__xss)), 'se ejecutó JavaScript inyectado en eventos.tipo');
+  } finally {
+    if (ids.length) sql(`delete from eventos where id in (${ids.map(i => `'${i}'`).join(',')})`);
+  }
+});
 await prueba('C1: ninguna violación de la CSP real (sin JavaScript en línea) en todas las pantallas probadas', async () => {
   assert(!/script-src[^;]*'unsafe-inline'/.test(CSP_E2E), 'la CSP de vercel.json todavía permite scripts en línea');
   const cspPublic = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/vercel.json'), 'utf8')).headers.flatMap(h => h.headers).find(h => h.key === 'Content-Security-Policy').value;
