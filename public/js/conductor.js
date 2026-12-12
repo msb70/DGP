@@ -16,8 +16,38 @@ const PROD = !!(window.DGP_CONFIG && window.DGP_CONFIG.produccion);
 const permanente = e => { const c = String((e && e.code) || ''); return c === '42501' || c.startsWith('23') || c.startsWith('22') || /^PGRST(1|2)/.test(c); };
 const Q = {
   get key() { return 'dgp_queue' + (window.Auth && Auth.activo ? '_' + Auth.perfil.id : ''); },
-  dead() { try { return JSON.parse(localStorage.getItem(this.key + '_err') || '[]'); } catch (e) { return []; } },
-  bury(op, e) { const d = this.dead(); d.push(Object.assign({ error: (window.Auth ? Auth.errorTexto(e) : e.message) }, op)); localStorage.setItem(this.key + '_err', JSON.stringify(d.slice(-200))); },
+  /* 11-dic-2026: lista de rechazados («sin sincronizar») a prueba de memoria llena. Antes bury() escribía sin try/catch: cada
+     rechazo guardaba la operación completa (fotos y firma en base64, ~370 KB por entrega) y los reintentos de la misma entrega
+     se acumulaban hasta llenar el almacenamiento (≈5 MB). Entonces bury() lanzaba QuotaExceededError y la entrega no quedaba
+     ni en la base ni en el teléfono («No se guardó: Failed to execute 'setItem'… exceeded the quota»).
+     Ahora: un solo registro por operación (el reintento sustituye al anterior), si no cabe se liberan las copias de trabajo y,
+     como último recurso, la lista queda en memoria con aviso al conductor. bury() nunca lanza. */
+  deadMem: null,
+  dead() { if (this.deadMem) return this.deadMem.slice(); try { return JSON.parse(localStorage.getItem(this.key + '_err') || '[]'); } catch (e) { return []; } },
+  clave(op) {
+    if (!op) return null; const a = op.args || {};
+    if (op.fn === 'rpc') return 'rpc:' + op.name + ':' + (a.parada || a.cid || a.id || a.rid || JSON.stringify(a).slice(0, 300));
+    if (op.fn === 'update') return 'upd:' + op.table + ':' + JSON.stringify(op.match || {}) + ':' + Object.keys(op.patch || {}).sort().join(',');
+    if (op.fn === 'insert') { const ids = (Array.isArray(op.rows) ? op.rows : [op.rows]).map(r => r && r.id).filter(Boolean); return ids.length ? 'ins:' + op.table + ':' + ids.join(',') : null; }
+    return null;
+  },
+  saveDead(d) {
+    const txt = JSON.stringify(d);
+    try { localStorage.setItem(this.key + '_err', txt); this.deadMem = null; return true; } catch (e) {
+      try { Object.keys(localStorage).filter(k => k.startsWith('dgp_snap_')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(this.key + '_err', txt); this.deadMem = null; return true; }
+      catch (e2) { this.deadMem = d.slice(); toast('Memoria del teléfono llena: NO cierres la app. Avisa a la oficina de los cambios sin sincronizar.'); return false; }
+    }
+  },
+  /* Teléfonos que ya tienen la lista llena de copias del mismo rechazo: se deja una por operación (la más reciente) al arrancar. */
+  compactar() { try { const d = this.dead(); if (d.length < 2) return; const vistos = new Set(); const out = []; for (let i = d.length - 1; i >= 0; i--) { const k = this.clave(d[i]); if (k && vistos.has(k)) continue; if (k) vistos.add(k); out.unshift(d[i]); } if (out.length < d.length) this.saveDead(out); } catch (e) { } },
+  bury(op, e) {
+    try {
+      const k = this.clave(op); const { qid, ...limpio } = op;
+      const d = this.dead().filter(x => !k || this.clave(x) !== k);
+      d.push(Object.assign({ error: (window.Auth ? Auth.errorTexto(e) : (e && e.message) || String(e)), detalle_error: String((e && e.message) || '').slice(0, 300), ts_rechazo: new Date().toISOString() }, limpio));
+      this.saveDead(d.slice(-200));
+    } catch (x) { console.error('[DGP] bury', x); }
+  },
   /* A4 (8-dic-2026): cola con candado y a prueba de memoria llena.
      · Todas las escrituras de la cola pasan por lock(): un flush y un push simultáneos ya no se pisan (antes el flush guardaba su
        copia de la lista y borraba los eventos que el conductor había añadido mientras tanto).
@@ -42,7 +72,7 @@ const Q = {
   async push(op) { this.conId(op); if (this.online()) { try { await this.run(op); return 'ok'; } catch (e) { if (permanente(e)) { this.bury(op, e); toast('No se pudo guardar: ' + (window.Auth ? Auth.errorTexto(e) : e.message)); header(); return 'rechazado'; } console.warn('fallo, a cola', e); } } await this.lock(() => { const l = this.list(); l.push(Object.assign({ ts: new Date().toISOString(), qid: op.qid || DB.uuid() }, op)); this.save(l); }); header(); return 'cola'; },
   /* 10-dic-2026: los cambios rechazados («sin sincronizar») se pueden reintentar tocando el aviso de la barra (p. ej. tras
      corregir un permiso en la base). Los que vuelvan a fallar regresan a la lista. */
-  revivir() { return this.lock(() => { const d = this.dead(); if (!d.length) return 0; const l = this.list(); for (const op of d) { const { error, ...o } = op; l.push(Object.assign({}, o, { qid: DB.uuid() })); } this.save(l); localStorage.setItem(this.key + '_err', '[]'); return d.length; }); },
+  revivir() { return this.lock(() => { const d = this.dead(); if (!d.length) return 0; const l = this.list(); for (const op of d) { const { error, ...o } = op; l.push(Object.assign({}, o, { qid: DB.uuid() })); } if (this.save(l)) this.saveDead([]); return d.length; }); },
   flush() { return this.lock(() => this._flush()); },
   async _flush() { if (!this.online()) return; let l = this.list(); if (!l.length) return; if (l.some(o => !o.qid)) { l = l.map(o => o.qid ? o : Object.assign({ qid: DB.uuid() }, o)); this.save(l); } const n = l.length; for (const op of l) { try { if (op.fn === 'insert') op.rows = (Array.isArray(op.rows) ? op.rows : [op.rows]).map(r => Object.assign({}, r, r.offline !== undefined ? { offline: true } : {})); await this.run(op); this.quitar(op.qid); } catch (e) { if (permanente(e)) { this.bury(op, e); this.quitar(op.qid); continue; } console.warn('flush error', e); break; } } if (!this.list().length) { toast(`${n} eventos sincronizados al recuperar señal`); await load(); render(); } header(); }
 };
@@ -234,7 +264,7 @@ async function avisarSiguiente(hecha) {
     min = Math.max(5, Math.round(min / 5) * 5); const hora = hhmm(minPanama() + min);
     const f = facs.join(', ') || 'DGP';
     await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${f}`, `DGP: su pedido ${f} va en camino. Llegamos en aproximadamente ${min} minutos (hacia las ${hora}). Por favor tenga lista a la persona que recibe.`, 'en camino (siguiente parada)', { cliente_id: c.id || null, parametros: [f, String(min), hora] });
-    visita.forEach(x => ya.add(x.id)); localStorage.setItem(AVIS_KEY, JSON.stringify([...ya].slice(-300)));
+    visita.forEach(x => ya.add(x.id)); try { localStorage.setItem(AVIS_KEY, JSON.stringify([...ya].slice(-300))); } catch (e) { }
     const hp = horasPrometidas(); visita.forEach(x => { hp[x.id] = hora; }); guardarHoras(hp);
     await evento('aviso_en_camino', `Aviso «va en camino» a ${c.nombre}: ${min} min (≈${hora})`, { parada_id: sig.id, detalle: { minutos: min, hora, facturas: facs } }, pos);
   } catch (e) { console.warn('aviso en camino', e); }   // un aviso que falla nunca bloquea al conductor
@@ -544,6 +574,7 @@ const btnTorre = () => verTorre() ? `<a class="big info" href="index.html">‹ V
   }
   if (S.conductor) { try { await load(); } catch (e) { $('main').innerHTML = `<div class="card"><h2>No se pudieron cargar tus rutas</h2><p class="mini">${esc(e.message || e)}</p><button class="big" data-accion="recargar">Reintentar</button></div>`; return; } } S.screen = S.ruta && S.ruta.estado === 'en_ruta' ? 'ruta' : 'home'; render();
   if (S.ruta && S.ruta.estado === 'en_ruta') startPing();
+  Q.compactar(); header();
   window.addEventListener('online', async () => { header(); if (Auth.offline && !(await Auth.revalidar({ requiere: 'app.conductor' }))) return; if (DB.offline && !Auth.offline) { DB.offline = false; await Q.flush(); try { await load(); render(); } catch (e) { } return; } Q.flush(); }); window.addEventListener('offline', header);
   setInterval(async () => { if (!S.conductor || document.hidden || !Q.online()) return;
     if (DB.offline) { if (Auth.offline && !(await Auth.revalidar({ requiere: 'app.conductor' }))) return; if (Auth.offline) return; DB.offline = false; }   // volvió la señal sin evento "online"
