@@ -32,7 +32,7 @@ async function asignarVarios(ids, fecha) {
   const suma = L => L.reduce((t, p) => t + monto(p), 0);
   const zonasSel = new Set(ok.map(p => zonaPed(p) || ''));
   const dests = S.rutas.filter(r => editable(r) && r.fecha === F).sort((a, b) => (zonasSel.has(b.zona_codigo || '') - zonasSel.has(a.zona_codigo || '')) || a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
-  const libres = S.vehiculos.filter(v => v.activo !== false && maximoDe(v) > 0 && !S.rutas.some(r => r.vehiculo_id === v.id && r.fecha === F && !CERRADAS.includes(r.estado))).sort((a, b) => maximoDe(b) - maximoDe(a));
+  const libres = S.vehiculos.filter(v => v.activo !== false && maximoDe(v) > 0 && !S.rutas.some(r => r.vehiculo_id === v.id && ((r.fecha === F && !CERRADAS.includes(r.estado)) || ocupaVehiculo(r, F)))).sort((a, b) => maximoDe(b) - maximoDe(a));
   const zonaDef = [...zonasSel].filter(Boolean)[0] || '';
   const nCap = ok.filter(p => p.capota_baja).length, capMal = w => nCap && !aptoVeh(w, { capota_baja: true }) ? ` · <b style="color:#B91C1C">no es capota baja (${nCap} de capota baja)</b>` : '';   // 11-dic (DGP)
   const fila = d => { const w = veh(d.vehiculo_id) || {}; const entran = ok.filter(p => p.ruta_id !== d.id); const tot = monto(d) + suma(entran), max = maximoDe(w); const pasa = max && cts(tot) > cts(max);
