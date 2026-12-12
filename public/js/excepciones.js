@@ -37,7 +37,8 @@ function excParseUbic(txt) {
 }
 const excRetiro = p => zona(zonaPed(p)).tipo === 'retiro';
 const excSinCoord = p => !excRetiro(p) && dst(p).lat == null;
-const excLibre = v => !S.rutas.some(r => r.vehiculo_id === v.id && r.fecha === planFecha());
+// 12-dic-2026: también cuenta como ocupado el camión que sigue en un viaje abierto de un día anterior (ocupaVehiculo)
+const excLibre = v => !S.rutas.some(r => r.vehiculo_id === v.id && (r.fecha === planFecha() || ocupaVehiculo(r, planFecha())));
 const excN = x => Math.round(+x || 0).toLocaleString('es-PA');
 const excCap = (r, v) => `B/. ${fmt(monto(r))}/${fmt(maximoDe(v))}`;   // capacidad por monto (3-dic-2026)
 

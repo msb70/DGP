@@ -50,3 +50,4 @@
 2026-12-11d_capota_instalacion_fijos.sql
 2026-12-11e_fotos_entrega_zoho.sql
 2026-12-11f_guardia_conductor_cascadas.sql
+2026-12-12_firma_y_eventos.sql
