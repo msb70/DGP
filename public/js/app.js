@@ -169,7 +169,7 @@ const toast = t => { const e = $('toast'); e.textContent = t; e.classList.add('o
    por los últimos N registros, para que la torre no se vuelva más lenta cada día. En demo se carga todo como en la v2. */
 const diasAtras = n => fechaPA(new Date(Date.now() - n * 864e5));
 async function porIds(table, col, ids, order) { if (!ids.length) return []; const out = []; for (let i = 0; i < ids.length; i += 120) out.push(...await DB.all(table, { [col]: ids.slice(i, i + 120) }, order)); if (order) out.sort((a, b) => (a[order] > b[order] ? 1 : a[order] < b[order] ? -1 : 0)); return out; }
-const ABIERTOS = '(pendiente_validar,elegible,en_excepcion,planificado,pendiente_autorizacion,diferido)';
+const ABIERTOS = '(pendiente_validar,elegible,en_excepcion,planificado,pendiente_autorizacion,diferido,no_entregado)';   // 13-dic: los no entregados siguen cargados para reprogramarlos
 async function cargarOperacion(sinLineas) {   // sinLineas: el sondeo en vivo no las usa (5.000+ filas cada 10 s)
   if (!PROD || DB.getMode() !== 'supabase') {
     const [pedidos, lineas, rutas, paradas, manifiestos, mlineas, costos, peajes, paquetes, abast] = await Promise.all([DB.all('pedidos', null, 'numero_so'), DB.all('pedido_lineas'), DB.all('rutas', null, 'codigo'), DB.all('paradas', null, 'secuencia'), DB.all('manifiestos'), DB.all('manifiesto_lineas'), DB.all('costos_ruta'), DB.all('peajes'), DB.all('paquetes', null, 'numero'), DB.all('abastecimientos')]);
