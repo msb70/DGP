@@ -3,7 +3,7 @@
    Roles y permisos: matriz editable (tabla rol_permisos, protegida por RLS con roles.gestionar).
    Registro de seguridad: cambios de perfiles, matriz y reglas sellados por el servidor. */
 window.USR = (function () {
-  const U = { tab: 'usuarios', perfiles: [], roles: [], permisos: [], rp: [], auth: {}, filtro: '', cargado: false };
+  const U = { tab: 'usuarios', perfiles: [], roles: [], permisos: [], rp: [], auth: {}, filtro: '', estado: 'activos', cargado: false };   // 14-dic: filtro de estado, por defecto activos
   const enProd = () => window.Auth && Auth.activo;
   const fechaH = t => fmtFechaHora(t);   // 8-dic: dd/mm/aaaa
 
@@ -36,22 +36,26 @@ window.USR = (function () {
   // ---------------- USUARIOS ----------------
   function renderUsuarios(body) {
     const g = puede('usuarios.gestionar'); const f = U.filtro.toLowerCase();
-    const rows = U.perfiles.filter(p => !f || [p.nombre, p.email, rolN(p.rol)].join(' ').toLowerCase().includes(f));
+    const rows = U.perfiles.filter(p => (U.estado === 'todos' || (U.estado === 'activos') === !!p.activo) && (!f || [p.nombre, p.email, rolN(p.rol)].join(' ').toLowerCase().includes(f)));
+    // 14-dic-2026: «Borrar» solo para quien nunca inició sesión (nunca creó su clave); el servidor lo vuelve a comprobar
+    const borrable = p => { const a = U.auth[p.id]; return !!a && !a.ultimo_acceso && !p.ultimo_acceso && p.id !== Auth.perfil.id; };
     const act = U.perfiles.filter(p => p.activo).length, pend = U.perfiles.filter(p => !p.activo && p.rol === 'sin_rol').length;
     body.innerHTML = `<div class="grid g4" style="margin-bottom:14px">${[['Usuarios', U.perfiles.length, 'registrados en la plataforma'], ['Activos', act, 'con rol y acceso'], ['Pendientes', pend, 'sin rol asignado'], ['Roles', U.roles.filter(r => r.codigo !== 'sin_rol').length, 'configurables en la matriz']].map(k => `<div class="tile"><div class="l">${k[0]}</div><div class="v" style="font-size:24px">${k[1]}</div><div class="s">${k[2]}</div></div>`).join('')}</div>
     <div class="card"><div class="hd"><div><h2>Usuarios</h2><div class="sub">Cada persona entra con su correo. El rol define qué vistas ve y qué puede modificar; la base de datos lo hace cumplir aunque alguien manipule el navegador.</div></div>
-      <div class="row"><input id="usr-q" placeholder="Buscar nombre, correo o rol" value="${esc(U.filtro)}" style="min-width:220px">${g ? '<button class="btn" id="usr-new">Nuevo usuario</button>' : ''}</div></div>
+      <div class="row"><input id="usr-q" placeholder="Buscar nombre, correo o rol" value="${esc(U.filtro)}" style="min-width:220px"><select id="usr-estado" aria-label="Estado">${[['activos', 'Activos'], ['inactivos', 'Inactivos'], ['todos', 'Todos']].map(([v, l]) => `<option value="${v}" ${U.estado === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${g ? '<button class="btn" id="usr-new">Nuevo usuario</button>' : ''}</div></div>
       ${U.authError ? `<div class="alert warn"><span class="dot"></span><div><b>Gestión de cuentas no disponible</b><small>${esc(U.authError)}. Despliega la Edge Function "usuarios" (ver README).</small></div></div>` : ''}
       <div class="tw"><table><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Persona vinculada</th><th>Estado</th><th>Último acceso</th><th></th></tr></thead><tbody>
       ${rows.map(p => { const a = U.auth[p.id] || {}; const yo = p.id === Auth.perfil.id; return `<tr><td><b>${esc(p.nombre || '—')}</b>${yo ? ' <span class="pill p-info nodot">tú</span>' : ''}</td><td class="mini">${esc(p.email)}${a.confirmado === false ? '<br><span class="pill p-warn nodot">correo sin confirmar</span>' : ''}</td><td>${esc(rolN(p.rol))}</td><td class="mini">${esc((persona(p.persona_id) || {}).nombre || '—')}</td><td>${p.activo ? '<span class="pill p-ok">Activo</span>' : p.rol === 'sin_rol' ? '<span class="pill p-warn">Pendiente</span>' : '<span class="pill p-mut">Inactivo</span>'}${p.debe_cambiar_clave ? '<br><span class="mini">clave temporal</span>' : ''}</td><td class="mini">${fechaH(p.ultimo_acceso || a.ultimo_acceso)}</td>
-        <td style="white-space:nowrap">${g ? `<button class="btn sec xs" data-ued="${p.id}">Editar</button> ${yo ? '' : `<button class="btn sec xs" data-ureset="${p.id}">Clave</button> <button class="btn ${p.activo ? 'warn' : ''} xs" data-uest="${p.id}">${p.activo ? 'Desactivar' : 'Activar'}</button>`}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="7" class="note">Sin usuarios</td></tr>'}
+        <td style="white-space:nowrap">${g ? `<button class="btn sec xs" data-ued="${p.id}">Editar</button> ${yo ? '' : `<button class="btn sec xs" data-ureset="${p.id}">Clave</button> <button class="btn ${p.activo ? 'warn' : ''} xs" data-uest="${p.id}">${p.activo ? 'Desactivar' : 'Activar'}</button>${borrable(p) ? ` <button class="btn warn xs" data-udel="${p.id}" title="Nunca inició sesión: se puede borrar">Borrar</button>` : ''}`}` : ''}</td></tr>`; }).join('') || `<tr><td colspan="7" class="note">Sin usuarios${U.estado !== 'todos' ? ` ${U.estado}` : ''}</td></tr>`}
       </tbody></table></div></div>`;
+    $('usr-estado').onchange = e => { U.estado = e.target.value; renderUsuarios(body); };
     $('usr-q').oninput = e => { U.filtro = e.target.value; const pos = e.target.selectionStart; renderUsuarios(body); const q = $('usr-q'); q.focus(); q.setSelectionRange(pos, pos); };
     if (g) {
       $('usr-new').onclick = () => modalUsuario(null);
       body.querySelectorAll('[data-ued]').forEach(b => b.onclick = () => modalUsuario(U.perfiles.find(p => p.id === b.dataset.ued)));
       body.querySelectorAll('[data-ureset]').forEach(b => b.onclick = () => resetClave(U.perfiles.find(p => p.id === b.dataset.ureset)));
       body.querySelectorAll('[data-uest]').forEach(b => b.onclick = () => cambiarEstado(U.perfiles.find(p => p.id === b.dataset.uest)));
+      body.querySelectorAll('[data-udel]').forEach(b => b.onclick = () => borrarUsuario(U.perfiles.find(p => p.id === b.dataset.udel)));
     }
   }
   const opcionesRol = sel => U.roles.filter(r => r.codigo !== 'sin_rol' && (r.codigo !== 'admin' || puede('roles.gestionar') || sel === 'admin')).map(r => `<option value="${r.codigo}" ${r.codigo === sel ? 'selected' : ''}>${esc(r.nombre)}</option>`).join('');
@@ -111,6 +115,10 @@ window.USR = (function () {
   async function resetClave(p) {
     if (!confirm(`¿Generar una contraseña temporal nueva para ${p.nombre || p.email}? La actual deja de funcionar.`)) return;
     try { const r = await DB.fn('usuarios', { accion: 'reset_clave', id: p.id }); U.cargado = false; await render(); mostrarClave(p.email, r.clave_temporal); } catch (e) { toast(Auth.errorTexto(e)); }
+  }
+  async function borrarUsuario(p) {
+    if (!p || !confirm(`¿Borrar a ${p.nombre || p.email}? Nunca inició sesión. Se elimina su cuenta y no se puede deshacer (se puede volver a crear con el mismo correo).`)) return;
+    try { await DB.fn('usuarios', { accion: 'borrar', id: p.id }); toast('Usuario borrado'); U.cargado = false; await render(); } catch (e) { toast(Auth.errorTexto(e)); }
   }
   async function cambiarEstado(p) {
     const activar = !p.activo;
