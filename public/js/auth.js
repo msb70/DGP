@@ -139,7 +139,7 @@ window.Auth = (function () {
   }
   window.addEventListener('unhandledrejection', ev => {
     const t = errorTexto(ev.reason); console.error('[DGP]', ev.reason);
-    try { if (typeof toast === 'function') toast('No se guardó: ' + t); } catch (x) { }
+    try { if (typeof toast === 'function') toast('No se guardó: ' + t, 'error'); } catch (x) { }
     if (/sesión expiró/.test(t) && st.activo) setTimeout(() => location.reload(), 2500);
   });
   return {

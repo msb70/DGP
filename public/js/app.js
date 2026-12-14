@@ -162,7 +162,28 @@ function renderPlanDia() {
   const rs0 = $('plzona-reset'); if (rs0) rs0.onclick = e => { e.preventDefault(); rutasDiaGuardar(F, null); render(); };
 }
 const viajeDe = (g, r) => { const v = veh(r.vehiculo_id) || {}; const d = `${v.placa || ''}${v.nombre ? ' · ' + v.nombre : ''}`; return g.rutas.length > 1 ? `Camión ${g.rutas.indexOf(r) + 1} de ${g.rutas.length} · ${d}` : `Camión único · ${d}`; };
-const toast = t => { const e = $('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 3000); };
+/* 14-dic-2026 (Miguel): «debe dar un mensaje tanto si al grabar fue correcta como si falló, y por qué falló».
+   toast(t, tipo): 'error' | 'ok' | (vacío = se deduce del texto). Los errores salen en rojo, 8 s, y se cierran al tocarlos. */
+const TOAST_ERR = /^(⚠|no se|no tienes|no pud|no hay|no es posible|no puede|no está|no existe|error|fall[óo]|falta|tu sesión|sin permiso|solo quien|imposible)/i;
+const toast = (t, tipo) => { const e = $('toast'); const txt = String(t == null ? '' : t); const err = tipo === 'error' || (tipo !== 'ok' && TOAST_ERR.test(txt.trim()));
+  e.textContent = (err && !/^⚠/.test(txt) ? '⚠ ' : '') + txt; e.classList.toggle('err', err); e.classList.add('on'); e.onclick = () => e.classList.remove('on');
+  clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), err ? 8000 : 3000); };
+// Mensajes dentro de ventanas (elementos «…-msg»): antes eran una línea gris que pasaba desapercibida. Ahora, al escribirse,
+// se pintan como aviso rojo (error) o verde (éxito) y se muestran en pantalla.
+(function () {
+  const OK = /^(✓|✅|listo|guardad|conectad|correcto|enviad|cread)/i;
+  const marcar = el => { const t = (el.textContent || '').trim(); el.classList.remove('msg-err', 'msg-ok'); if (!t) return; el.classList.add(OK.test(t) ? 'msg-ok' : 'msg-err'); try { el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (x) { } };
+  const obs = new MutationObserver(ms => { const vistos = new Set(); ms.forEach(m => { let el = m.target.nodeType === 3 ? m.target.parentElement : m.target; while (el && !(el.id && /-msg$/.test(el.id))) el = el.parentElement; if (el && !vistos.has(el)) { vistos.add(el); marcar(el); } }); });
+  const iniciar = () => obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+  if (document.body) iniciar(); else document.addEventListener('DOMContentLoaded', iniciar);
+})();
+// Errores al pulsar un botón que no son de una petición (excepciones síncronas): antes no se veía nada.
+window.addEventListener('error', ev => {
+  const f = String(ev.filename || ''); if (!/\/js\//.test(f) || !ev.message || /ResizeObserver/i.test(ev.message)) return;
+  console.error('[DGP]', ev.error || ev.message);
+  const ahora = Date.now(); if (window.__ultErr && ahora - window.__ultErr < 3000) return; window.__ultErr = ahora;
+  toast('No se pudo completar la acción: ' + String(ev.message).replace(/^Uncaught\s+/, ''), 'error');
+});
 
 // ===================== CARGA =====================
 /* Producción: la operación se carga por ventana (rutas y pedidos abiertos o de los últimos días) y los historiales
@@ -1222,6 +1243,7 @@ function render() {
   if (ver('picking')) renderPicking(); if (ver('gd')) renderGD(); if (ver('incent')) renderIncentivos(); if (ver('reportes') && typeof renderReportes === 'function') renderReportes();
   if (ver('verif')) renderVerif(); else { const pv = S.rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado)).length; $('n-verif').textContent = pv; $('n-verif').className = 'n' + (pv ? ' hot' : ''); }
   if (ver('avisos')) renderAvisos(); else $('n-avisos').textContent = S.notificaciones.length;
+  if (S.view !== 'recepcion' && typeof rcContar === 'function' && puede('ver.recepcion')) rcContar();   // 14-dic-2026: contador del menú
   S.pintada = S.view;
 }
 // 11-dic-2026 (Miguel): artículos de los manifiestos en orden alfabético por nombre
