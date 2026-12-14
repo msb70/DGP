@@ -168,7 +168,7 @@ const toast = t => { const e = $('toast'); e.textContent = t; e.classList.add('o
 /* Producción: la operación se carga por ventana (rutas y pedidos abiertos o de los últimos días) y los historiales
    por los últimos N registros, para que la torre no se vuelva más lenta cada día. En demo se carga todo como en la v2. */
 const diasAtras = n => fechaPA(new Date(Date.now() - n * 864e5));
-async function porIds(table, col, ids, order) { if (!ids.length) return []; const out = []; for (let i = 0; i < ids.length; i += 120) out.push(...await DB.all(table, { [col]: ids.slice(i, i + 120) }, order)); if (order) out.sort((a, b) => (a[order] > b[order] ? 1 : a[order] < b[order] ? -1 : 0)); return out; }
+async function porIds(table, col, ids, order, cols) { if (!ids.length) return []; const out = []; for (let i = 0; i < ids.length; i += 120) out.push(...await DB.all(table, { [col]: ids.slice(i, i + 120) }, order, cols ? { cols } : {})); if (order) out.sort((a, b) => (a[order] > b[order] ? 1 : a[order] < b[order] ? -1 : 0)); return out; }
 const ABIERTOS = '(pendiente_validar,elegible,en_excepcion,planificado,pendiente_autorizacion,diferido,no_entregado)';   // 13-dic: los no entregados siguen cargados para reprogramarlos
 async function cargarOperacion(sinLineas) {   // sinLineas: el sondeo en vivo no las usa (5.000+ filas cada 10 s)
   if (!PROD || DB.getMode() !== 'supabase') {
@@ -183,7 +183,7 @@ async function cargarOperacion(sinLineas) {   // sinLineas: el sondeo en vivo no
   const enVentana = new Set(rutas.map(r => r.id)); const faltan = [...new Set(pedidos.map(p => p.ruta_id).filter(x => x && !enVentana.has(x)))];
   const rutasRef = faltan.length ? await porIds('rutas', 'id', faltan, 'codigo') : [];
   const rid = rutas.map(r => r.id), pid = pedidos.map(p => p.id);
-  const [paradas, manifiestos, costos, peajes, paquetes, abast, lineas] = await Promise.all([porIds('paradas', 'ruta_id', rid, 'secuencia'), porIds('manifiestos', 'ruta_id', rid), porIds('costos_ruta', 'ruta_id', rid), porIds('peajes', 'ruta_id', rid), porIds('paquetes', 'ruta_id', rid, 'numero'), porIds('abastecimientos', 'ruta_id', rid), sinLineas ? Promise.resolve([]) : porIds('pedido_lineas', 'pedido_id', pid)]);
+  const [paradas, manifiestos, costos, peajes, paquetes, abast, lineas] = await Promise.all([porIds('paradas', 'ruta_id', rid, 'secuencia', DB.PARADAS_LIGERO), porIds('manifiestos', 'ruta_id', rid), porIds('costos_ruta', 'ruta_id', rid), porIds('peajes', 'ruta_id', rid), porIds('paquetes', 'ruta_id', rid, 'numero'), porIds('abastecimientos', 'ruta_id', rid), sinLineas ? Promise.resolve([]) : porIds('pedido_lineas', 'pedido_id', pid)]);
   const mlineas = await porIds('manifiesto_lineas', 'manifiesto_id', manifiestos.map(m => m.id));
   return { pedidos, lineas, rutas, rutasRef, paradas, manifiestos, mlineas, costos, peajes, paquetes, abast };
 }
