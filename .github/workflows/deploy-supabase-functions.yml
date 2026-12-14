@@ -1,6 +1,6 @@
 # DGP · Despliegue automático de Edge Functions a producción.
 # Solo se ejecuta cuando "QA" termina EN VERDE sobre un push a main. Si la QA falla, no se despliega nada.
-# Despliega si el commit cambió supabase/functions/**, supabase/config.toml o este workflow (o si se lanza a mano).
+# Despliega SIEMPRE todas las funciones tras una QA en verde en main (o si se lanza a mano). Ver nota del 14-dic-2026.
 # verify_jwt por función se toma de supabase/config.toml (whatsapp y zoho-diag van sin JWT).
 # Las migraciones SQL NO se aplican aquí: siguen siendo un paso manual.
 # Secreto requerido en el repo: SUPABASE_ACCESS_TOKEN (bóveda: consultoria/dgp/prod/SUPABASE_ACCESS_TOKEN).
@@ -36,15 +36,10 @@ jobs:
       - name: ¿Cambiaron funciones?
         id: cambios
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "desplegar=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if git diff --name-only HEAD~1 HEAD | grep -qE '^(supabase/(functions/|config\.toml$)|\.github/workflows/deploy-supabase-functions\.yml$)'; then
-            echo "desplegar=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Sin cambios en supabase/functions ni en supabase/config.toml: no se despliega."
-            echo "desplegar=false" >> "$GITHUB_OUTPUT"
-          fi
+          # 14-dic-2026: antes solo se desplegaba si ESTE commit tocaba supabase/functions. Si la QA de un commit con cambios
+          # fallaba (no se desplegaba) y el arreglo siguiente no tocaba funciones, la versión nueva nunca llegaba a producción
+          # (pasó con «usuarios» en #86/#87). Ahora, con la QA en verde, se despliegan siempre todas: es idempotente.
+          echo "desplegar=true" >> "$GITHUB_OUTPUT"
       - uses: supabase/setup-cli@v1
         if: steps.cambios.outputs.desplegar == 'true'
         with:
