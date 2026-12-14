@@ -21,7 +21,7 @@ async function renderRecepcion(recargar) {
   document.querySelectorAll('#rc-tabs button').forEach(b => { b.classList.toggle('on', b.dataset.t === RC.tab); b.onclick = () => { RC.tab = b.dataset.t; renderRecepcion(); }; });
   const ed = puede('recepcion.registrar');
   if (RC.tab === 'pend') {
-    const P = RC.rutas.filter(r => !RC.recibidas.has(r.id) && r.estado !== 'conciliada').sort((a, b) => (a.estado === 'cerrada' ? 0 : 1) - (b.estado === 'cerrada' ? 0 : 1) || (b.fecha || '').localeCompare(a.fecha || ''));
+    const P = RC.rutas.filter(r => !RC.recibidas.has(r.id) && r.estado !== 'conciliada'); RC_N.n = P.length; RC_N.t = Date.now(); rcPintarN(RC_N.n); P.sort((a, b) => (a.estado === 'cerrada' ? 0 : 1) - (b.estado === 'cerrada' ? 0 : 1) || (b.fecha || '').localeCompare(a.fecha || ''));
     box.innerHTML = `<div class="tw"><table><thead><tr><th>Viaje</th><th>Camión</th><th>Conductor</th><th>Estado</th><th>Llegada</th><th class="num">Km</th><th></th></tr></thead><tbody>${P.map(r => { const v = veh(r.vehiculo_id) || {}; return `<tr><td><b>${esc(r.codigo)}</b> <span class="mini">${esc(fmtFecha(r.fecha || ''))}</span></td><td class="code">${esc(v.placa || '')}</td><td>${esc(r.conductor || '—')}</td><td>${rpill(r.estado)}${r.estado === 'en_ruta' ? '<br><span class="mini">el conductor no ha registrado la llegada</span>' : ''}</td><td class="mini">${r.llegada_at ? fmtFechaHora(r.llegada_at) : '—'}</td><td class="num">${r.km_real ?? '—'}</td><td>${ed ? `<button class="btn ${r.estado === 'cerrada' ? '' : 'sec'} sm" data-rc="${r.id}">Recibir camión</button>` : '<span class="mini">sin permiso</span>'}</td></tr>`; }).join('') || '<tr><td colspan="7" class="note">No hay camiones por recibir.</td></tr>'}</tbody></table></div>`;
     document.querySelectorAll('[data-rc]').forEach(b => b.onclick = () => rcRecibir(b.dataset.rc));
   } else {
@@ -172,4 +172,21 @@ async function rcCrearDevoluciones(id) {
   if (r && r.error) return toast('Zoho: ' + r.error);
   const D = (r && r.devoluciones) || []; const ok = D.filter(x => x.estado === 'creada').length; const err = D.filter(x => x.estado === 'error');
   toast(`${ok} devolución(es) en Zoho${err.length ? ` · ${err.length} con error: ${err[0].error}` : ''}`); RC.cargado = false; renderRecepcion(true);
+}
+
+/* 14-dic-2026 (Miguel): contador rojo en el menú «Recepción de camiones», igual que Verificación de salida: viajes en ruta o
+   cerrados que aún no tienen acta de recepción (mismo criterio que la pestaña «Pendientes»). Consulta ligera (solo ids), como
+   mucho una vez por minuto; dentro de la vista se usa la lista ya cargada. */
+let RC_N = { t: 0, n: null, corriendo: false };
+function rcPintarN(n) { const el = document.getElementById('n-recep'); if (!el || n == null) return; el.hidden = false; el.textContent = n; el.className = 'n' + (n ? ' hot' : ''); }
+async function rcContar(forzar) {
+  if (RC_N.corriendo || (!forzar && Date.now() - RC_N.t < 60000)) { rcPintarN(RC_N.n); return; }
+  RC_N.corriendo = true;
+  try {
+    const rs = await DB.all('rutas', { estado: ['en_ruta', 'cerrada'] }, 'fecha', { desc: true, limit: 400, cols: 'id' });
+    const a = rs.length ? await DB.all('recepciones', null, 'created_at', { desc: true, limit: 400, cols: 'ruta_id' }) : [];
+    const rec = new Set(a.map(x => x.ruta_id));
+    RC_N.n = rs.filter(r => !rec.has(r.id)).length; RC_N.t = Date.now();
+  } catch (e) { console.warn('contador de recepción', e); }
+  RC_N.corriendo = false; rcPintarN(RC_N.n);
 }

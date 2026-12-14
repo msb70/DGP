@@ -89,6 +89,10 @@ input[type=number]{width:120px;font-family:var(--mono)} label.f{display:flex;fle
 .log div{padding:3px 0;border-bottom:1px solid var(--line)} .log div:last-child{border-bottom:none} .log span{color:var(--muted)}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(10px);background:#0F172A;color:#fff;padding:11px 18px;border-radius:12px;font-size:13px;box-shadow:var(--shadow-lg);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:90vw;z-index:1000}
 .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast.err{background:#B91C1C;font-weight:600;max-width:min(640px,92vw);pointer-events:auto;cursor:pointer}
+/* 14-dic-2026: mensajes de ventanas (…-msg) visibles */
+.msg-err{display:block;color:#991B1B!important;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:8px 10px;font-weight:600}
+.msg-ok{display:block;color:#166534!important;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;padding:8px 10px;font-weight:600}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;font-size:13px} .kv b{font-weight:600;color:var(--muted)}
 .chart{width:100%;height:auto;display:block}
 .stage{display:flex;gap:0;align-items:center;flex-wrap:wrap}
