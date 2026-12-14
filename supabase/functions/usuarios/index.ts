@@ -135,6 +135,18 @@ Deno.serve(async (req) => {
         await auditar(activo ? "activado" : "desactivado", `${t.email} ${activo ? "activado" : "desactivado"}`, t.id);
         return json(req, { ok: true });
       }
+      case "borrar": {
+        // 14-dic-2026 (Miguel): se puede borrar un usuario que nunca creó su clave, es decir, que nunca inició sesión
+        // (con contraseña temporal o con invitación, el primer acceso es cuando la crea). Se comprueba aquí, no en el navegador.
+        const t = await objetivo(b.id);
+        const { data: au, error: ae } = await admin.auth.admin.getUserById(t.id);
+        if (ae || !au?.user) throw new Error("Cuenta no encontrada");
+        if (au.user.last_sign_in_at) throw new Error("Este usuario ya inició sesión y creó su clave: desactívalo en lugar de borrarlo");
+        const { error } = await admin.auth.admin.deleteUser(t.id);   // el perfil se borra en cascada
+        if (error) throw error;
+        await auditar("borrado", `${t.email} (${t.rol}) borrado: nunca creó su clave`, t.id);
+        return json(req, { ok: true });
+      }
       default: return json(req, { error: "Acción desconocida" }, 400);
     }
   } catch (e) {
