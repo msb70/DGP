@@ -32,9 +32,12 @@ async function ccEjecutar({ tipo, id, nombre, motivo, autorizado }) {
   if (cambio && !autorizado) throw new Error('Indica quién autorizó el cambio');
   let quitado = [], vaciadas = [];
   if (!n && S.rutas.some(x => x.vehiculo_id === v.id && x.estado === 'liberada')) throw new Error(`El camión ${v.placa} tiene viajes ya liberados: no puede quedar sin conductor (cámbialo por otro)`);
-  if (n) { const libs = S.rutas.filter(x => x.conductor === n && x.vehiculo_id !== v.id && x.estado === 'liberada'); if (libs.length) throw new Error(`${n} lleva viajes ya liberados en otro camión: ${libs.map(ccFV).join(', ')}. Asígnales otro conductor antes de moverlo`); }
-  if (n) { const otros = S.vehiculos.filter(x => x.conductor === n && x.id !== v.id); quitado = otros.map(x => x.placa); for (const x of otros) await DB.update('vehiculos', { id: x.id }, { conductor: null });
-    const qr = S.rutas.filter(x => x.conductor === n && x.vehiculo_id !== v.id && CC_ABIERTAS.includes(x.estado)); vaciadas = qr.map(ccFV); for (const x of qr) await DB.update('rutas', { id: x.id }, { conductor: null }); }
+  // 14-dic-2026 (Miguel): con el permiso «conductor.cambiar» se puede asignar aunque lleve viajes liberados en otro camión (los conserva)
+  const libsN = n ? S.rutas.filter(x => x.conductor === n && x.vehiculo_id !== v.id && x.estado === 'liberada') : [];
+  if (libsN.length && !ccPuedeCambiar()) throw new Error(`${n} lleva viajes ya liberados en otro camión: ${libsN.map(ccFV).join(', ')}. Solo quien tiene el permiso «Cambiar o quitar el conductor» puede asignarlo igual`);
+  const conLib = id2 => S.rutas.some(y => y.vehiculo_id === id2 && y.conductor === n && y.estado === 'liberada');
+  if (n) { const otros = S.vehiculos.filter(x => x.conductor === n && x.id !== v.id && !conLib(x.id)); quitado = otros.map(x => x.placa); for (const x of otros) await DB.update('vehiculos', { id: x.id }, { conductor: null });
+    const qr = S.rutas.filter(x => x.conductor === n && x.vehiculo_id !== v.id && CC_ABIERTAS.includes(x.estado) && x.estado !== 'liberada'); vaciadas = qr.map(ccFV); for (const x of qr) await DB.update('rutas', { id: x.id }, { conductor: null }); }
   await DB.update('vehiculos', { id: v.id }, { conductor: n });
   const pr = S.rutas.filter(x => x.vehiculo_id === v.id && CC_ABIERTAS.includes(x.estado)); for (const x of pr) await DB.update('rutas', { id: x.id }, { conductor: n });
   await DB.insert('conductor_cambios', [{ id: DB.uuid(), created_at: new Date().toISOString(), tipo, ruta_id: r ? r.id : null, ruta_codigo: r ? r.codigo : null, ruta_fecha: r ? r.fecha : null, vehiculo_id: v.id, placa: v.placa, anterior: ant, nuevo: n, es_cambio: cambio, motivo: motivo || null, autorizado_por: autorizado || null, ejecutado_por: ACTOR, rutas_actualizadas: pr.map(ccFV), quitado_de: quitado, rutas_sin_conductor: vaciadas }]);
@@ -63,8 +66,9 @@ async function ccModal(tipo, id, preset) {
     <div class="mini" style="margin-top:4px">Autoriza quien hace el cambio (tú: ${esc(ACTOR)}, con el permiso «Cambiar o quitar el conductor»). Queda en el historial.</div>` : '<div class="mini" style="margin-top:8px">Primera asignación: queda registrada en el historial.</div>'}
     <div class="form-err" id="cc-err" hidden></div>
     <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn sec" id="cc-x">Cancelar</button><button class="btn" id="cc-ok">${ant ? 'Guardar cambio' : 'Asignar'}</button></div>`);
-  const impacto = () => { const n = $('cc-n').value; const en = n && S.vehiculos.find(x => x.conductor === n && x.id !== v.id);
-    $('cc-imp').innerHTML = `${n ? `<b>${esc(n)}</b> quedará en el camión ${esc(v.placa)}` : `El camión ${esc(v.placa)} quedará sin conductor`}${abiertas.length ? ` y en sus viajes que no han salido: ${abiertas.map(esc).join(', ')}` : ''}.${en ? ` Se quitará de ${esc(en.placa)}${S.rutas.some(x => x.vehiculo_id === en.id && CC_ABIERTAS.includes(x.estado)) ? ' (sus viajes que no han salido quedarán sin conductor)' : ''}.` : ''}`; };
+  const impacto = () => { const n = $('cc-n').value; const libsN = n ? S.rutas.filter(x => x.conductor === n && x.vehiculo_id !== v.id && x.estado === 'liberada') : [];
+    const en = n && S.vehiculos.find(x => x.conductor === n && x.id !== v.id && !S.rutas.some(y => y.vehiculo_id === x.id && y.conductor === n && y.estado === 'liberada'));
+    $('cc-imp').innerHTML = `${n ? `<b>${esc(n)}</b> quedará en el camión ${esc(v.placa)}` : `El camión ${esc(v.placa)} quedará sin conductor`}${abiertas.length ? ` y en sus viajes que no han salido: ${abiertas.map(esc).join(', ')}` : ''}.${en ? ` Se quitará de ${esc(en.placa)}${S.rutas.some(x => x.vehiculo_id === en.id && CC_ABIERTAS.includes(x.estado)) ? ' (sus viajes que no han salido quedarán sin conductor)' : ''}.` : ''}${libsN.length ? `<div class="form-err" style="display:block;margin-top:6px;background:#fff7e6;border-color:#f5b041;color:#7a4b00">⚠ ${esc(n)} ya lleva ${libsN.length === 1 ? 'el viaje liberado' : 'los viajes liberados'} ${libsN.map(x => esc(ccFV(x))).join(', ')} en otro camión y ${libsN.length === 1 ? 'lo conservará' : 'los conservará'}.${ccPuedeCambiar() ? '' : ' Para asignarlo necesitas el permiso «Cambiar o quitar el conductor».'}</div>` : ''}`; };
   $('cc-n').onchange = impacto; impacto();
   $('cc-x').onclick = closeModal;
   $('cc-ok').onclick = async () => {
