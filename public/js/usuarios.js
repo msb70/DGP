@@ -7,12 +7,18 @@ window.USR = (function () {
   const enProd = () => window.Auth && Auth.activo;
   const fechaH = t => fmtFechaHora(t);   // 8-dic: dd/mm/aaaa
 
+  // 14-dic-2026 (Miguel: «tarda mucho abriendo usuarios»): antes se esperaba todo en serie, incluida la Edge Function «listar»
+  // (1,3–1,9 s y hasta 7 s en arranque en frío) solo para mostrar «confirmado» y «último acceso». Ahora tablas, personas y la
+  // función van en paralelo; la lista se pinta con las tablas y la función completa esas columnas cuando llega, sin bloquear.
   async function cargar() {
+    const auth = puede('usuarios.gestionar') ? DB.fn('usuarios', { accion: 'listar' }) : null;
+    const pers = (S.personas || []).length ? null : DB.all('personas', null, 'nombre');
     const [perfiles, roles, permisos, rp] = await Promise.all([DB.all('perfiles', null, 'nombre'), DB.all('roles', null, 'orden'), DB.all('permisos', null, 'orden'), DB.all('rol_permisos')]);
-    Object.assign(U, { perfiles, roles, permisos, rp, cargado: true });
-    // 14-dic-2026: si la carga general falló, S.personas queda vacío y no se podía vincular a nadie (ni crear conductores)
-    if (!(S.personas || []).length) S.personas = await DB.all('personas', null, 'nombre');
-    if (puede('usuarios.gestionar')) { try { const r = await DB.fn('usuarios', { accion: 'listar' }); U.auth = {}; (r.usuarios || []).forEach(u => U.auth[u.id] = u); } catch (e) { U.authError = e.message; } }
+    Object.assign(U, { perfiles, roles, permisos, rp, cargado: true, authCargando: !!auth });
+    if (pers) { try { S.personas = await pers; } catch (e) { } }
+    if (auth) auth.then(r => { U.auth = {}; (r.usuarios || []).forEach(u => U.auth[u.id] = u); U.authError = null; })
+      .catch(e => { U.authError = e.message; })
+      .finally(() => { U.authCargando = false; if (S.view === 'usuarios' && U.tab === 'usuarios') render(); });
   }
   const rolN = c => (U.roles.find(r => r.codigo === c) || {}).nombre || ROL_N[c] || c;
   const persona = id => S.personas.find(p => p.id === id);
