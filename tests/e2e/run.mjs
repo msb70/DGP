@@ -156,6 +156,15 @@ await prueba('Conductor sin persona vinculada es rechazado; con persona se crea'
   assert(opt && opt.dis && /luis@dgp\.test/.test(opt.t), `la persona vinculada no se ve deshabilitada con su usuario: ${JSON.stringify(opt)}`);
   await admin.evaluate(() => closeModal());
 }, admin);
+// 14-dic-2026 (Miguel): casilla «Es conductor» crea su ficha en Personas; repetir el nombre reutiliza la ficha sin usuario
+await prueba('Es conductor: el alta crea la persona conductor y la vincula', async () => {
+  await admin.click('#usr-new'); await admin.fill('#u-email', 'chofer.nuevo@dgp.test'); await admin.fill('#u-nombre', 'Chofer Nuevo Casilla');
+  await admin.check('#u-cond'); assert(await admin.isHidden('#u-persona-f'), 'la persona del maestro debería ocultarse'); await admin.fill('#u-tel', '+507 6000-1111'); await admin.click('#u-ok');
+  await admin.waitForSelector('dd.code'); await admin.click('#modal-body button:has-text("Listo")');
+  const per = sql(`select p.rol || '|' || coalesce(p.telefono,'') || '|' || (f.persona_id = p.id) from perfiles f join personas p on p.id = f.persona_id where f.email = 'chofer.nuevo@dgp.test'`);
+  assert(/^conductor\|\+507 6000-1111\|(t|true)$/.test(per), 'persona no creada o no vinculada: ' + per);
+  assert(sql(`select rol from perfiles where email = 'chofer.nuevo@dgp.test'`) === 'conductor', 'el rol no quedó en conductor');
+}, admin);
 await prueba('Matriz de permisos: conceder y retirar queda auditado por el servidor', async () => {
   await admin.click('#usr-tabs button[data-t=roles]'); const cb = admin.locator('[data-rp="verificador|ver.avisos"]'); await cb.waitFor();
   await cb.check(); await hasta(() => sql(`select count(*) from rol_permisos where rol='verificador' and permiso='ver.avisos'`) === '1');

@@ -81,12 +81,12 @@ window.USR = (function () {
     const esCond = () => !!($('u-cond') && $('u-cond').checked);
     const ajustaCond = () => { const c = esCond(); $('u-rol-f').hidden = c; $('u-persona-f').hidden = c; if ($('u-tel-f')) $('u-tel-f').hidden = !c; if (c) $('u-rol').value = 'conductor'; $('u-msg').textContent = ''; };
     if ($('u-cond')) $('u-cond').onchange = ajustaCond;
-    $('u-rol').onchange = () => { if (nuevo && $('u-rol').value === 'conductor' && !$('u-persona').value && $('u-cond')) { $('u-cond').checked = true; ajustaCond(); return; } if ($('u-rol').value === 'conductor' && !$('u-persona').value) $('u-msg').textContent = 'Vincula la persona del conductor: sin eso no verá ninguna ruta.'; };
+    $('u-rol').onchange = () => { if ($('u-rol').value === 'conductor' && !$('u-persona').value) $('u-msg').textContent = nuevo ? 'Marca «Es conductor» para crear su ficha, o vincula su persona del maestro: sin eso no verá ninguna ruta.' : 'Vincula la persona del conductor: sin eso no verá ninguna ruta.'; };
     $('u-ok').onclick = async () => {
       const datos = { nombre: $('u-nombre').value.trim(), rol: $('u-rol').value, persona_id: $('u-persona').value || null, bodega_codigo: $('u-bodega').value || null };
       if (!datos.nombre) return $('u-msg').textContent = 'Escribe el nombre.';
       if (esCond()) { datos.rol = 'conductor'; datos.persona_id = null; datos.crear_persona = true; datos.telefono = ($('u-tel').value || '').trim() || null; if (datos.nombre.length < 3) return $('u-msg').textContent = 'Escribe el nombre completo del conductor (así saldrá en camiones y viajes).'; }
-      else if (datos.rol === 'conductor' && !datos.persona_id) return $('u-msg').textContent = 'Marca «Es conductor» o vincula su persona del maestro.';
+      else if (datos.rol === 'conductor' && !datos.persona_id) return $('u-msg').textContent = 'Un conductor debe estar vinculado a su persona del maestro: marca «Es conductor» para crearla.';
       try {
         if (nuevo) {
           const email = $('u-email').value.trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return $('u-msg').textContent = 'Correo no válido.';
