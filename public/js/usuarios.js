@@ -7,12 +7,18 @@ window.USR = (function () {
   const enProd = () => window.Auth && Auth.activo;
   const fechaH = t => fmtFechaHora(t);   // 8-dic: dd/mm/aaaa
 
+  // 14-dic-2026 (Miguel: «tarda mucho abriendo usuarios»): antes se esperaba todo en serie, incluida la Edge Function «listar»
+  // (1,3–1,9 s y hasta 7 s en arranque en frío) solo para mostrar «confirmado» y «último acceso». Ahora tablas, personas y la
+  // función van en paralelo; la lista se pinta con las tablas y la función completa esas columnas cuando llega, sin bloquear.
   async function cargar() {
+    const auth = puede('usuarios.gestionar') ? DB.fn('usuarios', { accion: 'listar' }) : null;
+    const pers = (S.personas || []).length ? null : DB.all('personas', null, 'nombre');
     const [perfiles, roles, permisos, rp] = await Promise.all([DB.all('perfiles', null, 'nombre'), DB.all('roles', null, 'orden'), DB.all('permisos', null, 'orden'), DB.all('rol_permisos')]);
-    Object.assign(U, { perfiles, roles, permisos, rp, cargado: true });
-    // 14-dic-2026: si la carga general falló, S.personas queda vacío y no se podía vincular a nadie (ni crear conductores)
-    if (!(S.personas || []).length) S.personas = await DB.all('personas', null, 'nombre');
-    if (puede('usuarios.gestionar')) { try { const r = await DB.fn('usuarios', { accion: 'listar' }); U.auth = {}; (r.usuarios || []).forEach(u => U.auth[u.id] = u); } catch (e) { U.authError = e.message; } }
+    Object.assign(U, { perfiles, roles, permisos, rp, cargado: true, authCargando: !!auth });
+    if (pers) { try { S.personas = await pers; } catch (e) { } }
+    if (auth) auth.then(r => { U.auth = {}; (r.usuarios || []).forEach(u => U.auth[u.id] = u); U.authError = null; })
+      .catch(e => { U.authError = e.message; })
+      .finally(() => { U.authCargando = false; if (S.view === 'usuarios' && U.tab === 'usuarios') render(); });
   }
   const rolN = c => (U.roles.find(r => r.codigo === c) || {}).nombre || ROL_N[c] || c;
   const persona = id => S.personas.find(p => p.id === id);
@@ -62,23 +68,30 @@ window.USR = (function () {
       <div class="stack" style="margin-top:12px">
         ${nuevo ? '<label class="f">Correo (con el que inicia sesión)<input id="u-email" type="email" placeholder="nombre@dgp.com.pa"></label>' : `<div class="note">Correo: <b>${esc(p.email)}</b></div>`}
         <label class="f">Nombre completo<input id="u-nombre" value="${esc(p.nombre || '')}"></label>
-        <label class="f">Rol<select id="u-rol">${opcionesRol(p.rol)}</select></label>
-        <label class="f">Persona del maestro (obligatorio para conductores: así ve solo sus rutas)<select id="u-persona">${opcionesPersona(p.persona_id, p.id)}</select></label>
+        ${nuevo ? `<label class="row" style="gap:8px;align-items:center;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:8px 10px"><input type="checkbox" id="u-cond"> <span><b>Es conductor</b><br><span class="mini">Se crea solo su ficha en Personas y queda disponible para asignarlo a camiones y viajes.</span></span></label>
+        <label class="f" id="u-tel-f" hidden>Teléfono del conductor (opcional, para WhatsApp)<input id="u-tel" placeholder="+507 6000-0000"></label>` : ''}
+        <label class="f" id="u-rol-f">Rol<select id="u-rol">${opcionesRol(p.rol)}</select></label>
+        <label class="f" id="u-persona-f">Persona del maestro (obligatorio para conductores: así ve solo sus rutas)<select id="u-persona">${opcionesPersona(p.persona_id, p.id)}</select></label>
         <label class="f">Bodega<select id="u-bodega">${opcionesBodega(p.bodega_codigo)}</select></label>
         ${nuevo ? `<label class="f">Acceso inicial<select id="u-metodo"><option value="temporal">Contraseña temporal (se la entregas tú; la cambia al entrar)</option><option value="invitacion">Invitación por correo (requiere SMTP configurado en Supabase)</option></select></label>` : `<label class="row"><input type="checkbox" id="u-activo" ${p.activo ? 'checked' : ''} ${p.id === Auth.perfil.id ? 'disabled' : ''}> Activo</label>`}
         <div class="note" id="u-msg"></div>
         <div class="row"><button class="btn" id="u-ok">${nuevo ? 'Crear usuario' : 'Guardar'}</button><button class="btn sec" data-accion="cerrar">Cancelar</button></div>
       </div>`);
-    $('u-rol').onchange = () => { if ($('u-rol').value === 'conductor' && !$('u-persona').value) $('u-msg').textContent = 'Vincula la persona del conductor: sin eso no verá ninguna ruta.'; };
+    // 14-dic-2026 (Miguel): «Es conductor» fija el rol y crea (o reutiliza) su ficha en Personas al guardar
+    const esCond = () => !!($('u-cond') && $('u-cond').checked);
+    const ajustaCond = () => { const c = esCond(); $('u-rol-f').hidden = c; $('u-persona-f').hidden = c; if ($('u-tel-f')) $('u-tel-f').hidden = !c; if (c) $('u-rol').value = 'conductor'; $('u-msg').textContent = ''; };
+    if ($('u-cond')) $('u-cond').onchange = ajustaCond;
+    $('u-rol').onchange = () => { if (nuevo && $('u-rol').value === 'conductor' && !$('u-persona').value && $('u-cond')) { $('u-cond').checked = true; ajustaCond(); return; } if ($('u-rol').value === 'conductor' && !$('u-persona').value) $('u-msg').textContent = 'Vincula la persona del conductor: sin eso no verá ninguna ruta.'; };
     $('u-ok').onclick = async () => {
       const datos = { nombre: $('u-nombre').value.trim(), rol: $('u-rol').value, persona_id: $('u-persona').value || null, bodega_codigo: $('u-bodega').value || null };
       if (!datos.nombre) return $('u-msg').textContent = 'Escribe el nombre.';
-      if (datos.rol === 'conductor' && !datos.persona_id) return $('u-msg').textContent = 'Un conductor debe estar vinculado a su persona del maestro.';
+      if (esCond()) { datos.rol = 'conductor'; datos.persona_id = null; datos.crear_persona = true; datos.telefono = ($('u-tel').value || '').trim() || null; if (datos.nombre.length < 3) return $('u-msg').textContent = 'Escribe el nombre completo del conductor (así saldrá en camiones y viajes).'; }
+      else if (datos.rol === 'conductor' && !datos.persona_id) return $('u-msg').textContent = 'Marca «Es conductor» o vincula su persona del maestro.';
       try {
         if (nuevo) {
           const email = $('u-email').value.trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return $('u-msg').textContent = 'Correo no válido.';
           const r = await DB.fn('usuarios', Object.assign({ accion: 'crear', email, metodo: $('u-metodo').value }, datos));
-          closeModal(); U.cargado = false; await render();
+          closeModal(); U.cargado = false; if (datos.crear_persona) { try { S.personas = await DB.all('personas', null, 'nombre'); } catch (e) { } } await render();
           if (r.clave_temporal) mostrarClave(email, r.clave_temporal); else toast(`Invitación enviada a ${email}`);
         } else {
           datos.activo = $('u-activo').checked;

@@ -67,6 +67,25 @@ Deno.serve(async (req) => {
         const { data: r } = await admin.from("roles").select("codigo").eq("codigo", rol).maybeSingle();
         if (!r || rol === "sin_rol") throw new Error("Rol no válido");
         if (rol === "admin" && !gestionaRoles) throw new Error("Solo quien gestiona roles puede crear administradores");
+        // 14-dic-2026 (Miguel): casilla «Es conductor» en Usuarios. Si no se elige persona, se crea su ficha en Personas (rol conductor)
+        // o se reutiliza la del mismo nombre que exista sin usuario. Si el alta falla después, la ficha recién creada se borra.
+        let personaCreada: string | null = null;
+        if (rol === "conductor" && !b.persona_id && b.crear_persona) {
+          const nom = String(b.nombre || "").trim().replace(/\s+/g, " ").slice(0, 120);
+          if (nom.length < 3) throw new Error("Escribe el nombre completo del conductor");
+          const { data: ya } = await admin.from("personas").select("id,activo").eq("rol", "conductor").ilike("nombre", nom).limit(1);
+          if (ya && ya.length) {
+            const { data: vinc } = await admin.from("perfiles").select("email").eq("persona_id", ya[0].id).limit(1);
+            if (vinc && vinc.length) throw new Error(`Ya existe el conductor «${nom}» con el usuario ${vinc[0].email}`);
+            if (ya[0].activo === false) await admin.from("personas").update({ activo: true }).eq("id", ya[0].id);
+            if (b.telefono) await admin.from("personas").update({ telefono: String(b.telefono).slice(0, 30) }).eq("id", ya[0].id);
+            b.persona_id = ya[0].id;
+          } else {
+            const { data: np, error: pe } = await admin.from("personas").insert({ nombre: nom, rol: "conductor", activo: true, telefono: b.telefono ? String(b.telefono).slice(0, 30) : null }).select("id").single();
+            if (pe) throw new Error("No se pudo crear la persona: " + pe.message);
+            b.persona_id = np!.id; personaCreada = np!.id;
+          }
+        }
         if (rol === "conductor" && !b.persona_id) throw new Error("Un conductor debe estar vinculado a su persona");
         // N5 (8-dic-2026): la persona debe existir, estar activa y no estar vinculada a otro usuario
         if (b.persona_id) {
@@ -80,6 +99,7 @@ Deno.serve(async (req) => {
         }
         const meta = { rol, activo: true, nombre: String(b.nombre || "").slice(0, 120), persona_id: b.persona_id || null, bodega_codigo: b.bodega_codigo || null, creado_por: perfil.email };
         let id: string, clave: string | null = null;
+        try {
         if (b.metodo === "invitacion") {
           const { data, error } = await admin.auth.admin.inviteUserByEmail(email, { redirectTo: Deno.env.get("APP_URL") || undefined });
           if (error) throw error; id = data.user.id;
@@ -92,7 +112,8 @@ Deno.serve(async (req) => {
         // El trigger de alta crea el perfil; se completa aquí por si el usuario ya existía o vino por invitación
         const { error: ue } = await admin.from("perfiles").upsert({ id, email, nombre: meta.nombre, rol, persona_id: meta.persona_id, bodega_codigo: meta.bodega_codigo, activo: true, creado_por: perfil.email, debe_cambiar_clave: !!clave }, { onConflict: "id" });
         if (ue) throw ue;
-        await auditar("alta", `Alta de ${email} con rol ${rol} (${clave ? "contraseña temporal" : "invitación"})`, id);
+        } catch (e) { if (personaCreada) await admin.from("personas").delete().eq("id", personaCreada); throw e; }
+        await auditar("alta", `Alta de ${email} con rol ${rol} (${clave ? "contraseña temporal" : "invitación"})${personaCreada ? " · se creó su ficha de conductor en Personas" : b.crear_persona ? " · vinculado a su ficha de conductor existente" : ""}`, id);
         return json(req, { id, clave_temporal: clave });
       }
       case "reset_clave": {
