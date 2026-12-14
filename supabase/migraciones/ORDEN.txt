@@ -52,3 +52,4 @@
 2026-12-11f_guardia_conductor_cascadas.sql
 2026-12-12_eventos_sin_html.sql
 2026-12-12b_firma_y_eventos.sql
+2026-12-14_faltante_parcial.sql

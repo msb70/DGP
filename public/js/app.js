@@ -169,7 +169,7 @@ const toast = t => { const e = $('toast'); e.textContent = t; e.classList.add('o
    por los últimos N registros, para que la torre no se vuelva más lenta cada día. En demo se carga todo como en la v2. */
 const diasAtras = n => fechaPA(new Date(Date.now() - n * 864e5));
 async function porIds(table, col, ids, order) { if (!ids.length) return []; const out = []; for (let i = 0; i < ids.length; i += 120) out.push(...await DB.all(table, { [col]: ids.slice(i, i + 120) }, order)); if (order) out.sort((a, b) => (a[order] > b[order] ? 1 : a[order] < b[order] ? -1 : 0)); return out; }
-const ABIERTOS = '(pendiente_validar,elegible,en_excepcion,planificado,pendiente_autorizacion,diferido)';
+const ABIERTOS = '(pendiente_validar,elegible,en_excepcion,planificado,pendiente_autorizacion,diferido,no_entregado)';   // 13-dic: los no entregados siguen cargados para reprogramarlos
 async function cargarOperacion(sinLineas) {   // sinLineas: el sondeo en vivo no las usa (5.000+ filas cada 10 s)
   if (!PROD || DB.getMode() !== 'supabase') {
     const [pedidos, lineas, rutas, paradas, manifiestos, mlineas, costos, peajes, paquetes, abast] = await Promise.all([DB.all('pedidos', null, 'numero_so'), DB.all('pedido_lineas'), DB.all('rutas', null, 'codigo'), DB.all('paradas', null, 'secuencia'), DB.all('manifiestos'), DB.all('manifiesto_lineas'), DB.all('costos_ruta'), DB.all('peajes'), DB.all('paquetes', null, 'numero'), DB.all('abastecimientos')]);
@@ -223,15 +223,19 @@ async function refreshLiveYa() {
 async function validar() {
   if (!exige('pedidos.validar')) return;
   const min = +R('monto_minimo').valor || 40; const byCli = {}; const upd = [];
+  const excepcionOperativa = p => p.estado === 'en_excepcion' && /^No entregado en /.test(p.causa || '');   // la deja Recepción (2026-12-11b)
   // 7-dic: solo se validan los pedidos abiertos sin camión. Antes «Cerrado en Zoho» (entregado_zoho) volvía a «elegible» y el motor
   // lo metía de nuevo en un camión.
-  S.pedidos.forEach(p => { if (p.ruta_id || !['pendiente_validar', 'elegible', 'en_excepcion', 'diferido'].includes(p.estado)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
+  // 14-dic-2026: las excepciones que deja Recepción («No entregado en R-xx…», p. ej. rechazo con nota de crédito) las decide el
+  // ejecutivo, no el motor. Antes esta validación las pasaba a «elegible» y borraba la causa (CD-FCT-0054464, 12-dic) y el paquete
+  // podía volver a salir. Se dejan tal cual y no cuentan para el mínimo del cliente.
+  S.pedidos.forEach(p => { if (p.ruta_id || !['pendiente_validar', 'elegible', 'en_excepcion', 'diferido'].includes(p.estado) || excepcionOperativa(p)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
   const nuevasAlertas = [];
   Object.values(byCli).forEach(ps => { const r = evaluarCliente(cli(ps[0].cliente_id), ps, min); upd.push(...r.upd); nuevasAlertas.push(...r.alertas); });
   await actualizarEnLote('pedidos', upd);
   await DB.remove('alertas', { tipo: ['credito', 'direccion', 'minimo'] });
   for (const a of nuevasAlertas) await DB.alerta(a[0], a[1], a[2], a[3], 'pedido', a[4]);
-  const ex = S.pedidos.filter(p => p.estado === 'en_excepcion').length;
+  const ex = S.pedidos.filter(p => p.estado === 'en_excepcion' && !excepcionOperativa(p)).length;
   await DB.audit('pedidos', 'validacion', `Validación automática: ${Object.values(byCli).flat().length - ex} elegibles, ${ex} a bandeja de excepciones (mínimo ${min}, crédito, dirección)`, 'motor de reglas', true);
   toast(`${Object.values(byCli).flat().length - ex} paquetes elegibles · ${ex} excepciones`); await loadAll(); render();
 }
