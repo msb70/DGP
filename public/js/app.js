@@ -223,15 +223,19 @@ async function refreshLiveYa() {
 async function validar() {
   if (!exige('pedidos.validar')) return;
   const min = +R('monto_minimo').valor || 40; const byCli = {}; const upd = [];
+  const excepcionOperativa = p => p.estado === 'en_excepcion' && /^No entregado en /.test(p.causa || '');   // la deja Recepción (2026-12-11b)
   // 7-dic: solo se validan los pedidos abiertos sin camión. Antes «Cerrado en Zoho» (entregado_zoho) volvía a «elegible» y el motor
   // lo metía de nuevo en un camión.
-  S.pedidos.forEach(p => { if (p.ruta_id || !['pendiente_validar', 'elegible', 'en_excepcion', 'diferido'].includes(p.estado)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
+  // 14-dic-2026: las excepciones que deja Recepción («No entregado en R-xx…», p. ej. rechazo con nota de crédito) las decide el
+  // ejecutivo, no el motor. Antes esta validación las pasaba a «elegible» y borraba la causa (CD-FCT-0054464, 12-dic) y el paquete
+  // podía volver a salir. Se dejan tal cual y no cuentan para el mínimo del cliente.
+  S.pedidos.forEach(p => { if (p.ruta_id || !['pendiente_validar', 'elegible', 'en_excepcion', 'diferido'].includes(p.estado) || excepcionOperativa(p)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
   const nuevasAlertas = [];
   Object.values(byCli).forEach(ps => { const r = evaluarCliente(cli(ps[0].cliente_id), ps, min); upd.push(...r.upd); nuevasAlertas.push(...r.alertas); });
   await actualizarEnLote('pedidos', upd);
   await DB.remove('alertas', { tipo: ['credito', 'direccion', 'minimo'] });
   for (const a of nuevasAlertas) await DB.alerta(a[0], a[1], a[2], a[3], 'pedido', a[4]);
-  const ex = S.pedidos.filter(p => p.estado === 'en_excepcion').length;
+  const ex = S.pedidos.filter(p => p.estado === 'en_excepcion' && !excepcionOperativa(p)).length;
   await DB.audit('pedidos', 'validacion', `Validación automática: ${Object.values(byCli).flat().length - ex} elegibles, ${ex} a bandeja de excepciones (mínimo ${min}, crédito, dirección)`, 'motor de reglas', true);
   toast(`${Object.values(byCli).flat().length - ex} paquetes elegibles · ${ex} excepciones`); await loadAll(); render();
 }
