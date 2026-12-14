@@ -66,13 +66,18 @@ window.DB = (function () {
   const SIN_ID = ['auditoria', 'posiciones', 'sync_log'];
   const SIN_RETORNO = ['auditoria', 'alertas']; // tablas de solo-agregar: insertar no exige permiso de lectura
   const PK = { costos_ruta: 'ruta_id', rol_permisos: 'rol', roles: 'codigo', permisos: 'codigo', integraciones: 'sistema', wa_plantillas: 'codigo', causas_resolucion: 'codigo', causas_no_cobro: 'codigo', causas_entrega: 'codigo', tipos_incidente: 'codigo' };
-  /* opts: { desc, limit, gte: {col: valor}, or: 'filtro PostgREST' }. Pagina de 1000 en 1000 (tope por defecto de PostgREST en Supabase).
+  /* 14-dic-2026: paradas sin firma/foto/fotos (base64, ≈24 MB en 505 filas). Leerlas en cada carga y sondeo superaba el
+     statement timeout (500 en /rest/v1/paradas), la carga general se caía y, entre otras cosas, Usuarios quedaba sin la lista de
+     personas. Las fotos y firmas se piden aparte donde se muestran (RPC reporte_envio_detalle, Recepción, app del conductor en su viaje).
+     Si se agrega una columna a paradas, añadirla aquí. */
+  const PARADAS_LIGERO = 'id,ruta_id,secuencia,tipo,pedido_id,cliente_id,lat,lng,eta,ventana_inicio,ventana_fin,duracion_min,km_tramo,estado,resultado,receptor,notas,checkin_at,checkout_at,checkin_lat,checkin_lng,distancia_checkin_m,subtipo,referencia,lugar,detalle,firma_de,compra_id,fotos_zoho,fotos_zoho_at,fotos_zoho_error,fotos_zoho_intentos';
+  /* opts: { desc, limit, gte: {col: valor}, or: 'filtro PostgREST', cols: 'lista de columnas' }. Pagina de 1000 en 1000 (tope por defecto de PostgREST en Supabase).
      REN-01: sin "limit" se leen TODAS las filas (antes se cortaba en 20.000 en silencio y los cálculos usaban un conjunto incompleto). */
   async function all(table, match, order, opts = {}) {
     if (mode === 'local') { fresh(); local[table] = local[table] || []; let rows = local[table].filter(r => !match || matches(r, match)); if (opts.gte) rows = rows.filter(r => Object.keys(opts.gte).every(k => !r[k] || r[k] >= opts.gte[k])); if (order) rows = rows.slice().sort((a, b) => (a[order] > b[order] ? 1 : a[order] < b[order] ? -1 : 0)); if (opts.desc) rows.reverse(); if (opts.limit) rows = rows.slice(0, opts.limit); return rows.map(r => Object.assign({}, r)); }
     const max = opts.limit || Infinity, page = 1000; let out = [];
     for (let from = 0; from < max; from += page) {
-      let q = sb.from(table).select('*'); if (match) Object.keys(match).forEach(k => { q = Array.isArray(match[k]) ? q.in(k, match[k]) : q.eq(k, match[k]); });
+      let q = sb.from(table).select(opts.cols || '*'); if (match) Object.keys(match).forEach(k => { q = Array.isArray(match[k]) ? q.in(k, match[k]) : q.eq(k, match[k]); });
       if (opts.gte) Object.keys(opts.gte).forEach(k => { q = q.gte(k, opts.gte[k]); });
       if (opts.or) q = q.or(opts.or);
       if (order) q = q.order(order, { ascending: !opts.desc }); else q = q.order(PK[table] || 'id');
@@ -156,5 +161,5 @@ window.DB = (function () {
   }
   async function rpc(nombre, args) { if (mode !== 'supabase') throw new Error('Requiere conexión a Supabase'); const { data, error } = await sb.rpc(nombre, args || {}); if (error) throw error; return data; }
   function getMode() { return mode; } function getCfg() { return cfg; }
-  return { init, all, count, recent, insert, upsert, update, remove, audit, alerta, notificar, despachar, fn, rpc, resetOperacion, getMode, getCfg, saveCfg, uuid, TABLES, client: () => sb };
+  return { PARADAS_LIGERO, init, all, count, recent, insert, upsert, update, remove, audit, alerta, notificar, despachar, fn, rpc, resetOperacion, getMode, getCfg, saveCfg, uuid, TABLES, client: () => sb };
 })();

@@ -10,6 +10,8 @@ window.USR = (function () {
   async function cargar() {
     const [perfiles, roles, permisos, rp] = await Promise.all([DB.all('perfiles', null, 'nombre'), DB.all('roles', null, 'orden'), DB.all('permisos', null, 'orden'), DB.all('rol_permisos')]);
     Object.assign(U, { perfiles, roles, permisos, rp, cargado: true });
+    // 14-dic-2026: si la carga general falló, S.personas queda vacío y no se podía vincular a nadie (ni crear conductores)
+    if (!(S.personas || []).length) S.personas = await DB.all('personas', null, 'nombre');
     if (puede('usuarios.gestionar')) { try { const r = await DB.fn('usuarios', { accion: 'listar' }); U.auth = {}; (r.usuarios || []).forEach(u => U.auth[u.id] = u); } catch (e) { U.authError = e.message; } }
   }
   const rolN = c => (U.roles.find(r => r.codigo === c) || {}).nombre || ROL_N[c] || c;
