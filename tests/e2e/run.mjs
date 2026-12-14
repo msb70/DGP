@@ -162,7 +162,7 @@ await prueba('Es conductor: el alta crea la persona conductor y la vincula', asy
   await admin.check('#u-cond'); assert(await admin.isHidden('#u-persona-f'), 'la persona del maestro debería ocultarse'); await admin.fill('#u-tel', '+507 6000-1111'); await admin.click('#u-ok');
   await admin.waitForSelector('dd.code'); await admin.click('#modal-body button:has-text("Listo")');
   const per = sql(`select p.rol || '|' || coalesce(p.telefono,'') || '|' || (f.persona_id = p.id) from perfiles f join personas p on p.id = f.persona_id where f.email = 'chofer.nuevo@dgp.test'`);
-  assert(per === 'conductor|+507 6000-1111|t', 'persona no creada o no vinculada: ' + per);
+  assert(/^conductor\|\+507 6000-1111\|(t|true)$/.test(per), 'persona no creada o no vinculada: ' + per);
   assert(sql(`select rol from perfiles where email = 'chofer.nuevo@dgp.test'`) === 'conductor', 'el rol no quedó en conductor');
 }, admin);
 await prueba('Matriz de permisos: conceder y retirar queda auditado por el servidor', async () => {
