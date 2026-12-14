@@ -821,6 +821,7 @@ async function marcarEntregados(db: any, actor: string, limite = 40) {
       const fecha = pa.checkout_at ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Panama" }).format(new Date(pa.checkout_at)) : hoyPanama();
       const ok = async (ref: string) => { await guardarLocal(db.from("paquetes").update({ zoho_entregado_at: new Date().toISOString(), zoho_entregado_ref: ref, zoho_entregado_error: null }).eq("id", q.id), "la entrega"); };
       try {
+        if (sid.startsWith("FALTANTE-")) { await ok("faltante de entrega parcial: sin envío propio en Zoho"); log.detalle.push(`${q.numero}: faltante de entrega parcial, no se marca en Zoho`); continue; }
         if (PROD() === "books") {
           if (!pd.zoho_salesorder_id) throw new Error("la orden no viene de Zoho");
           const txt = `DGP · ENTREGADO ${pd.estado === "parcial" ? "PARCIAL " : ""}${q.numero} · ${fecha}${pa.receptor ? " · recibió " + pa.receptor : ""} · evidencia (firma y fotos) en la plataforma DGP`;
@@ -880,7 +881,13 @@ async function registrarEnvio(db: any, actor: string, paqueteId: string) {
   const { data: q } = await db.from("paquetes").select("*").eq("id", paqueteId).single();
   if (!q) throw new Error("Paquete no encontrado");
   if (q.books_shipment_id && !String(q.books_shipment_id).startsWith("SIM-")) return { ok: true, ya: true, shipment_id: q.books_shipment_id };
-  const { data: p } = await db.from("pedidos").select("id,zoho_salesorder_id,zoho_package_id,numero_so").eq("id", q.pedido_id).single();
+  const { data: p } = await db.from("pedidos").select("id,zoho_salesorder_id,zoho_package_id,numero_so,origen").eq("id", q.pedido_id).single();
+  // 14-dic-2026: el faltante de una entrega parcial sale con el envío que ya existe en Zoho (paquete original): no se registra otro.
+  if (p?.origen === "faltante") {
+    const ref = `FALTANTE-${q.numero}`;
+    await guardarLocal(db.from("paquetes").update({ books_shipment_id: ref, books_registrado_at: new Date().toISOString(), books_registrado_por: actor, books_error: null }).eq("id", q.id), "el faltante");
+    return { ok: true, ya: true, shipment_id: ref, detalle: [`${q.numero}: faltante de entrega parcial, su envío ya está en Zoho (no se registra otro)`] };
+  }
   if (!p?.zoho_salesorder_id) throw new Error(`El pedido ${p?.numero_so || ""} no viene de Zoho (sin salesorder_id)`);
   // FUN-05: solo una ejecución a la vez por paquete. Reclamo atómico en la base; otro intento simultáneo no llama a Zoho.
   const { data: reclamado, error: re } = await db.rpc("zoho_reclamar_paquete", { pid: q.id });
