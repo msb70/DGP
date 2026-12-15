@@ -21,8 +21,17 @@ const TI_DEF = [
   ['salud', 'Problema de salud del conductor o ayudante', 'alta', 'Gerencia de operaciones', false, 11], ['equipo', 'Falla del celular, la app o el GPS', 'baja', 'Operaciones', false, 12],
   ['otro', 'Otro (explicar)', 'media', 'Operaciones', true, 99]
 ].map(([codigo, nombre, severidad, avisar_a, requiere_nota, orden]) => ({ codigo, nombre, severidad, avisar_a, requiere_nota, orden, activa: true }));
+/* 15-dic-2026: motivos de cambio de conductor (migración 2026-12-15b). El primero (menor orden) sale marcado por defecto. */
+const MCC_DEF = [
+  ['error_asignacion', 'Error de asignación de conductor', false, 1], ['enfermo', 'Conductor enfermo o incapacitado', false, 2],
+  ['ausencia', 'Ausencia o llegada tarde del conductor', false, 3], ['vacaciones', 'Vacaciones o permiso', false, 4],
+  ['cambio_turno', 'Cambio de turno', false, 5], ['necesidad_op', 'Reasignación por necesidad de la operación', false, 6],
+  ['cambio_camion', 'Cambio de camión (avería o mantenimiento)', false, 7], ['documentos', 'Licencia o documentos del conductor vencidos', false, 8],
+  ['disciplinario', 'Medida disciplinaria', true, 9], ['otro', 'Otro (explicar)', true, 99]
+].map(([codigo, nombre, requiere_nota, orden]) => ({ codigo, nombre, requiere_nota, orden, activa: true }));
 const catOrden = (a, b) => (a.orden ?? 99) - (b.orden ?? 99) || a.nombre.localeCompare(b.nombre);
 const catActivos = (rows, def) => (rows && rows.length ? rows : def).filter(x => x.activa !== false).slice().sort(catOrden);
 /* Causas para el botón pulsado: 'parcial' o 'no_entrega' (+ las que aplican a ambas). */
 const causasEntregaPara = (rows, tipo) => catActivos(rows, CE_DEF).filter(c => c.aplica === tipo || c.aplica === 'ambas');
 const tiposIncidenteActivos = rows => catActivos(rows, TI_DEF);
+const motivosCambioConductor = rows => catActivos(rows, MCC_DEF);

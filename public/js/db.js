@@ -65,7 +65,7 @@ window.DB = (function () {
   const fresh = () => { if (mode === 'local') local = loadLocal(); }; // varias pestañas comparten localStorage: releer siempre
   const SIN_ID = ['auditoria', 'posiciones', 'sync_log'];
   const SIN_RETORNO = ['auditoria', 'alertas']; // tablas de solo-agregar: insertar no exige permiso de lectura
-  const PK = { costos_ruta: 'ruta_id', rol_permisos: 'rol', roles: 'codigo', permisos: 'codigo', integraciones: 'sistema', wa_plantillas: 'codigo', causas_resolucion: 'codigo', causas_no_cobro: 'codigo', causas_entrega: 'codigo', tipos_incidente: 'codigo' };
+  const PK = { costos_ruta: 'ruta_id', rol_permisos: 'rol', roles: 'codigo', permisos: 'codigo', integraciones: 'sistema', wa_plantillas: 'codigo', causas_resolucion: 'codigo', causas_no_cobro: 'codigo', causas_entrega: 'codigo', tipos_incidente: 'codigo', motivos_cambio_conductor: 'codigo' };
   /* 14-dic-2026: paradas sin firma/foto/fotos (base64, ≈24 MB en 505 filas). Leerlas en cada carga y sondeo superaba el
      statement timeout (500 en /rest/v1/paradas), la carga general se caía y, entre otras cosas, Usuarios quedaba sin la lista de
      personas. Las fotos y firmas se piden aparte donde se muestran (RPC reporte_envio_detalle, Recepción, app del conductor en su viaje).

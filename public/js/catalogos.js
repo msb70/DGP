@@ -11,6 +11,11 @@ const CATX = {
     nota: 'Tipos que elige el conductor al pulsar «Incidente» en su app. La severidad y «Avisar a» deciden la alerta que recibe la torre.',
     extras: [{ k: 'severidad', label: 'Severidad', ops: [['baja', 'Baja'], ['media', 'Media'], ['alta', 'Alta']], def: 'media' },
              { k: 'avisar_a', label: 'Avisar a', ops: [['Operaciones', 'Operaciones'], ['Mantenimiento', 'Mantenimiento'], ['Gerencia de operaciones', 'Gerencia de operaciones']], def: 'Operaciones' }]
+  },
+  motivos_cambio_conductor: {   // 15-dic-2026
+    estado: 'motivosCambioConductor', def: () => MCC_DEF, singular: 'motivo de cambio de conductor',
+    nota: 'Motivos que se eligen al cambiar el conductor de una ruta o un camión. <b>El primero de la lista (menor «Orden») sale marcado por defecto.</b>',
+    extras: []
   }
 };
 const catxFilas = t => (S[CATX[t].estado] || []).slice().sort((a, b) => (b.activa !== false) - (a.activa !== false) || catOrden(a, b));
@@ -29,7 +34,7 @@ function renderCatX(t) {
   document.querySelectorAll('[data-cx-ed]').forEach(b => b.onclick = () => editarCatX(t, b.dataset.cxEd));
   document.querySelectorAll('[data-cx-tg]').forEach(b => b.onclick = async () => {
     if (!exige('catalogo.editar')) return; const c = L.find(x => x.codigo === b.dataset.cxTg); if (!c) return; const nv = c.activa === false;
-    if (!nv && L.filter(x => x.activa !== false && (t !== 'causas_entrega' || x.aplica === c.aplica || x.aplica === 'ambas' || c.aplica === 'ambas')).length <= 1) return toast('No puedes quitar la última: el conductor se quedaría sin opciones');
+    if (!nv && L.filter(x => x.activa !== false && (t !== 'causas_entrega' || x.aplica === c.aplica || x.aplica === 'ambas' || c.aplica === 'ambas')).length <= 1) return toast('No puedes quitar el último: la lista se quedaría sin opciones');
     try { const r = await DB.update(t, { codigo: c.codigo }, { activa: nv, updated_at: new Date().toISOString() }); if (DB.getMode() === 'supabase' && (!r || !r.length)) throw new Error('la base no aceptó el cambio'); await DB.audit(t, nv ? 'activada' : 'quitada', `${c.codigo} · ${c.nombre}`, ACTOR, false); }
     catch (e) { return toast('No se pudo cambiar: ' + (e.message || e)); }
     toast(nv ? 'Activada de nuevo' : 'Quitada de la app'); await loadAll(); render();
@@ -43,11 +48,11 @@ function editarCatX(t, codigo) {
   if (!c) return;
   modal(`<h2 style="margin-bottom:4px">${nueva ? 'Nueva ' + cfg.singular : esc(c.nombre)}</h2>
    <div class="grid g2" style="gap:10px">
-    <label class="mini" style="grid-column:1/-1">Nombre (lo que ve el conductor) *<input id="cx-nombre" value="${esc(c.nombre)}" maxlength="120" style="width:100%"></label>
+    <label class="mini" style="grid-column:1/-1">${t === 'motivos_cambio_conductor' ? 'Nombre' : 'Nombre (lo que ve el conductor)'} *<input id="cx-nombre" value="${esc(c.nombre)}" maxlength="120" style="width:100%"></label>
     ${cfg.extras.map(x => `<label class="mini">${x.label}<select id="cx-${x.k}" style="width:100%">${x.ops.map(o => `<option value="${esc(o[0])}" ${c[x.k] === o[0] ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`).join('')}
     <label class="mini">Código${nueva ? ' (se genera del nombre si lo dejas vacío)' : ' (no se cambia)'}<input id="cx-codigo" value="${esc(c.codigo)}" ${nueva ? '' : 'disabled'} style="width:100%;font-family:var(--mono)"></label>
     <label class="mini">Orden en la lista<input id="cx-orden" type="number" min="0" step="1" value="${c.orden ?? ''}" style="width:100%"></label>
-    <label class="mini"><input type="checkbox" id="cx-nota" ${c.requiere_nota ? 'checked' : ''}> El conductor debe escribir una nota</label>
+    <label class="mini"><input type="checkbox" id="cx-nota" ${c.requiere_nota ? 'checked' : ''}> ${t === 'motivos_cambio_conductor' ? 'Pide escribir el detalle' : 'El conductor debe escribir una nota'}</label>
    </div><div class="form-err" id="cx-err" hidden></div>
    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cx-ok">Guardar</button></div>`);
   $('cx-ok').onclick = async () => {
