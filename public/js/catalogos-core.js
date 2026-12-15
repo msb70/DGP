@@ -29,9 +29,22 @@ const MCC_DEF = [
   ['cambio_camion', 'Cambio de camión (avería o mantenimiento)', false, 7], ['documentos', 'Licencia o documentos del conductor vencidos', false, 8],
   ['disciplinario', 'Medida disciplinaria', true, 9], ['otro', 'Otro (explicar)', true, 99]
 ].map(([codigo, nombre, requiere_nota, orden]) => ({ codigo, nombre, requiere_nota, orden, activa: true }));
+/* 15-dic-2026: motivos de intervención de la Mesa de despacho (migración 2026-12-15e). Cada uno lleva su área responsable. */
+const MI_AREAS = [['bodega', 'Bodega'], ['facturacion', 'Facturación'], ['ventas', 'Ventas'], ['conductor', 'Conductor'], ['cliente', 'Cliente'], ['planificacion', 'Planificación'], ['direccion', 'Direcciones'], ['operaciones', 'Operaciones'], ['sistema', 'Sistema']];
+const MI_DEF = [
+  ['bodega_olvido', 'Bodega: paquete olvidado o cargado en otro camión', 'bodega', false, 1], ['bodega_faltante', 'Bodega: faltante o mercancía sin armar', 'bodega', false, 2],
+  ['factura_tarde', 'Facturación: la factura llegó después de planificar', 'facturacion', false, 3], ['factura_error', 'Facturación: error en la orden (ruta, fecha o datos)', 'facturacion', false, 4],
+  ['cliente_fecha', 'Cliente: pidió otra fecha u horario', 'cliente', false, 5], ['cliente_no_recibe', 'Cliente: no recibe hoy o está cerrado', 'cliente', false, 6],
+  ['ventas_urgencia', 'Ventas: urgencia o compromiso del ejecutivo', 'ventas', false, 7], ['direccion_mal', 'Dirección incorrecta o mal ubicada', 'direccion', false, 8],
+  ['conductor_app', 'Conductor: no registró en la app', 'conductor', false, 9], ['conductor_cambio', 'Conductor: ausencia, cambio o relevo', 'conductor', false, 10],
+  ['camion_averia', 'Camión: avería o cambio de vehículo', 'operaciones', false, 11], ['capacidad', 'Capacidad: no cabe o el camión va bajo el mínimo', 'planificacion', false, 12],
+  ['reorganizacion', 'Planificación: reorganización de la carga', 'planificacion', false, 13], ['sistema', 'Sistema: el programa no lo permitió o lo hizo mal', 'sistema', true, 14],
+  ['otro', 'Otro (explicar)', 'operaciones', true, 99]
+].map(([codigo, nombre, area, requiere_nota, orden]) => ({ codigo, nombre, area, requiere_nota, orden, activa: true }));
 const catOrden = (a, b) => (a.orden ?? 99) - (b.orden ?? 99) || a.nombre.localeCompare(b.nombre);
 const catActivos = (rows, def) => (rows && rows.length ? rows : def).filter(x => x.activa !== false).slice().sort(catOrden);
 /* Causas para el botón pulsado: 'parcial' o 'no_entrega' (+ las que aplican a ambas). */
 const causasEntregaPara = (rows, tipo) => catActivos(rows, CE_DEF).filter(c => c.aplica === tipo || c.aplica === 'ambas');
 const tiposIncidenteActivos = rows => catActivos(rows, TI_DEF);
 const motivosCambioConductor = rows => catActivos(rows, MCC_DEF);
+const motivosIntervencion = rows => catActivos(rows, MI_DEF);

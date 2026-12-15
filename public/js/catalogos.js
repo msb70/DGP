@@ -16,6 +16,11 @@ const CATX = {
     estado: 'motivosCambioConductor', def: () => MCC_DEF, singular: 'motivo de cambio de conductor',
     nota: 'Motivos que se eligen al cambiar el conductor de una ruta o un camión. <b>El primero de la lista (menor «Orden») sale marcado por defecto.</b>',
     extras: []
+  },
+  motivos_intervencion: {   // 15-dic-2026 · Mesa de despacho
+    estado: 'motivosIntervencion', def: () => MI_DEF, singular: 'motivo de intervención',
+    nota: 'Motivos que se eligen en la <b>Mesa de despacho</b> al agregar, quitar o pasar paquetes, cambiar el orden o cerrar un cliente. El <b>área</b> dice dónde nació el problema y alimenta el reporte de intervenciones.',
+    extras: [{ k: 'area', label: 'Área responsable', ops: MI_AREAS, def: 'operaciones' }]
   }
 };
 const catxFilas = t => (S[CATX[t].estado] || []).slice().sort((a, b) => (b.activa !== false) - (a.activa !== false) || catOrden(a, b));
@@ -48,11 +53,11 @@ function editarCatX(t, codigo) {
   if (!c) return;
   modal(`<h2 style="margin-bottom:4px">${nueva ? 'Nueva ' + cfg.singular : esc(c.nombre)}</h2>
    <div class="grid g2" style="gap:10px">
-    <label class="mini" style="grid-column:1/-1">${t === 'motivos_cambio_conductor' ? 'Nombre' : 'Nombre (lo que ve el conductor)'} *<input id="cx-nombre" value="${esc(c.nombre)}" maxlength="120" style="width:100%"></label>
+    <label class="mini" style="grid-column:1/-1">${t.startsWith('motivos_') ? 'Nombre' : 'Nombre (lo que ve el conductor)'} *<input id="cx-nombre" value="${esc(c.nombre)}" maxlength="120" style="width:100%"></label>
     ${cfg.extras.map(x => `<label class="mini">${x.label}<select id="cx-${x.k}" style="width:100%">${x.ops.map(o => `<option value="${esc(o[0])}" ${c[x.k] === o[0] ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`).join('')}
     <label class="mini">Código${nueva ? ' (se genera del nombre si lo dejas vacío)' : ' (no se cambia)'}<input id="cx-codigo" value="${esc(c.codigo)}" ${nueva ? '' : 'disabled'} style="width:100%;font-family:var(--mono)"></label>
     <label class="mini">Orden en la lista<input id="cx-orden" type="number" min="0" step="1" value="${c.orden ?? ''}" style="width:100%"></label>
-    <label class="mini"><input type="checkbox" id="cx-nota" ${c.requiere_nota ? 'checked' : ''}> ${t === 'motivos_cambio_conductor' ? 'Pide escribir el detalle' : 'El conductor debe escribir una nota'}</label>
+    <label class="mini"><input type="checkbox" id="cx-nota" ${c.requiere_nota ? 'checked' : ''}> ${t.startsWith('motivos_') ? 'Pide escribir el detalle' : 'El conductor debe escribir una nota'}</label>
    </div><div class="form-err" id="cx-err" hidden></div>
    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="cx-ok">Guardar</button></div>`);
   $('cx-ok').onclick = async () => {

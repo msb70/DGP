@@ -13,7 +13,7 @@ const ROL_N = { admin: 'Administración', planificador: 'Planificación', verifi
 const PERM = { 'conductor.cambiar': ['admin', 'gerente_operaciones'], 'cobros.gestionar': ['admin', 'cxc', 'gerente_comercial', 'gerente_operaciones', 'facturacion'], 'cobros.liquidar': ['admin', 'cxc', 'gerente_operaciones', 'encargado_bodega'], 'recepcion.registrar': ['admin', 'encargado_bodega', 'bodega', 'verificador', 'gerente_operaciones'], reglas: ['admin', 'facturacion', 'bodega', 'encargado_bodega'], planificar: ['planificador', 'admin', 'gerente_operaciones', 'encargado_bodega'], verificar: ['verificador', 'encargado_bodega', 'admin'], gd: ['encargado_bodega', 'gestion_documental', 'admin'], promesa: ['ejecutivo', 'cxc', 'gerente_comercial', 'admin'], incentivos: ['gerente_operaciones', 'admin', 'encargado_bodega'], costos: ['admin', 'facturacion', 'bodega', 'encargado_bodega', 'gerente_operaciones', 'gerente_comercial', 'planificador'] };
 const PROD = !!(window.DGP_CONFIG && window.DGP_CONFIG.produccion);
 /* v3: en producción los permisos vienen del perfil (Supabase Auth + roles/permisos en la base). Claves de la v2 → permiso. */
-const PERM_MAP = { 'ver.rutascfg': 'ver.plan', 'ver.dirrevisar': 'ver.plan', reglas: 'reglas.editar', planificar: 'planificar', verificar: 'verificar', gd: 'gd', promesa: 'pedidos.promesa', incentivos: 'incentivos.gestionar', costos: 'costos.gestionar' };
+const PERM_MAP = { 'ver.mesa': 'ver.plan', 'ver.rutascfg': 'ver.plan', 'ver.dirrevisar': 'ver.plan', reglas: 'reglas.editar', planificar: 'planificar', verificar: 'verificar', gd: 'gd', promesa: 'pedidos.promesa', incentivos: 'incentivos.gestionar', costos: 'costos.gestionar' };
 const DEMO_LIBRE = ['pedidos.validar', 'manifiesto.cargar', 'catalogo.editar', 'seguimiento.incidencias', 'ia.usar', 'notificaciones.enviar', 'sistema.reset', 'ver.config'];
 const rolActual = () => Auth.activo ? Auth.perfil.rol : ((S.personas.find(p => p.nombre === ACTOR) || {}).rol || 'admin');
 const puede = k => { const p = PERM_MAP[k] || k; if (Auth.activo) return Auth.puede(p); if (PERM[k]) return PERM[k].includes(rolActual()); return DEMO_LIBRE.includes(p) || p.startsWith('ver.') ? true : rolActual() === 'admin'; };
@@ -212,11 +212,11 @@ const hist = (t, o, n, gte) => PROD && DB.getMode() === 'supabase' ? DB.recent(t
 async function loadAll() {
   // P5 (8-dic-2026): estas 10 lecturas iban una tras otra (≈10 viajes a la base antes de empezar las demás); ahora en paralelo.
   const sb = DB.getMode() === 'supabase', vacio = () => [];
-  const [reglas, integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente, motivosCambioConductor] = await Promise.all([DB.all('reglas'),
+  const [reglas, integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente, motivosCambioConductor, motivosIntervencion] = await Promise.all([DB.all('reglas'),
     sb ? DB.all('integraciones').catch(vacio) : [], DB.all('causas_resolucion', null, 'orden').catch(vacio), DB.all('compras').catch(vacio), DB.all('proveedores').catch(vacio),
-    DB.all('causas_no_cobro', null, 'orden').catch(vacio), DB.all('causas_entrega', null, 'orden').catch(vacio), DB.all('tipos_incidente', null, 'orden').catch(vacio), DB.all('motivos_cambio_conductor', null, 'orden').catch(vacio)]);
+    DB.all('causas_no_cobro', null, 'orden').catch(vacio), DB.all('causas_entrega', null, 'orden').catch(vacio), DB.all('tipos_incidente', null, 'orden').catch(vacio), DB.all('motivos_cambio_conductor', null, 'orden').catch(vacio), DB.all('motivos_intervencion', null, 'orden').catch(vacio)]);
   S.reglasRows = reglas; S.reglas = {}; reglas.forEach(r => S.reglas[r.clave] = r.valor);
-  Object.assign(S, { integraciones: integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente, motivosCambioConductor });
+  Object.assign(S, { integraciones: integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente, motivosCambioConductor, motivosIntervencion });
   await Promise.all([cargarRutasDia(), cargarPlanDia()]);
   const d = diasAtras(3);
   const [bod, zonas, clientes, articulos, vehiculos, personas, op, eventos, alertas, auditoria, posiciones, actas, incentivos, notificaciones] = await Promise.all([
@@ -1143,7 +1143,8 @@ function renderIaDir() {
 
 // ===================== RENDER =====================
 function nav(v) { if (!puede('ver.' + v)) { toast('Tu rol no tiene acceso a esta vista'); return; } S.view = v; document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v)); render();   // P1: la vista que se abre se pinta con los datos actuales
-  $('vtitle').textContent = { torre: 'Torre de control diaria', pedidos: 'Pedidos y elegibilidad', plan: 'Planificación y optimización', manif: 'Manifiesto maestro (picking)', seguimiento: 'Seguimiento en vivo', viajes: 'Viajes por conductor', rutascfg: 'Configuración de rutas', dirrevisar: 'Direcciones por revisar', conductores: 'Cambio de conductor', cobros: 'Cobros en ruta', recepcion: 'Recepción de camiones', picking: 'Picking masivo por ruta y paquetes', verif: 'Verificación de salida', gd: 'Gestión documental', incent: 'Programa de incentivos', reportes: 'Reportes · envíos realizados', avisos: 'Avisos y notificaciones', costos: 'Costos, combustible y flota', reglas: 'Reglas de negocio y auditoría', catalogo: 'Catálogo de datos maestros', config: PROD ? 'App móvil y sistema' : 'Conexión y app móvil', usuarios: 'Usuarios y permisos', integraciones: 'Integraciones · WhatsApp y Zoho' }[v];
+  $('vtitle').textContent = { torre: 'Torre de control diaria', pedidos: 'Pedidos y elegibilidad', plan: 'Planificación y optimización', manif: 'Manifiesto maestro (picking)', seguimiento: 'Seguimiento en vivo', viajes: 'Viajes por conductor', mesa: 'Mesa de despacho', rutascfg: 'Configuración de rutas', dirrevisar: 'Direcciones por revisar', conductores: 'Cambio de conductor', cobros: 'Cobros en ruta', recepcion: 'Recepción de camiones', picking: 'Picking masivo por ruta y paquetes', verif: 'Verificación de salida', gd: 'Gestión documental', incent: 'Programa de incentivos', reportes: 'Reportes · envíos realizados', avisos: 'Avisos y notificaciones', costos: 'Costos, combustible y flota', reglas: 'Reglas de negocio y auditoría', catalogo: 'Catálogo de datos maestros', config: PROD ? 'App móvil y sistema' : 'Conexión y app móvil', usuarios: 'Usuarios y permisos', integraciones: 'Integraciones · WhatsApp y Zoho' }[v];
+  if (v === 'mesa' && typeof renderMesa === 'function') renderMesa(true);
   if (v === 'rutascfg' && typeof renderRutasCfg === 'function') renderRutasCfg(true);
   if (v === 'dirrevisar' && typeof renderDirRevisar === 'function') renderDirRevisar(true);
   if (v === 'viajes' && typeof renderViajes === 'function') renderViajes(true); if (v === 'conductores' && typeof renderConductores === 'function') { CC.hist = null; renderConductores(); refreshLive().catch(console.warn); } if (v === 'cobros' && typeof renderCobros === 'function') renderCobros(true); if (v === 'recepcion' && typeof renderRecepcion === 'function') renderRecepcion(true); if (v === 'usuarios' && window.USR) USR.render(); if (v === 'integraciones' && window.INTEG) INTEG.render(); window.scrollTo({ top: 0 }); if (v === 'torre' && map) setTimeout(() => map.invalidateSize(), 50); }
@@ -1273,6 +1274,7 @@ function render() {
   if (ver('manif')) { renderManif(); if (typeof renderManifDia === 'function') renderManifDia(); }
   if (S.view === 'conductores' && typeof renderConductores === 'function') renderConductores();
   if (ver('seguimiento')) renderSeguimiento(); if (ver('costos')) renderCostos(); if (ver('reglas')) renderReglas(); if (ver('catalogo')) renderCatalogo(); if (ver('config')) renderConfig(); renderUsuario();
+  if (ver('mesa') && typeof renderMesa === 'function') renderMesa();
   if (ver('rutascfg') && typeof renderRutasCfg === 'function') renderRutasCfg();
   if (ver('dirrevisar') && typeof renderDirRevisar === 'function') renderDirRevisar();
   if (ver('picking')) renderPicking(); if (ver('gd')) renderGD(); if (ver('incent')) renderIncentivos(); if (ver('reportes') && typeof renderReportes === 'function') renderReportes();
@@ -1492,7 +1494,7 @@ window.addEventListener('DOMContentLoaded', async function () { // espera a sali
   try { await DB.init(); } catch (e) { $('mode-txt').textContent = 'Sin conexión con la base'; document.querySelector('.main').innerHTML = `<div class="card" style="margin:40px auto;max-width:560px"><h2>No hay conexión con la base de datos</h2><p class="note">${esc(e.message || e)}</p><p class="note">En producción la torre no trabaja sin base de datos para no perder información. Reintenta en unos minutos.</p><button class="btn pri" data-accion="recargar">Reintentar</button></div>`; return; }
   initMap(); await loadAll(); aplicarPermisosUI(); render();
   $('ctx-sync').textContent = DB.getMode() === 'supabase' ? 'Sincronizado con Supabase' : 'Modo local';
-  setInterval(() => { if (['torre', 'seguimiento', 'verif', 'avisos', 'conductores'].includes(S.view) && !document.hidden) refreshLive().catch(console.warn); }, DB.getMode() === 'supabase' ? 10000 : 4000);
+  setInterval(() => { if (['torre', 'mesa', 'seguimiento', 'verif', 'avisos', 'conductores'].includes(S.view) && !document.hidden) refreshLive().catch(console.warn); }, DB.getMode() === 'supabase' ? 10000 : 4000);
 });
 
 /* 11-dic-2026 (Miguel): administración cierra un cliente de la app del conductor cuando comprueba que el chofer está en sitio
