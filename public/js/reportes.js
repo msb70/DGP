@@ -2,7 +2,12 @@
    Una fila por visita (viaje + cliente): fecha, cliente, chofer, monto (con ITBMS), paquetes, facturas y estado.
    Fechas: hoy (por defecto), esta semana, este mes, este año o desde–hasta. Filtros por cliente, chofer y estado.
    Al pulsar una fila: paquetes con sus artículos, firma de aceptación y fotos. Datos: RPC reporte_envios / reporte_envio_detalle. */
-const RP = { desde: null, hasta: null, filas: [], cargando: false, cli: '', chofer: '', estado: '', rango: 'hoy' };
+const RP = { desde: null, hasta: null, filas: [], cargando: false, cli: '', chofer: '', estado: '', rango: 'hoy', orden: '', paquete: '' };
+/* 15-dic-2026 (Miguel): filtros por número de orden (OV) y de paquete (PQT). Cada «ordenes» trae «1-OV-032678 · CD-PQT-56268, …»;
+   se compara sin mayúsculas ni espacios y por contenido, así «032678» o «56268» bastan. */
+const rpNorm = x => String(x || '').toLowerCase().replace(/\s+/g, '');
+const rpPartes = f => String(f.ordenes || '').split(/[,·]/).map(rpNorm).filter(Boolean);
+const rpCoincide = (f, q, esPaq) => { const n = rpNorm(q); if (!n) return true; return rpPartes(f).some(t => /pqt/.test(t) === esPaq && t.includes(n)); };
 const rpN = x => (+x || 0).toLocaleString('es-PA', { maximumFractionDigits: 2 });
 const RP_EST = { entregado: ['Entregado', 'p-ok'], parcial: ['Parcial', 'p-warn'], no_entregado: ['No entregado', 'p-crit'] };
 
@@ -17,21 +22,35 @@ function rpRango(r) {
 async function rpCargar() {
   RP.cargando = true; rpPintar();
   try {
-    if (DB.getMode() === 'supabase') RP.filas = (await DB.rpc('reporte_envios', { desde: RP.desde, hasta: RP.hasta })) || [];
+    if (DB.getMode() === 'supabase') { RP.filas = (await DB.rpc('reporte_envios', { desde: RP.desde, hasta: RP.hasta })) || []; await rpOrdenes(RP.filas); }
     else {   // modo local (demostración): se arma con lo que hay en memoria
-      const g = {};
+      const g = {};  // ord: órdenes de la visita
       S.paradas.filter(s => s.tipo === 'entrega' && ['atendida', 'parcial', 'no_entregada'].includes(s.estado)).forEach(s => {
         const r = S.rutas.find(x => x.id === s.ruta_id); if (!r || r.fecha < RP.desde || r.fecha > RP.hasta) return;
         const p = S.pedidos.find(x => x.id === s.pedido_id) || {}; const k = r.id + '|' + s.cliente_id;
-        const o = g[k] || (g[k] = { ruta_id: r.id, fecha: r.fecha, ruta_codigo: r.codigo, placa: (veh(r.vehiculo_id) || {}).placa, conductor: r.conductor, cliente_id: s.cliente_id, cliente: (cli(s.cliente_id) || {}).nombre, paquetes: 0, fac: new Set(), monto: 0, est: [], hora: null, paradas: [], fotos: 0, rec: new Set() });
-        o.paquetes++; o.fac.add(p.numero_factura || p.numero_so); o.monto += +p.valor || 0; o.est.push(s.estado); o.paradas.push(s.id); if (s.receptor) o.rec.add(s.receptor);
+        const o = g[k] || (g[k] = { ruta_id: r.id, fecha: r.fecha, ruta_codigo: r.codigo, placa: (veh(r.vehiculo_id) || {}).placa, conductor: r.conductor, cliente_id: s.cliente_id, cliente: (cli(s.cliente_id) || {}).nombre, paquetes: 0, fac: new Set(), monto: 0, est: [], hora: null, paradas: [], fotos: 0, rec: new Set(), ord: new Set() });
+        o.paquetes++; o.fac.add(p.numero_factura || p.numero_so); o.monto += +p.valor || 0; o.est.push(s.estado); o.paradas.push(s.id); if (s.receptor) o.rec.add(s.receptor); if (p.numero_so) o.ord.add(p.numero_so);
         o.fotos += Array.isArray(s.fotos) ? s.fotos.length : s.foto ? 1 : 0; if (!o.hora || s.checkout_at > o.hora) o.hora = s.checkout_at;
       });
-      RP.filas = Object.values(g).map(o => Object.assign(o, { facturas: [...o.fac].join(', '), receptor: [...o.rec].join(', '), estado: o.est.every(e => e === 'atendida') ? 'entregado' : o.est.every(e => e === 'no_entregada') ? 'no_entregado' : 'parcial' }))
+      RP.filas = Object.values(g).map(o => Object.assign(o, { facturas: [...o.fac].join(', '), receptor: [...o.rec].join(', '), ordenes: [...o.ord].join(', '), estado: o.est.every(e => e === 'atendida') ? 'entregado' : o.est.every(e => e === 'no_entregada') ? 'no_entregado' : 'parcial' }))
         .sort((a, b) => b.fecha.localeCompare(a.fecha) || String(b.hora || '').localeCompare(String(a.hora || '')));
     }
   } catch (e) { RP.filas = []; toast('No se pudo cargar el reporte: ' + (e.message || e)); }
   RP.cargando = false; rpPintar();
+}
+
+/* 15-dic-2026: el RPC no trae las órdenes; se leen las paradas de las filas (con su pedido) en tandas de 150 ids,
+   respetando los permisos de quien consulta. Si falla, el reporte sigue y los filtros de orden/paquete no encuentran nada. */
+async function rpOrdenes(filas) {
+  const ids = [...new Set(filas.flatMap(f => f.paradas || []))]; if (!ids.length) return;
+  const so = new Map();
+  try {
+    for (let i = 0; i < ids.length; i += 150) {
+      const rows = await DB.all('paradas', { id: ids.slice(i, i + 150) }, null, { cols: 'id,pedidos(numero_so)' });
+      (rows || []).forEach(r => { const n = r.pedidos && r.pedidos.numero_so; if (n) so.set(r.id, n); });
+    }
+  } catch (e) { console.warn('reportes: órdenes no disponibles', e); return; }
+  filas.forEach(f => { f.ordenes = [...new Set((f.paradas || []).map(id => so.get(id)).filter(Boolean))].join(', '); });
 }
 
 function renderReportes() {
@@ -49,7 +68,7 @@ function rpKpi(V) {
     pctEnt: V.length ? Math.round(100 * (n('entregado') + n('parcial')) / V.length) : 0 };
 }
 function rpVisibles() {
-  return RP.filas.filter(f => (!RP.cli || f.cliente === RP.cli) && (!RP.chofer || (f.conductor || '') === RP.chofer) && (!RP.estado || f.estado === RP.estado));
+  return RP.filas.filter(f => (!RP.cli || f.cliente === RP.cli) && (!RP.chofer || (f.conductor || '') === RP.chofer) && (!RP.estado || f.estado === RP.estado) && rpCoincide(f, RP.orden, false) && rpCoincide(f, RP.paquete, true));
 }
 
 function rpPintar() {
@@ -65,6 +84,8 @@ function rpPintar() {
       <label class="mini">Hasta<input type="date" id="rp-hasta" value="${RP.hasta}"></label>
       <label class="mini">Cliente<select id="rp-cli" style="max-width:240px"><option value="">Todos (${clientes.length})</option>${clientes.map(c => `<option ${c === RP.cli ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
       <label class="mini">Chofer<select id="rp-chofer"><option value="">Todos (${choferes.length})</option>${choferes.map(c => `<option ${c === RP.chofer ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+      <label class="mini">N.º de orden<input type="search" id="rp-orden" value="${esc(RP.orden)}" placeholder="1-OV-032678" style="width:130px"></label>
+      <label class="mini">Paquete<input type="search" id="rp-paq" value="${esc(RP.paquete)}" placeholder="CD-PQT-56268" style="width:130px"></label>
       <label class="mini">Estado<select id="rp-est"><option value="">Todos</option>${Object.entries(RP_EST).map(([k, [l]]) => `<option value="${k}" ${k === RP.estado ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn sec sm" id="rp-csv" ${V.length ? '' : 'disabled'}>Descargar Excel (CSV)</button>
       <button class="btn sm" id="rp-pdf" ${V.length ? '' : 'disabled'} title="Abre la impresión: elige «Guardar como PDF» para obtener el archivo">Imprimir / PDF</button>
@@ -75,19 +96,22 @@ function rpPintar() {
       <div class="card tile"><div class="l">Monto B/.</div><div class="v">${fmt(K.monto)}</div><div class="s">entregado B/. ${fmt(K.montoEnt)}</div></div>
       <div class="card tile"><div class="l">Entregados</div><div class="v">${K.pctEnt} %</div><div class="s"><span style="color:#15803D">${K.ent} completos</span> · <span style="color:#B45309">${K.par} parciales</span> · <span style="color:#B91C1C">${K.no} no entregados</span></div></div>
     </div>
-    <div class="mini" style="margin:6px 0 10px">${RP.cargando ? 'Cargando…' : `${fmtFecha(RP.desde)}${RP.hasta !== RP.desde ? ' – ' + fmtFecha(RP.hasta) : ''}${RP.cli ? ' · cliente ' + esc(RP.cli) : ''}${RP.chofer ? ' · chofer ' + esc(RP.chofer) : ''}${RP.estado ? ' · ' + (RP_EST[RP.estado] || [RP.estado])[0].toLowerCase() + 's' : ''} · ${rpN(K.fotos)} fotos`}</div>
+    <div class="mini" style="margin:6px 0 10px">${RP.cargando ? 'Cargando…' : `${fmtFecha(RP.desde)}${RP.hasta !== RP.desde ? ' – ' + fmtFecha(RP.hasta) : ''}${RP.cli ? ' · cliente ' + esc(RP.cli) : ''}${RP.chofer ? ' · chofer ' + esc(RP.chofer) : ''}${RP.estado ? ' · ' + (RP_EST[RP.estado] || [RP.estado])[0].toLowerCase() + 's' : ''}${RP.orden ? ' · orden «' + esc(RP.orden) + '»' : ''}${RP.paquete ? ' · paquete «' + esc(RP.paquete) + '»' : ''} · ${rpN(K.fotos)} fotos`}</div>
     <div class="tw"><table><thead><tr><th>Fecha</th><th>Cliente</th><th>Chofer</th><th>Viaje</th><th class="num">Monto B/.</th><th class="num">Paquetes</th><th>Facturas</th><th>Estado</th><th>Recibió</th><th class="num">Fotos</th></tr></thead>
     <tbody>${V.map((f, i) => { const [l, c] = RP_EST[f.estado] || [f.estado, 'p-mut']; return `<tr data-rpfila="${i}" style="cursor:pointer" title="Ver el detalle de lo entregado">
       <td class="nw">${fmtFecha(f.fecha)}${f.hora ? `<div class="mini">${esc(fmtFechaHora(f.hora).split(' ').slice(-1)[0] || '')}</div>` : ''}</td><td><b>${esc(f.cliente || '—')}</b></td><td>${esc(f.conductor || '—')}</td>
       <td class="nw">${esc(f.ruta_codigo || '')}<div class="mini">${esc(f.placa || '')}</div></td><td class="num">${fmt(+f.monto || 0)}</td><td class="num">${f.paquetes}</td>
-      <td class="mini">${esc(f.facturas || '')}</td><td><span class="pill ${c}">${l}</span></td><td class="mini">${esc(f.receptor || '')}</td><td class="num">${+f.fotos || 0}</td></tr>`; }).join('') || `<tr><td colspan="10" class="note">${RP.cargando ? 'Cargando…' : 'No hay envíos en ese período con esos filtros.'}</td></tr>`}</tbody></table></div>`;
+      <td class="mini">${esc(f.facturas || '')}${f.ordenes ? `<div style="opacity:.65">${esc(f.ordenes)}</div>` : ''}</td><td><span class="pill ${c}">${l}</span></td><td class="mini">${esc(f.receptor || '')}</td><td class="num">${+f.fotos || 0}</td></tr>`; }).join('') || `<tr><td colspan="10" class="note">${RP.cargando ? 'Cargando…' : 'No hay envíos en ese período con esos filtros.'}</td></tr>`}</tbody></table></div>`;
   box.querySelectorAll('[data-rprango]').forEach(b => b.onclick = () => { RP.rango = b.dataset.rprango; [RP.desde, RP.hasta] = rpRango(RP.rango); rpCargar(); });
   const fechas = () => { const d = $('rp-desde').value, h = $('rp-hasta').value; if (!d || !h) return; if (d > h) { toast('«Desde» no puede ser posterior a «Hasta»'); return; } RP.desde = d; RP.hasta = h; RP.rango = ''; rpCargar(); };
   $('rp-desde').onchange = fechas; $('rp-hasta').onchange = fechas;
   $('rp-cli').onchange = e => { RP.cli = e.target.value; rpPintar(); };
   $('rp-chofer').onchange = e => { RP.chofer = e.target.value; rpPintar(); };
   $('rp-est').onchange = e => { RP.estado = e.target.value; rpPintar(); };
-  $('rp-csv').onclick = () => descargarCSV(`envios_${RP.desde}_${RP.hasta}.csv`, V.map(f => ({ Fecha: fmtFecha(f.fecha), Cliente: f.cliente || '', Chofer: f.conductor || '', Viaje: f.ruta_codigo || '', Placa: f.placa || '', 'Monto B/.': (+f.monto || 0).toFixed(2), Paquetes: f.paquetes, Facturas: f.facturas || '', Estado: (RP_EST[f.estado] || [f.estado])[0], Recibió: f.receptor || '', Fotos: +f.fotos || 0 })));
+  // texto: se repinta al escribir y se devuelve el foco al mismo campo (rpPintar rehace la caja)
+  [['rp-orden', 'orden'], ['rp-paq', 'paquete']].forEach(([id, k]) => { $(id).oninput = e => { const pos = e.target.selectionStart; RP[k] = e.target.value; rpPintar();
+    const el = $(id); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} } }; });
+  $('rp-csv').onclick = () => descargarCSV(`envios_${RP.desde}_${RP.hasta}.csv`, V.map(f => ({ Fecha: fmtFecha(f.fecha), Cliente: f.cliente || '', Chofer: f.conductor || '', Viaje: f.ruta_codigo || '', Placa: f.placa || '', 'Monto B/.': (+f.monto || 0).toFixed(2), Paquetes: f.paquetes, Facturas: f.facturas || '', 'Órdenes · paquetes': f.ordenes || '', Estado: (RP_EST[f.estado] || [f.estado])[0], Recibió: f.receptor || '', Fotos: +f.fotos || 0 })));
   $('rp-pdf').onclick = () => rpImprimir(V);
   box.querySelectorAll('[data-rpfila]').forEach(tr => tr.onclick = () => rpDetalle(V[+tr.dataset.rpfila]));
 }
@@ -124,7 +148,7 @@ async function rpDetalle(f) {
 function rpImprimir(V) {
   if (!V.length) return;
   const K = rpKpi(V); const per = `${fmtFecha(RP.desde)}${RP.hasta !== RP.desde ? ' al ' + fmtFecha(RP.hasta) : ''}`;
-  const filtros = [RP.cli && 'Cliente: ' + RP.cli, RP.chofer && 'Chofer: ' + RP.chofer, RP.estado && 'Estado: ' + (RP_EST[RP.estado] || [RP.estado])[0]].filter(Boolean).join(' · ') || 'Todos los clientes, choferes y estados';
+  const filtros = [RP.cli && 'Cliente: ' + RP.cli, RP.chofer && 'Chofer: ' + RP.chofer, RP.estado && 'Estado: ' + (RP_EST[RP.estado] || [RP.estado])[0], RP.orden && 'Orden: ' + RP.orden, RP.paquete && 'Paquete: ' + RP.paquete].filter(Boolean).join(' · ') || 'Todos los clientes, choferes y estados';
   const porCh = {}; V.forEach(f => { const k = f.conductor || '—'; const o = porCh[k] || (porCh[k] = { n: 0, paq: 0, fac: new Set(), monto: 0, ent: 0, par: 0, no: 0 });
     o.n++; o.paq += +f.paquetes || 0; String(f.facturas || '').split(',').map(x => x.trim()).filter(Boolean).forEach(x => o.fac.add(x)); o.monto += +f.monto || 0;
     if (f.estado === 'entregado') o.ent++; else if (f.estado === 'parcial') o.par++; else o.no++; });
