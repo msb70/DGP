@@ -56,3 +56,4 @@
 2026-12-14b_conductor_con_viaje_liberado.sql
 2026-12-15_conductor_reordenar.sql
 2026-12-15b_motivos_cambio_conductor.sql
+2026-12-15c_retorno_prioridad_camion.sql

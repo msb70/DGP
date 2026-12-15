@@ -219,7 +219,15 @@ async function cerrarParada(s, resultado) {
     const causa = causaTxt; patch.resultado = `Parcial · ${causa} · faltan ${falt.map(x => x.sku + ' ' + (x.req - x.ent)).join(', ')}`; texto = `Entrega PARCIAL ${p.numero_factura} · ${falt.map(x => `${x.sku} ${x.ent}/${x.req}`).join(', ')} · causa: ${causa} · devolución generada · firma + foto`;
     for (const x of q) { const l = S.lineas.find(l => l.pedido_id === p.id && l.sku === x.sku); if (l) lineas.push({ id: l.id, entregado: x.ent }); }
   }
-  if (resultado === 'no') { const causa = causaTxt; patch.resultado = `No entregada · ${causa}`; texto = `NO ENTREGADA ${p.numero_factura} · causa: ${causa} · reprogramación solicitada`; }
+  if (resultado === 'no') {
+    // 15-dic-2026 (Miguel): fecha de entrega que pidió el cliente (opcional). Sin fecha: el paquete sigue en el camión y va primero
+    // en su próximo viaje; con fecha: va primero ese día (lo aplica la recepción del camión).
+    const fr = ($('f-fecha-n') || {}).value || '';
+    if (fr && fr < hoyPA()) { toast('La fecha pedida no puede ser anterior a hoy'); $('f-fecha-n').focus(); return; }
+    const causa = causaTxt; const frTxt = fr ? fr.split('-').reverse().join('/') : '';
+    if (fr) patch.fecha_reprogramada = fr;
+    patch.resultado = `No entregada · ${causa}${fr ? ` · el cliente pide entrega el ${frTxt}` : ''}`;
+    texto = `NO ENTREGADA ${p.numero_factura} · causa: ${causa} · ${fr ? `el cliente pide entrega el ${frTxt}` : 'vuelve en el camión: va primero en su próximo viaje'}`; }
   // parada + pedido + líneas en una sola operación atómica; el estado local cambia solo si se guardó o quedó en cola
   await paso({ fn: 'rpc', name: 'registrar_entrega', args: { parada: s.id, resultado, datos: patch, lineas } });
   Object.assign(s, patch); if (p.id) p.estado = resultado === 'total' ? 'entregado' : resultado === 'parcial' ? 'parcial' : 'no_entregado';
@@ -519,6 +527,7 @@ function render() {
       <label>Causa de la entrega parcial *</label><select id="f-causa-p"><option value="">— Elegir causa —</option>${causasEntregaPara(S.causasEntrega, 'parcial').map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}</option>`).join('')}</select><label>Nota</label><input id="f-nota-p" maxlength="200" placeholder="Obligatoria en algunas causas">
       <button class="big warn" data-ent="parcial" data-s="${s.id}">Confirmar entrega parcial</button></div>
       <div id="pan-n" class="panel-ent" hidden><h2 style="margin:10px 0 2px">No entregada</h2><label>Causa de la no entrega *</label><select id="f-causa-n"><option value="">— Elegir causa —</option>${causasEntregaPara(S.causasEntrega, 'no_entrega').map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}</option>`).join('')}</select><label>Nota</label><input id="f-nota-n" maxlength="200" placeholder="Obligatoria en algunas causas">
+      <label>¿El cliente pidió otra fecha de entrega? (opcional)</label><input id="f-fecha-n" type="date" min="${hoyPA()}"><div class="mini" style="margin:2px 0 8px">Si la dejas en blanco, el paquete se queda en tu camión y va primero en tu próximo viaje. Con fecha, va primero ese día.</div>
       <button class="big crit" data-ent="no" data-s="${s.id}">Confirmar no entregada</button></div>`;
     }
     if (s.tipo === 'servicio' && s.subtipo === 'cobro' && !isDone) body += isCur && s.estado === 'en_sitio' ? `<div class="mini" style="margin-top:8px">Check-in a ${s.distancia_checkin_m ?? '—'} m · marca cada cobro como recibido o no recibido; la parada se cierra sola.</div>${cobrosHtml(r, true, s.cliente_id)}` : cobrosHtml(r, false, s.cliente_id);
