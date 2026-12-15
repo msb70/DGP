@@ -1,4 +1,4 @@
-/* diferidos.js v1.2 · 13-dic: + no entregados y sin gestionar de viajes cerrados · 9-dic-2026 (Miguel): «Reprogramar diferidos» en Pedidos → Diferidos.
+/* diferidos.js v1.3 · 15-dic: + viajes cerrados fuera de la ventana (S.rutasRef) · 13-dic: + no entregados y sin gestionar de viajes cerrados · 9-dic-2026 (Miguel): «Reprogramar diferidos» en Pedidos → Diferidos.
    Lista TODOS los paquetes diferidos (de cualquier fecha), permite marcar varios y:
    - devolverlos a planificación: se quita la fecha diferida y vuelven a elegibles; entran en la planificación de su día
      (su fecha original, o hoy si ya pasó) y de ahí en adelante según los días de su ruta;
@@ -19,7 +19,9 @@ const reproNorm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').
    - sin gestionar: siguen «planificado» en un viaje ya cerrado (el conductor no los cerró).
    Los rechazados con nota de crédito NO se reprograman (no vuelve a salir esa factura). */
 const REPRO_CERR = ['cerrada', 'conciliada'];
-const reproRutaDe = p => p.ruta_id ? S.rutas.find(r => r.id === p.ruta_id) : null;
+// 15-dic: los viajes cerrados fuera de la ventana de operación (3 días) no están en S.rutas sino en S.rutasRef (14-dic).
+// Sin buscar ahí, un «sin gestionar» de un viaje viejo (p. ej. CD-PQT-55997 en 2R-01 del 10-dic) no salía en esta lista.
+const reproRutaDe = p => p.ruta_id ? (S.rutas.find(r => r.id === p.ruta_id) || (S.rutasRef || []).find(r => r.id === p.ruta_id)) : null;
 const reproVuelto = p => { const r = reproRutaDe(p); if (!p.ruta_id) return false; if (!r) return p.estado === 'no_entregado'; return REPRO_CERR.includes(r.estado) && ['no_entregado', 'planificado'].includes(p.estado); };
 const reproParada = p => S.paradas.filter(x => x.pedido_id === p.id && x.ruta_id === p.ruta_id).slice(-1)[0];
 const reproNC = p => /nota de cr[eé]dito|rechaza el pedido completo/i.test((reproParada(p) || {}).resultado || '');
