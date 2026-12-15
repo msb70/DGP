@@ -97,3 +97,72 @@ begin
 end $$;
 revoke all on function public.mesa_cambiar_conductor(uuid, text, text, text) from public, anon;
 grant execute on function public.mesa_cambiar_conductor(uuid, text, text, text) to authenticated;
+
+-- 4. Deshacer o corregir el cierre de una parada de entrega (el chofer la cerró por error) ---------------------------
+-- nuevo = 'pendiente'    : viaje liberado o en ruta y camión aún sin recibir. La parada vuelve a pendiente (sin firma, fotos ni
+--                          check-in), el paquete a «planificado» y sus líneas sin cantidades: el chofer la cierra de nuevo o la
+--                          oficina la mueve a otro camión.
+-- nuevo = 'no_entregada' : se había cerrado como entregada (total o parcial) y no lo fue. Vale también con el viaje cerrado:
+--                          el paquete queda «no_entregado» en su viaje y sale en «Sin camión» para reprogramarlo.
+-- nuevo = 'atendida'     : se había cerrado como no entregada y sí se entregó (pide quién recibió).
+-- Exige «mesa.operar» y «seguimiento.incidencias» y motivo. No toca Zoho. Guarda el cierre anterior en auditoría.
+create or replace function public.mesa_reabrir_parada(parada uuid, motivo text, nuevo text default 'pendiente', receptor text default null, confirmado_por text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare s paradas; r rutas; p pedidos; quien text := coalesce(dgp_private.nombre_usuario(), 'sistema'); recibido boolean; ant jsonb; txt text;
+        rec text := nullif(trim(coalesce(mesa_reabrir_parada.receptor, '')), ''); conf text := nullif(trim(coalesce(confirmado_por, '')), '');
+begin
+  if not (dgp_private.tiene('mesa.operar') and dgp_private.tiene('seguimiento.incidencias')) then
+    raise exception 'Deshacer el cierre de una parada requiere los permisos «Mesa de despacho» y «Cerrar incidencias desde la torre»' using errcode = '42501';
+  end if;
+  if nuevo not in ('pendiente', 'no_entregada', 'atendida') then raise exception 'Estado no válido: %', nuevo using errcode = '22023'; end if;
+  if length(trim(coalesce(motivo, ''))) < 3 then raise exception 'Escribe el motivo' using errcode = '22023'; end if;
+  select * into s from paradas where id = parada for update;
+  if not found then raise exception 'Parada no encontrada'; end if;
+  if s.pedido_id is null then raise exception 'Solo se deshace el cierre de paradas de entrega' using errcode = '22023'; end if;
+  if s.estado not in ('atendida', 'parcial', 'no_entregada', 'reprogramada') then raise exception 'La parada no está cerrada (%)', s.estado using errcode = '22023'; end if;
+  select * into r from rutas where id = s.ruta_id for update;
+  select * into p from pedidos where id = s.pedido_id for update;
+  if p.ruta_id is distinct from s.ruta_id or p.estado not in ('entregado', 'parcial', 'no_entregado') then
+    raise exception 'El paquete % ya no está en el viaje % (está «%»): aquí no hay cierre que deshacer', coalesce(p.numero_factura, p.numero_so), r.codigo, p.estado using errcode = '22023';
+  end if;
+  if exists (select 1 from pedidos f where f.faltante_de = p.id) then
+    raise exception 'De % ya se creó el paquete faltante al recibir el camión: no se deshace este cierre', coalesce(p.numero_factura, p.numero_so) using errcode = '22023';
+  end if;
+  recibido := exists (select 1 from recepciones x where x.ruta_id = r.id);
+  ant := jsonb_build_object('estado', s.estado, 'resultado', s.resultado, 'receptor', s.receptor, 'checkout_at', s.checkout_at, 'firma_de', s.firma_de,
+                            'tenia_firma', s.firma is not null, 'pedido_estado', p.estado);
+  if nuevo = 'pendiente' then
+    if r.estado not in ('liberada', 'en_ruta') or recibido then
+      raise exception 'El camión de % ya volvió a bodega: la parada no puede quedar pendiente. Corrígela como «no entregada» y reprograma el paquete', r.codigo using errcode = '22023';
+    end if;
+    update paradas set estado = 'pendiente', resultado = null, receptor = null, firma = null, foto = null, fotos = null, firma_de = null, fecha_reprogramada = null,
+           checkin_at = null, checkout_at = null, checkin_lat = null, checkin_lng = null, distancia_checkin_m = null where id = s.id;
+    update pedido_lineas set entregado = null where pedido_id = p.id;
+    update pedidos set estado = 'planificado' where id = p.id;
+    txt := 'vuelve a pendiente';
+  elsif nuevo = 'no_entregada' then
+    if s.estado not in ('atendida', 'parcial') then raise exception 'La parada ya está como no entregada' using errcode = '22023'; end if;
+    update paradas set estado = 'no_entregada', firma_de = 'administracion', receptor = null,
+           resultado = format('No entregada · corrección: se había cerrado como «%s» (%s) · %s', case s.estado when 'parcial' then 'Parcial' else 'Entrega total' end, quien, trim(motivo))
+     where id = s.id;
+    update pedido_lineas set entregado = null where pedido_id = p.id;
+    update pedidos set estado = 'no_entregado' where id = p.id;
+    txt := 'corregida a no entregada';
+  else
+    if s.estado not in ('no_entregada', 'reprogramada') then raise exception 'La parada ya está como entregada' using errcode = '22023'; end if;
+    if rec is null or length(rec) < 2 then raise exception 'Falta el nombre de quien recibió' using errcode = '22023'; end if;
+    update paradas set estado = 'atendida', firma_de = 'administracion', receptor = rec, fecha_reprogramada = null,
+           resultado = format('Entrega total · corrección: se había cerrado como «No entregada» (%s) · %s', quien, trim(motivo))
+     where id = s.id;
+    update pedidos set estado = 'entregado' where id = p.id;
+    txt := 'corregida a entrega total';
+  end if;
+  if r.estado in ('liberada', 'en_ruta') then update rutas set version = coalesce(version, 1) + 1, updated_at = now() where id = r.id; end if;
+  insert into auditoria (entidad, entidad_id, accion, detalle, valor_anterior, valor_nuevo, actor, automatico) values ('paradas', s.id, 'parada_reabierta',
+    format('%s · %s: %s (estaba «%s») · motivo: %s%s', r.codigo, coalesce(p.numero_factura, p.numero_so), txt, s.estado, trim(motivo),
+      case when conf is not null then ' · confirmó: ' || conf else '' end),
+    ant, jsonb_build_object('estado', nuevo, 'ruta_id', r.id, 'codigo', r.codigo, 'ruta_estado', r.estado, 'pedido_id', p.id), quien, false);
+  return jsonb_build_object('ok', true, 'parada', s.id, 'estado', nuevo, 'antes', s.estado, 'codigo', r.codigo, 'recibido', recibido);
+end $$;
+revoke all on function public.mesa_reabrir_parada(uuid, text, text, text, text) from public, anon;
+grant execute on function public.mesa_reabrir_parada(uuid, text, text, text, text) to authenticated;

@@ -292,7 +292,7 @@ await prueba('Manifiesto adicional para un camión ya liberado (15-dic-2026)', a
 }, admin);
 // 15-dic-2026: Mesa de despacho. Fase 2: pasar un paquete de un viaje por salir a un camión ya LIBERADO (pide motivo del catálogo
 // y quién lo confirma en sitio; entra como última parada) y relevar al conductor de un viaje EN RUTA (solo ese viaje, con permiso).
-await prueba('Mesa de despacho: paquete a un camión liberado con motivo y confirmación, relevo de conductor en ruta y reporte (15-dic-2026)', async () => {
+await prueba('Mesa de despacho: paquete a un camión liberado, cerrar y deshacer el cierre, relevo de conductor en ruta y reporte (15-dic-2026)', async () => {
   const q = t => String(t).replace(/'/g, "''");
   const a = sql(`select r.id||'|'||r.fecha::text from rutas r join vehiculos v on v.id=r.vehiculo_id where r.estado='publicada' and v.placa<>'DE2623' and exists (select 1 from pedidos p where p.ruta_id=r.id) order by r.fecha desc, r.codigo limit 1`);
   assert(a, 'sin viaje publicado para liberar'); const [dest, fecha] = a.split('|');
@@ -313,6 +313,19 @@ await prueba('Mesa de despacho: paquete a un camión liberado con motivo y confi
     assert(sql(`select count(*) from paradas where ruta_id='${orig}' and pedido_id='${pid}'`) === '0', 'el paquete sigue como parada del viaje de origen');
     await hasta(() => sql(`select estado||'|'||(secuencia = (select max(secuencia) from paradas where ruta_id='${dest}'))::text from paradas where ruta_id='${dest}' and pedido_id='${pid}'`) === 'pendiente|true', 10000, 'no entró como última parada pendiente del camión liberado');
     await hasta(() => sql(`select concat_ws('|', valor_nuevo->>'tipo', valor_nuevo->'destino'->>'estado', valor_nuevo->>'motivo', valor_nuevo->>'area', valor_nuevo->>'confirmo') from auditoria where entidad_id='${pid}' and valor_nuevo->>'mesa'='1' order by id desc limit 1`) === 'pasar|liberada|bodega_olvido|bodega|Encargado de prueba', 10000, 'la auditoría no guardó el viaje, su estado, el motivo, el área y quién confirmó');
+    // cerrar el cliente desde la mesa y deshacer ese cierre («el chofer se equivocó»): vuelve a pendiente y el paquete a planificado
+    await admin.waitForSelector('#modal:not(.on)', { state: 'attached', timeout: 15000 });
+    await admin.click(`[data-ms-rid="${dest}"]`); await admin.check(`[data-ms-sel="${pid}"]`); await admin.click('#ms-s-cerrar');
+    await admin.fill('#ms-rec', 'Recibe Prueba'); await admin.fill('#ms-comp', 'llamada con el chofer'); await admin.check('#ms-c-tot'); await admin.click('#ms-ok');
+    await hasta(() => sql(`select s.estado||'|'||p.estado from paradas s join pedidos p on p.id=s.pedido_id where s.ruta_id='${dest}' and s.pedido_id='${pid}'`) === 'atendida|entregado', 20000, 'administración no pudo cerrar el cliente desde la mesa');
+    await admin.waitForSelector('#modal:not(.on)', { state: 'attached', timeout: 15000 });
+    await hasta(() => admin.evaluate(id => { const s = S.paradas.find(y => y.pedido_id === id && y.estado === 'atendida'); return !!s && !MS.sel.size; }, pid), 15000, 'la mesa no refrescó la parada cerrada');
+    await admin.check(`[data-ms-sel="${pid}"]`); await admin.click('#ms-s-reabrir');
+    await admin.click('#ms-ok'); await hasta(async () => /con quién/i.test(await admin.innerText('#ms-err')), 5000, 'dejó deshacer un cierre sin decir con quién se confirmó');
+    await admin.fill('#ms-c-quien', 'Chofer de prueba'); await admin.click('#ms-ok');
+    await hasta(() => sql(`select s.estado||'|'||p.estado||'|'||coalesce(s.receptor,'-')||'|'||coalesce(s.firma_de,'-') from paradas s join pedidos p on p.id=s.pedido_id where s.ruta_id='${dest}' and s.pedido_id='${pid}'`) === 'pendiente|planificado|-|-', 20000, 'no se deshizo el cierre de la parada');
+    assert(sql(`select concat_ws('|', valor_anterior->>'estado', valor_anterior->>'receptor', valor_nuevo->>'estado') from auditoria where accion='parada_reabierta' order by id desc limit 1`) === 'atendida|Recibe Prueba|pendiente', 'la auditoría no guardó el cierre anterior');
+    await admin.waitForSelector('#modal:not(.on)', { state: 'attached', timeout: 15000 });
     await admin.screenshot({ path: path.join(OUT, 'mesa-despacho.png'), fullPage: true });
     // relevo en ruta: solo ese viaje, el camión conserva su conductor
     sql(`update rutas set estado='en_ruta' where id='${dest}'`);
