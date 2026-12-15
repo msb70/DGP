@@ -74,6 +74,14 @@ function encCalcular(F, soloIds, otras = false) {
     pend.splice(pend.indexOf(p), 1);
     const zc = zonaPed(p);
     if (!zc) { noCabe.push({ p, motivo: 'no tiene ruta de Zoho' }); continue; }
+    // 15-dic-2026 (Miguel): retorno = volvió sin entregar y sigue en ese camión → al viaje de ese camión (aunque sea de otra ruta)
+    // o, si el camión está libre, en un viaje nuevo con él. Si no se puede, sigue el reparto normal (ya va primero por prioridad).
+    if (p.vehiculo_preferido) {
+      const xr = viajes.find(x => x.v && x.v.id === p.vehiculo_preferido && cabe(x.t, x.v, p).valor && aptoVeh(x.v, p));
+      if (xr) { xr.nuevos.push(p); xr.t = totalesDe(xr.base.concat(xr.nuevos)); continue; }
+      const wr = libres.find(w => w.id === p.vehiculo_preferido && aptoVeh(w, p));
+      if (wr) { libres.splice(libres.indexOf(wr), 1); viajes.push({ r: null, v: wr, zona: zc, base: [], nuevos: [p], t: totalesDe([p]) }); continue; }
+    }
     const opts = viajes.filter(x => x.zona === zc && cabe(x.t, x.v, p).valor && aptoVeh(x.v, p));   // 11-dic: capota baja solo en panel de capota baja
     if (opts.length) {   // el que queda más justo (best fit): no se fragmenta el espacio libre
       const x = opts.sort((a, b) => (maximoDe(a.v) - monto(a.t)) - (maximoDe(b.v) - monto(b.t)))[0];
