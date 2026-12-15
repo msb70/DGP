@@ -399,7 +399,7 @@ function msDlgMover(ids, opt) {
       ${libres.length ? `<div class="mini ms-dl-sub">Camiones sin viaje este día · se crea un viaje nuevo de la ruta <select id="ms-zona" class="xs">${S.zonas.filter(z => z.activa !== false).sort((a, b) => (+a.orden || 99) - (+b.orden || 99)).map(z => `<option value="${esc(z.codigo)}" ${z.codigo === zonaDef ? 'selected' : ''}>${esc(z.nombre.split(' ·')[0])}</option>`).join('')}</select></div>${libres.map(filaLibre).join('')}` : ''}</div>` : ''}
     ${modo === 'quitar' ? `<p class="mini" style="margin:8px 0 0">Vuelven a <b>Elegible</b> sin camión: quedan en la pestaña «Sin camión» para asignarlos después.</p>` : ''}
     ${modo === 'diferir' ? `<label class="f" style="margin-top:8px">Entregar el<input type="date" id="ms-dif-f" value="${manana}" min="${sumarDias(hoy(), 1)}"></label>` : ''}
-    ${cerrados.length ? `<label class="ms-check rojo"><input type="checkbox" id="ms-c-cerr"> ${cerrados.length === 1 ? `${esc(msFac(cerrados[0]))} ya estaba cerrado por el chofer` : `${cerrados.length} paquetes ya estaban cerrados por el chofer`} (${esc([...new Set(cerrados.map(p => ({ atendida: 'entregado', parcial: 'parcial', no_entregada: 'no entregado', reprogramada: 'no entregado' }[paradaDe(p).estado])))].join(', '))}). Confirmo que fue un error: se deshace ese cierre (se pierden su firma y fotos) y se ${modo === 'pasar' ? 'pasa a otro camión' : modo === 'quitar' ? 'quita del camión' : 'difiere'}. Si ya se marcó entregado en Zoho, allá no se deshace.</label>` : ''}
+    ${cerrados.length ? `<label class="ms-check rojo"><input type="checkbox" id="ms-c-cerr"> ${cerrados.length === 1 ? `${esc(msFac(cerrados[0]))} ya estaba cerrado por el chofer` : `${cerrados.length} paquetes ya estaban cerrados por el chofer`} (${esc([...new Set(cerrados.map(p => ({ atendida: 'entregado', parcial: 'parcial', no_entregada: 'no entregado', reprogramada: 'no entregado' }[paradaDe(p).estado])))].join(', '))}). Confirmo que fue un error: se deshace ese cierre (se pierden su firma y fotos) y se ${modo === 'pasar' ? 'pasa a otro camión' : modo === 'quitar' ? 'quita del camión' : 'difiere'}. Si Zoho ya tenía la entrega, se deshace también allá.</label>` : ''}
     ${msHtmlMotivo()}
     <div id="ms-dl-extra"></div><div class="ms-efectos" id="ms-dl-ef"></div>
     <div class="form-err" id="ms-err" hidden></div>
@@ -604,7 +604,12 @@ function msDlgOrden(r) {
 
 /* ---------- deshacer o corregir el cierre de una parada ---------- */
 async function msReabrir(s, nuevo, M, receptor) {
-  if (DB.getMode() === 'supabase') return DB.rpc('mesa_reabrir_parada', { parada: s.id, motivo: M.txt, nuevo, receptor: receptor || null, confirmado_por: M.confirmo || null });
+  if (DB.getMode() === 'supabase') {
+    // Si Zoho ya tenía esta entrega (se avisa al recibir el camión), primero se deshace allá. Si Zoho no deja, la corrección no sigue.
+    if (nuevo !== 'atendida' && (S.paquetes || []).some(q => q.pedido_id === s.pedido_id && q.zoho_entregado_at)) {
+      try { await DB.fn('zoho', { accion: 'desmarcar_entregado', pedido_ids: [s.pedido_id], motivo: M.txt }); } catch (e) { throw new Error('Zoho: ' + (e.message || e)); } }
+    return DB.rpc('mesa_reabrir_parada', { parada: s.id, motivo: M.txt, nuevo, receptor: receptor || null, confirmado_por: M.confirmo || null });
+  }
   // modo demo: lo mismo en el navegador
   const p = msPed(s.pedido_id), r = msRuta(s.ruta_id) || {};
   if (nuevo === 'pendiente') { if (!msSalio(r)) throw new Error(`El camión de ${r.codigo} ya volvió a bodega: corrígela como «no entregada»`);
@@ -626,7 +631,7 @@ function msDlgReabrir(r, ids) {
     ${ops.map(([v, t, d], i) => `<label class="ms-dest"><input type="radio" name="ms-rnuevo" value="${v}" ${i === 0 ? 'checked' : ''}><div><b>${t}</b><div class="mini">${esc(d)}</div></div></label>`).join('')}
     <label class="f" id="ms-rrec-box" style="margin-top:8px" hidden>Nombre de quien recibió *<input id="ms-rrec" maxlength="80"></label>
     ${msHtmlMotivo()}
-    <div class="ms-fisico"><b>Se cambia lo que registró el chofer.</b><div class="mini">Queda el cierre anterior en la auditoría. Al dejarla pendiente se pierden su firma y sus fotos. Si el paquete ya se marcó entregado en Zoho, allá no se deshace.</div>
+    <div class="ms-fisico"><b>Se cambia lo que registró el chofer.</b><div class="mini">Queda el cierre anterior en la auditoría. Al dejarla pendiente se pierden su firma y sus fotos. Si Zoho ya tenía la entrega, primero se deshace allá; si Zoho no lo permite, la corrección no se aplica.</div>
       <label class="f">Con quién lo confirmaste *<input id="ms-c-quien" maxlength="80" placeholder="Nombre del chofer, del cliente o del encargado"></label></div>
     <div class="form-err" id="ms-err" hidden></div>
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="ms-ok">${salio ? 'Deshacer cierre' : 'Corregir cierre'}</button></div>`);

@@ -17,6 +17,8 @@
 //                                    solo Books: comentario de despacho en la orden (+ campo personalizado opcional)   (verificar)
 //   sync_paquetes_delta            → 10-dic: solo los paquetes modificados en Zoho desde la última pasada (cron cada 15 min: cron_delta) (planificar o integraciones.gestionar)
 //   importar_entregados {fecha?}  → 7-dic: paquetes entregados ese día en Zoho que no están en la plataforma → pedidos «entregado_zoho» (registro)
+//   desmarcar_entregado {pedido_ids, motivo} → 15-dic: deshace en Zoho una entrega que no lo fue (Mesa de despacho)
+//   sonda_undelivered {shipment_id?} → 15-dic: comprueba sin efectos si Zoho acepta «undelivered» en un envío
 //   marcar_entregados {limite?}    → 27-nov: el envío de cada factura entregada (total o parcial) pasa a «Entregado» en Zoho
 //                                    Inventory; solo Books: comentario «Entregado» en la orden. La evidencia queda en DGP.
 //                                    También lo lanza el cron (cron_entregados) cada 15 min.               (verificar | integraciones.gestionar)
@@ -809,12 +811,20 @@ async function crearDevoluciones(db: any, actor: string, recId: string) {
    (ZOHO-EMPACADO-…) no tienen id de envío: se marcan como «sin envío en Zoho» para no reintentarlos cada vez. */
 async function marcarEntregados(db: any, actor: string, limite = 40) {
   const { data: pend, error } = await db.from("paquetes").select("id,numero,pedido_id,books_shipment_id,zoho_entregado_at,pedidos!inner(estado,numero_so,numero_factura,zoho_salesorder_id)")
-    .is("zoho_entregado_at", null).not("books_shipment_id", "is", null).in("pedidos.estado", ["entregado", "parcial"]).limit(Math.min(Math.max(limite, 1), 100));
+    .is("zoho_entregado_at", null).not("books_shipment_id", "is", null).in("pedidos.estado", ["entregado", "parcial"]).limit(400);
   if (error) throw new Error(`paquetes pendientes: ${error.message}`);
-  const lista = (pend || []).filter((q: any) => !String(q.books_shipment_id).startsWith("SIM-"));
-  if (!lista.length) return { ok: true, leidos: 0, creados: 0, actualizados: 0, errores: 0, detalle: ["Nada pendiente"] };
-  const { data: paradas } = await db.from("paradas").select("pedido_id,checkout_at,receptor,estado").in("pedido_id", lista.map((q: any) => q.pedido_id));
+  const todos = (pend || []).filter((q: any) => !String(q.books_shipment_id).startsWith("SIM-"));
+  if (!todos.length) return { ok: true, leidos: 0, creados: 0, actualizados: 0, errores: 0, detalle: ["Nada pendiente"] };
+  const { data: paradas } = await db.from("paradas").select("pedido_id,ruta_id,checkout_at,receptor,estado").in("pedido_id", todos.map((q: any) => q.pedido_id)).in("estado", ["atendida", "parcial"]);
   const par = new Map((paradas || []).map((x: any) => [x.pedido_id, x]));
+  // 15-dic-2026 (Miguel): Zoho se entera de la entrega cuando el camión ya fue RECIBIDO en bodega, no al cerrar la parada.
+  // Mientras el camión está en la calle, la oficina puede deshacer o corregir un cierre del chofer sin tocar Zoho.
+  const rids = [...new Set((paradas || []).map((x: any) => x.ruta_id).filter(Boolean))];
+  const { data: recs } = rids.length ? await db.from("recepciones").select("ruta_id").in("ruta_id", rids) : { data: [] as any[] };
+  const recibidas = new Set((recs || []).map((x: any) => x.ruta_id));
+  const lista = todos.filter((q: any) => { const pa: any = par.get(q.pedido_id); return pa && recibidas.has(pa.ruta_id); }).slice(0, Math.min(Math.max(limite, 1), 100));
+  const esperan = todos.filter((q: any) => { const pa: any = par.get(q.pedido_id); return !(pa && recibidas.has(pa.ruta_id)); }).length;
+  if (!lista.length) return { ok: true, leidos: 0, creados: 0, actualizados: 0, errores: 0, detalle: [esperan ? `${esperan} entrega(s) esperan la recepción de su camión` : "Nada pendiente"] };
   return conLog(db, SIS(), "entregas", "salida", actor, async (log) => {
     for (const q of lista) {
       log.leidos++; const sid = String(q.books_shipment_id); const pd = q.pedidos || {}; const pa: any = par.get(q.pedido_id) || {};
@@ -838,6 +848,61 @@ async function marcarEntregados(db: any, actor: string, limite = 40) {
       }
     }
   });
+}
+/* 15-dic-2026 (Mesa de despacho): una entrega ya avisada a Zoho resultó no serlo (el chofer la cerró por error). Antes de
+   corregirla en DGP se deshace en Zoho: el envío deja de estar «Entregado» y queda un comentario en la orden. Si Zoho no deja
+   desmarcarlo, se devuelve el error y la corrección NO sigue (los dos sistemas no deben quedar distintos); si alguien ya lo
+   desmarcó a mano en Zoho, se toma como hecho. Solo toca paquetes que esta plataforma marcó (zoho_entregado_ref). */
+async function estadoEnvio(db: any, sid: string): Promise<string> {
+  try { const j = await zoho(db, "inventory", `/shipmentorders/${sid}`); return String(j.shipmentorder?.status || j.shipment_order?.status || j.shipmentorder?.shipment_status || "").toLowerCase(); }
+  catch (_) { return ""; }
+}
+async function desmarcarEntregado(db: any, actor: string, pedidoIds: unknown, motivo: unknown) {
+  const ids = (Array.isArray(pedidoIds) ? pedidoIds : []).map(String).filter((x) => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 50);
+  const mot = String(motivo || "").replace(/[<>]/g, "").trim().slice(0, 200);
+  if (!ids.length) return { ok: true, desmarcados: 0, detalle: ["Sin paquetes"] };
+  const { data, error } = await db.from("paquetes").select("id,numero,pedido_id,zoho_entregado_at,zoho_entregado_ref,pedidos!inner(numero_so,numero_factura,zoho_salesorder_id)").in("pedido_id", ids).not("zoho_entregado_at", "is", null);
+  if (error) throw new Error(`paquetes: ${error.message}`);
+  const lista = (data || []).filter((q: any) => /^\d+$/.test(String(q.zoho_entregado_ref || "")) || String(q.zoho_entregado_ref || "").startsWith("BOOKS-C"));
+  if (!lista.length) return { ok: true, desmarcados: 0, detalle: ["Zoho no tenía estas entregas marcadas"] };
+  let desmarcados = 0;
+  const r = await conLog(db, SIS(), "entregas", "salida", actor, async (log) => {
+    for (const q of lista) {
+      log.leidos++; const pd = q.pedidos || {}; const ref = String(q.zoho_entregado_ref);
+      if (/^\d+$/.test(ref)) {
+        const st = await estadoEnvio(db, ref);
+        if (st && st !== "delivered") log.detalle.push(`${q.numero}: el envío ${ref} ya no figuraba entregado en Zoho (${st})`);
+        else {
+          try { await zoho(db, "inventory", `/shipmentorders/${ref}/status/undelivered`, { method: "POST" }); }
+          catch (e) { throw new Error(`Zoho no dejó desmarcar el envío de ${q.numero} (${(e as any)?.message || e}). Desmárcalo en Zoho («Mark as Undelivered») y repite la corrección`); }
+          log.detalle.push(`${q.numero}: envío ${ref} → ya no está Entregado`);
+        }
+      }
+      if (pd.zoho_salesorder_id) {
+        const txt = `DGP · CORRECCIÓN ${q.numero}: la entrega registrada no era correcta (${actor})${mot ? " · " + mot : ""}`.slice(0, 480);
+        try { await zoho(db, PROD() === "books" ? "books" : "inventory", `/salesorders/${pd.zoho_salesorder_id}/comments`, { method: "POST", body: JSON.stringify({ description: txt }) }); }
+        catch (e) { log.detalle.push(`${q.numero}: sin comentario en la orden (${(e as any)?.message || e})`); }
+      }
+      await guardarLocal(db.from("paquetes").update({ zoho_entregado_at: null, zoho_entregado_ref: null, zoho_entregado_error: null }).eq("id", q.id), "la corrección de la entrega");
+      log.actualizados++; desmarcados++;
+    }
+  });
+  return { ...r, desmarcados };
+}
+/* Sonda sin efectos: pregunta a Zoho si acepta «undelivered» sobre un envío que NO está entregado. Si la ruta no existe, Zoho
+   responde «Invalid URL»; si existe, responde un error de negocio (o lo acepta sin cambiar nada). No toca la base local. */
+async function sondaUndelivered(db: any, shipmentId: unknown) {
+  let sid = String(shipmentId || "");
+  if (!/^\d+$/.test(sid)) {
+    const { data } = await db.from("paquetes").select("books_shipment_id").not("books_shipment_id", "is", null).is("zoho_entregado_at", null).order("created_at", { ascending: false }).limit(40);
+    sid = String(((data || []).find((x: any) => /^\d+$/.test(String(x.books_shipment_id))) || {}).books_shipment_id || "");
+  }
+  if (!/^\d+$/.test(sid)) return { ok: false, error: "No hay ningún envío real de Zoho para probar" };
+  const antes = await estadoEnvio(db, sid);
+  if (antes === "delivered") return { ok: false, envio: sid, antes, error: "Ese envío está entregado: la sonda solo se hace sobre uno sin entregar" };
+  let respuesta = "aceptado sin error";
+  try { await zoho(db, "inventory", `/shipmentorders/${sid}/status/undelivered`, { method: "POST" }); } catch (e) { respuesta = String((e as any)?.message || e); }
+  return { ok: true, envio: sid, antes, despues: await estadoEnvio(db, sid), respuesta, ruta_existe: !/invalid url|invalid method|no encontr|not found|\b404\b|\b405\b/i.test(respuesta) };
 }
 /* F1 (8-dic-2026): DGP tiene la numeración automática de envíos activada en Zoho (SHP-…). Mandar un número propio (ENV-…) hacía
    que Zoho rechazara TODOS los envíos («El número introducido no coincide con el número generado automáticamente»).
@@ -1023,7 +1088,7 @@ Deno.serve(async (req) => {
   if (!perfil || !perfil.activo) return json({ error: "Sin sesión" }, 401);
   const p: string[] = perfil.permisos || []; const actor = perfil.nombre || perfil.email;
   let b: any; try { b = await req.json(); } catch { return json({ error: "Cuerpo inválido" }, 400); }
-  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "marcar_entregados" ? ["verificar", "integraciones.gestionar", "recepcion.registrar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : b.accion === "sync_compras" || b.accion === "sync_paquetes_delta" ? ["integraciones.gestionar", "planificar"] : ["integraciones.gestionar"];
+  const necesita = b.accion === "estado" ? ["ver.integraciones", "integraciones.gestionar"] : b.accion === "registrar_envio" ? ["verificar"] : b.accion === "marcar_entregados" ? ["verificar", "integraciones.gestionar", "recepcion.registrar"] : b.accion === "crear_devoluciones" ? ["recepcion.registrar", "integraciones.gestionar"] : b.accion === "desmarcar_entregado" ? ["mesa.operar"] : b.accion === "sync_compras" || b.accion === "sync_paquetes_delta" ? ["integraciones.gestionar", "planificar"] : ["integraciones.gestionar"];
   if (!necesita.some((x) => p.includes(x))) return json({ error: "Tu rol no tiene permiso para esta acción" }, 403);
   const db = admin();
   try {
@@ -1058,6 +1123,8 @@ Deno.serve(async (req) => {
     if (b.accion === "registrar_envio") { const r: any = await registrarEnvio(db, actor, b.paquete_id); return json(r, r.en_curso ? 409 : 200); }
     if (b.accion === "crear_devoluciones") return json(await crearDevoluciones(db, actor, String(b.recepcion_id || "")));
     if (b.accion === "marcar_entregados") return json(await marcarEntregados(db, actor, Number(b.limite) || 40));
+    if (b.accion === "desmarcar_entregado") return json(await desmarcarEntregado(db, actor, b.pedido_ids, b.motivo));
+    if (b.accion === "sonda_undelivered") return json(await sondaUndelivered(db, b.shipment_id));
     if (b.accion === "sync_compras") return json(await syncCompras(db, actor, Math.max(1, Number(b.pagina) || 1)));
     if (b.accion === "reintentar_envios") return json(await reintentarEnvios(db, actor, b.paquete_id ? String(b.paquete_id) : undefined, Number(b.limite) || 10));
     if (b.accion === "sync_coordenadas") return json(await syncCoordenadas(db, actor, Math.max(1, Math.min(Number(b.lote) || 20, 60))));
