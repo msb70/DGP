@@ -93,7 +93,10 @@ function drvRevisar(id) {
     const m = L.marker([ini.lat, ini.lng], { draggable: true, icon: pin('#0F766E', '✓'), zIndexOffset: 1000 }).addTo(map);
     m.on('dragend', () => { const g = m.getLatLng(); $('drv-ubic').value = `${g.lat.toFixed(6)}, ${g.lng.toFixed(6)}`; $('drv-ubic').oninput(); });
     DRV.pin = m; DRV.mapa = map;
-    if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 17 }); else map.setView([ini.lat, ini.lng], f.lat != null || f.gps ? 16 : 11);
+    // dudosa / fuera de zona: el punto del buscador no es el lugar; se abre más lejos para ver dónde cayó
+    const zoom = ['dudosa', 'zona', 'sin'].includes(f.tipo) && !f.gps ? 12 : 16;
+    if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 17 }); else map.setView([ini.lat, ini.lng], f.lat != null || f.gps ? zoom : 11);
+    setTimeout(() => map.invalidateSize(), 250);
   }, 60);
   $('drv-ubic').oninput = () => {
     const g = excParseUbic($('drv-ubic').value);
