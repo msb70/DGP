@@ -494,7 +494,8 @@ function render() {
   }
   if (r.estado === 'cerrada' || r.estado === 'conciliada') { M.innerHTML = `<div class="card"><button class="big sec" data-home style="display:inline-flex;width:auto;padding:6px 10px;font-size:12px;margin:0 0 8px">‹ Mi día</button><h1>Ruta cerrada · ${r.codigo}</h1><div class="kv"><b>Paradas</b><span>${done}/${S.paradas.length}</span><b>Entregas totales</b><span>${ent.filter(s => s.estado === 'atendida').length}</span><b>Parciales</b><span>${ent.filter(s => s.estado === 'parcial').length}</span><b>No entregadas</b><span>${ent.filter(s => s.estado === 'no_entregada').length}</span><b>Km reales</b><span>${r.km_real ?? '—'}</span><b>Incidencias</b><span>${S.incidencias.filter(i => i.ruta_id === r.id).length}</span></div><p class="mini">La torre de control concilia costos, combustible y Panapass.</p><h2 style="margin-top:8px">Incidencias de esta ruta</h2>${incHtml(S.incidencias.filter(i => i.ruta_id === r.id))}</div>${cobrosHtml(r, r.estado === 'cerrada')}`; document.querySelector('[data-home]').onclick = () => { S.screen = 'home'; render(); }; cobrosEventos(); return; }
   // en ruta
-  let html = `<div class="card" style="padding:10px 14px"><div class="t"><div><button class="big sec" data-home style="display:inline-flex;width:auto;padding:6px 10px;font-size:12px;margin:0 8px 0 0">‹ Mi día</button><b>${r.codigo}</b> <span class="mini">· ${done}/${S.paradas.length} paradas · regreso ${r.hora_fin_prevista || '—'}</span></div><span class="pill p-info">v${r.version || 1}</span></div><div class="prog"><i style="width:${done / Math.max(S.paradas.length, 1) * 100}%"></i></div></div>`;
+  if (S.reorden) { renderOrden(M); return; }
+  let html = `<div class="card" style="padding:10px 14px"><div class="t"><div><button class="big sec" data-home style="display:inline-flex;width:auto;padding:6px 10px;font-size:12px;margin:0 8px 0 0">‹ Mi día</button><b>${r.codigo}</b> <span class="mini">· ${done}/${S.paradas.length} paradas · regreso ${r.hora_fin_prevista || '—'}</span></div><span class="pill p-info">v${r.version || 1}</span></div><div class="prog"><i style="width:${done / Math.max(S.paradas.length, 1) * 100}%"></i></div>${ordenMovibles().length > 1 ? `<button class="big sec" data-orden style="padding:9px;font-size:14px">↕ Cambiar orden de entrega</button>` : ''}</div>`;
   html += cobrosHtml(r, true);
   const pintar = (s, gi, gn) => {
     const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? ped(s.pedido_id) : null; const isCur = cur && cur.id === s.id; const isDone = !['pendiente', 'en_sitio'].includes(s.estado);
@@ -540,6 +541,7 @@ function render() {
   M.innerHTML = html; initSig(); cobrosEventos(); const bh = document.querySelector('[data-home]'); if (bh) bh.onclick = () => { S.screen = 'home'; render(); };
   document.querySelectorAll('[data-ci]').forEach(b => b.onclick = () => checkin(S.paradas.find(s => s.id === b.dataset.ci)));
   document.querySelectorAll('[data-deshacer]').forEach(b => b.onclick = () => deshacerCheckin(S.paradas.find(s => s.id === b.dataset.deshacer)));
+  const bo = document.querySelector('[data-orden]'); if (bo) bo.onclick = ordenAbrir;
   document.querySelectorAll('[data-elegir]').forEach(b => b.onclick = () => { S.sel = b.dataset.elegir; S.form = {}; render(); const el = document.querySelector('.card.cur'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   document.querySelectorAll('[data-ent]').forEach(b => b.onclick = () => cerrarParada(S.paradas.find(s => s.id === b.dataset.s), b.dataset.ent));
   document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => { const m = b.dataset.modo; const pp = $('pan-p'), pn = $('pan-n'); const abrir = m === 'p' ? pp : pn, cerrar = m === 'p' ? pn : pp;
@@ -554,6 +556,65 @@ function render() {
   B.classList.remove('hidden'); B.innerHTML = `${PROD ? '' : `<button class="big sec" id="b-off">${S.simOffline ? 'Recuperar señal' : 'Simular sin señal'}</button>`}<button class="big warn" id="b-dem">Demora</button><button class="big info" id="b-comb">Combustible</button><button class="big crit" id="b-inc">Incidente</button>`;
   if ($('b-off')) $('b-off').onclick = () => { S.simOffline = !S.simOffline; toast(S.simOffline ? 'Sin señal: los eventos se guardan en el teléfono' : 'Señal recuperada: sincronizando…'); render(); if (!S.simOffline) Q.flush(); };
   $('b-dem').onclick = demora; $('b-comb').onclick = combustible; $('b-inc').onclick = incidente;
+}
+/* 15-dic-2026 (Miguel): el conductor cambia el orden de entrega desde el teléfono, de forma muy simple:
+   «↕ Cambiar orden de entrega» abre la lista de clientes pendientes; cada uno se mueve con ▲ ▼, con «Primero» o arrastrando ☰.
+   Solo se mueven las visitas pendientes (las facturas del mismo cliente y dirección van juntas). Las atendidas, la que tiene
+   check-in abierto y el almuerzo no se mueven. Guarda con la RPC conductor_reordenar (sube la versión del viaje; la torre ve el
+   orden nuevo) y las horas estimadas quedan pegadas a la posición. Sin señal queda en la cola como cualquier otro cambio. */
+const ordenMovibles = () => visitas().filter(g => g.paradas.every(x => x.estado === 'pendiente' && x.tipo !== 'almuerzo'));
+function ordenAbrir() { S.reorden = ordenMovibles(); S.reordenIni = S.reorden.map(g => g.paradas[0].id).join(); render(); window.scrollTo(0, 0); }
+function ordenTitulo(g) {
+  const s = g.paradas[0]; const c = s.cliente_id ? cli(s.cliente_id) : {}; const p = s.pedido_id ? ped(s.pedido_id) : {};
+  const t = s.tipo === 'entrega' ? (p.encomienda_empresa ? `Encomienda ${p.encomienda_empresa}` : c.nombre || 'Cliente') : s.tipo === 'servicio' ? `${subDe(s).t} · ${lugarDe(s)}` : s.tipo === 'compra' ? 'Compra en proveedor' : s.tipo;
+  const dir = s.tipo === 'entrega' ? ((p.direccion_entrega || c.direccion || '').slice(0, 60)) : ((s.detalle || {}).direccion || s.notas || '').slice(0, 60);
+  return { t, dir, n: g.paradas.length };
+}
+function renderOrden(M) {
+  const L = S.reorden; const sucio = L.map(g => g.paradas[0].id).join() !== S.reordenIni;
+  const fila = (g, i) => { const o = ordenTitulo(g); const bt = 'all:unset;cursor:pointer;display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:20px;font-weight:700';
+    return `<li data-i="${i}" style="display:grid;grid-template-columns:34px 1fr auto;gap:8px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;margin-bottom:6px;list-style:none">
+      <span data-asa style="touch-action:none;cursor:grab;display:flex;flex-direction:column;align-items:center;color:#64748B;font-size:22px;line-height:1;user-select:none">☰<b style="font-size:13px;color:var(--ink);margin-top:2px">${i + 1}</b></span>
+      <div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.t)}</b><span class="mini" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.dir)}${o.n > 1 ? ` · ${o.n} facturas` : ''}</span>${i ? `<button type="button" data-prim="${i}" style="all:unset;cursor:pointer;font-size:12px;font-weight:700;color:var(--info);padding:4px 0">⤒ Ir primero</button>` : `<span class="mini" style="color:var(--brand-dark);font-weight:700">Siguiente</span>`}</div>
+      <div style="display:flex;gap:6px"><button type="button" data-sube="${i}" aria-label="Subir" style="${bt}" ${i ? '' : 'disabled'}>▲</button><button type="button" data-baja="${i}" aria-label="Bajar" style="${bt}" ${i < L.length - 1 ? '' : 'disabled'}>▼</button></div></li>`; };
+  M.innerHTML = `<div class="card"><h1 style="margin:0 0 4px">Cambiar orden de entrega</h1><p class="mini" style="margin:0">Pon arriba el cliente al que vas primero. Usa ▲ ▼, «Ir primero» o arrastra ☰. Los clientes ya atendidos no se mueven.</p></div>
+    <ol id="ord-l" style="padding:0;margin:0">${L.map(fila).join('')}</ol><div style="height:120px"></div>`;
+  const B = $('bottom'); B.classList.remove('hidden');
+  B.innerHTML = `<button class="big sec" id="ord-no">Cancelar</button><button class="big" id="ord-ok" ${sucio ? '' : 'disabled'}>Guardar orden</button>`;
+  $('ord-no').onclick = () => { S.reorden = null; render(); };
+  $('ord-ok').onclick = ordenGuardar;
+  const mover = (de, a) => { if (a < 0 || a >= L.length || a === de) return; const [g] = L.splice(de, 1); L.splice(a, 0, g); render(); const li = document.querySelector(`#ord-l li[data-i="${a}"]`); if (li) { li.style.background = '#ECFDF5'; li.scrollIntoView({ block: 'nearest' }); } };
+  M.querySelectorAll('[data-sube]').forEach(b => b.onclick = () => mover(+b.dataset.sube, +b.dataset.sube - 1));
+  M.querySelectorAll('[data-baja]').forEach(b => b.onclick = () => mover(+b.dataset.baja, +b.dataset.baja + 1));
+  M.querySelectorAll('[data-prim]').forEach(b => b.onclick = () => mover(+b.dataset.prim, 0));
+  // arrastrar con el dedo desde ☰ (pointer events; funciona con dedo y con ratón)
+  const ol = $('ord-l');
+  M.querySelectorAll('[data-asa]').forEach(h => h.addEventListener('pointerdown', e => {
+    const li = h.closest('li'); e.preventDefault(); h.setPointerCapture(e.pointerId); li.style.boxShadow = '0 10px 24px -8px rgba(15,23,42,.35)'; li.style.borderColor = 'var(--brand)'; li.style.position = 'relative'; li.style.zIndex = 2;
+    const mv = ev => { const y = ev.clientY; const hermanos = [...ol.children].filter(x => x !== li);
+      const sig = hermanos.find(x => { const r = x.getBoundingClientRect(); return y < r.top + r.height / 2; });
+      if (sig) { if (li.nextSibling !== sig) ol.insertBefore(li, sig); } else if (ol.lastChild !== li) ol.appendChild(li);
+      if (y < 70) window.scrollBy(0, -12); else if (y > window.innerHeight - 140) window.scrollBy(0, 12); };
+    const fin = () => { h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', fin); h.removeEventListener('pointercancel', fin);
+      const nuevo = [...ol.children].map(x => L[+x.dataset.i]); L.splice(0, L.length, ...nuevo); render(); };
+    h.addEventListener('pointermove', mv); h.addEventListener('pointerup', fin); h.addEventListener('pointercancel', fin);
+  }));
+}
+async function ordenGuardar() {
+  const L = S.reorden; if (!L) return; const b = $('ord-ok'); if (b) { b.disabled = true; b.textContent = 'Guardando…'; }
+  const orden = L.flatMap(g => g.paradas.map(x => x.id));
+  const mov = S.paradas.filter(x => x.estado === 'pendiente' && x.tipo !== 'almuerzo').sort((a, c) => a.secuencia - c.secuencia);
+  const pos = mov.map(x => x.secuencia), etas = mov.map(x => x.eta); const nuevo = [...orden.map(id => mov.find(x => x.id === id)).filter(Boolean), ...mov.filter(x => !orden.includes(x.id))];
+  try {
+    if (DB.getMode() === 'supabase') { const res = await paso({ fn: 'rpc', name: 'conductor_reordenar', args: { rid: S.ruta.id, orden } }); void res; }
+    else for (const [i, x] of nuevo.entries()) await paso({ fn: 'update', table: 'paradas', match: { id: x.id }, patch: { secuencia: pos[i], eta: etas[i] } });
+  } catch (e) { if (b) { b.disabled = false; b.textContent = 'Guardar orden'; } if (!(e && e.rechazo)) toast('No se pudo guardar el orden: ' + (e.message || e)); return; }
+  nuevo.forEach((x, i) => { x.secuencia = pos[i]; x.eta = etas[i]; }); S.paradas.sort((a, c) => a.secuencia - c.secuencia);
+  S.ruta.version = (+S.ruta.version || 1) + 1;   // la misma subida que hace la base: así el sondeo de 15 s no lo toma como cambio de la oficina
+  S.reorden = null; S.sel = null; S.form = {};
+  try { await evento('orden_conductor', `El conductor cambió el orden de entrega: ${L.map((g, i) => `${i + 1}. ${ordenTitulo(g).t}`).join(' · ').slice(0, 900)}`, { detalle: { orden } }); } catch (e) { }
+  if (DB.getMode() === 'supabase' && Q.online()) { try { await load(); } catch (e) { } }
+  render(); window.scrollTo(0, 0); toast('Orden guardado');
 }
 // DATA-001: todas las acciones del conductor se detienen ante un rechazo de la base y vuelven al estado real del servidor
 for (const n of ['prepArea', 'prepLlamar', 'salida', 'checkin', 'cerrarParada', 'terminarParada', 'demora', 'incidente', 'combustible', 'llegada', 'cobroGuardar', 'incidenteGuardar', 'cerrarServicio']) window[n] = conRechazo(window[n]);

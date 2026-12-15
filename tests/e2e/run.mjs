@@ -680,6 +680,32 @@ await prueba('Conductor cierra una recogida guardando lo traído (10-dic-2026, f
   assert(sql(`select estado||'|'||(detalle->'traido'->0->>'recibido') from paradas where id='${sp}'`) === 'atendida|4', 'la recogida no quedó atendida con lo traído');
   sql(`delete from paradas where id='${sp}'`);
 }, cond);
+await prueba('Conductor cambia el orden de entrega desde el teléfono (15-dic-2026)', async () => {
+  await cond.evaluate(() => { S.sel = null; S.reorden = null; render(); });
+  const rid = await cond.evaluate(() => S.ruta.id);
+  const antes = sql(`select version from rutas where id='${rid}'`);
+  const movibles = await cond.evaluate(() => ordenMovibles().length);
+  assert(movibles >= 2, 'la ruta de prueba no tiene dos clientes pendientes para reordenar');
+  await cond.click('[data-orden]');
+  await cond.waitForSelector('#ord-l li', { timeout: 10000 });
+  assert(await cond.locator('#ord-ok').isDisabled(), '«Guardar orden» activo sin cambios');
+  const ultimo = await cond.evaluate(() => S.reorden[S.reorden.length - 1].paradas.map(x => x.id));
+  await cond.locator('[data-prim]').last().click();   // «Ir primero» del último
+  assert(JSON.stringify(await cond.evaluate(() => S.reorden[0].paradas.map(x => x.id))) === JSON.stringify(ultimo), '«Ir primero» no movió al cliente');
+  await cond.locator('[data-baja="0"]').click(); await cond.locator('[data-sube="1"]').click();   // ▼ y ▲ lo devuelven arriba
+  assert(JSON.stringify(await cond.evaluate(() => S.reorden[0].paradas.map(x => x.id))) === JSON.stringify(ultimo), '▲ ▼ no mueven bien');
+  const etasAntes = sql(`select string_agg(coalesce(eta,'-'), ',' order by secuencia) from paradas where ruta_id='${rid}' and estado='pendiente' and tipo<>'almuerzo'`);
+  await cond.click('#ord-ok');
+  await hasta(() => sql(`select id from paradas where ruta_id='${rid}' and estado='pendiente' and tipo<>'almuerzo' order by secuencia limit 1`) === ultimo[0], 15000, 'el orden nuevo no quedó en la base');
+  assert(+sql(`select version from rutas where id='${rid}'`) === +antes + 1, 'la versión del viaje no subió');
+  assert(sql(`select orden_manual from rutas where id='${rid}'`) === 't', 'el viaje no quedó con orden manual');
+  assert(sql(`select string_agg(coalesce(eta,'-'), ',' order by secuencia) from paradas where ruta_id='${rid}' and estado='pendiente' and tipo<>'almuerzo'`) === etasAntes, 'las horas no quedaron pegadas a la posición');
+  assert(await cond.evaluate(id => curStop().id === id, ultimo[0]), 'la app no muestra como siguiente al cliente puesto primero');
+  // fuera de la RPC el conductor sigue sin poder escribir la secuencia directamente
+  const directo = await cond.evaluate(async id => { try { await DB.update('paradas', { id }, { secuencia: 777 }); return 'pasó'; } catch (e) { return 'rechazado'; } }, ultimo[0]);
+  assert(directo === 'rechazado', 'el conductor pudo cambiar la secuencia sin la RPC');
+  await cond.evaluate(() => { S.sel = null; render(); });
+}, cond);
 await prueba('Conductor deshace una llegada marcada por error (10-dic-2026)', async () => {
   await cond.evaluate(() => { S.sel = null; render(); });
   const sid = await cond.evaluate(async () => { const s = curStop(); await checkin(s); render(); return s.id; });
