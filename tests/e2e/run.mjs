@@ -261,6 +261,35 @@ await prueba('Manifiesto del día: marcar todo, factura nueva en manifiesto adic
   await admin.waitForFunction(() => /Ninguna factura de este día coincide/.test(document.getElementById('mq-err')?.textContent || '')); await admin.evaluate(() => closeModal());
   await admin.screenshot({ path: path.join(OUT, 'manifiesto-adicional.png'), fullPage: true });
 }, admin);
+// 15-dic-2026 (Miguel): paquete agregado a un camión YA LIBERADO (fallas en bodega) → su manifiesto adicional en «Manifiesto del día»
+await prueba('Manifiesto adicional para un camión ya liberado (15-dic-2026)', async () => {
+  const dest = sql(`select r.id from rutas r join vehiculos v on v.id=r.vehiculo_id where r.estado='publicada' and v.placa<>'DE2623' and exists (select 1 from pedidos p where p.ruta_id=r.id) order by r.fecha desc, r.codigo limit 1`);
+  assert(dest, 'sin viaje publicado para liberar');
+  const vid = sql(`select vehiculo_id from rutas where id='${dest}'`); const fecha = sql(`select fecha::text from rutas where id='${dest}'`);
+  const pid = sql(`select p.id from pedidos p join rutas r on r.id=p.ruta_id where r.vehiculo_id<>'${vid}' and r.estado='publicada' and r.fecha='${fecha}' limit 1`);
+  assert(pid, 'sin factura de otro camión para agregar');
+  const fac = sql(`select coalesce(numero_factura, numero_so) from pedidos where id='${pid}'`);
+  sql(`update rutas set estado='liberada' where id='${dest}'`);
+  try {
+    await admin.evaluate(async ([pid, dest]) => { await loadAll(); const p = S.pedidos.find(x => x.id === pid); const rid = p.ruta_id;
+      await DB.update('pedidos', { id: pid }, { ruta_id: null, estado: 'elegible' }); await loadAll(); const r = S.rutas.find(x => x.id === rid); if (r) await rehacerRuta(r, 'prueba: factura sin camión');
+      await loadAll(); await anexarALiberada(S.pedidos.find(x => x.id === pid), S.rutas.find(x => x.id === dest), 'falla en bodega (prueba)'); }, [pid, dest]);
+    assert(sql(`select ruta_id from pedidos where id='${pid}'`) === dest, 'la factura no quedó en el camión liberado');
+    await hasta(() => sql(`select count(*) from alertas where titulo like '%${fac}%ya liberado%'`) !== '0', 15000, 'no avisó a bodega del manifiesto adicional del camión liberado');
+    await admin.evaluate(async () => { await loadAll(); });
+    await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=manif]');
+    await admin.evaluate(f => { MD.fecha = f; MD.armFecha = null; renderManifDia(); }, fecha);
+    await admin.waitForSelector(`[data-mdnuevoadic="${vid}"]`, { timeout: 15000 });
+    const est = await admin.evaluate(([vid, pid]) => { const c = mdCamiones(MD.fecha).find(x => x.id === vid); return { lib: mdLiberado(c), enPrincipal: mdAlcance(c, MD.arm[c.id]).has(pid), nuevas: mdSinManifiesto(c).map(p => p.id), excl: MD.excl.has(vid), armable: !!document.querySelector(`[data-mdarm="${vid}"]`) }; }, [vid, pid]);
+    assert(est.lib && !est.enPrincipal && JSON.stringify(est.nuevas) === JSON.stringify([pid]), 'el camión liberado no separa la factura nueva del manifiesto principal: ' + JSON.stringify(est));
+    assert(est.excl, 'el camión liberado no debe sumar en el total del día por defecto');
+    assert(!est.armable, 'el manifiesto principal de un camión liberado no se debe reabrir para armar');
+    await admin.click(`[data-mdnuevoadic="${vid}"]`); await admin.selectOption('#ad-arm', 'Diego Castillo'); await admin.click('#ad-ok');
+    await hasta(() => sql(`select armador||'|'||array_to_string(pedidos, ',') from armados where vehiculo_id='${vid}' and fecha='${fecha}' and numero>=2 order by numero desc limit 1`) === `Diego Castillo|${pid}`, 15000, 'no se creó el manifiesto adicional del camión liberado');
+    await admin.waitForSelector('[data-mdadic]', { timeout: 15000 });
+    await admin.screenshot({ path: path.join(OUT, 'manifiesto-adicional-liberado.png'), fullPage: true });
+  } finally { sql(`update rutas set estado='publicada' where id='${dest}'`); await admin.evaluate(async () => { await loadAll(); }); }
+}, admin);
 // 4-dic-2026: «Cambiar…» en la secuencia solo ofrece camiones de la misma ruta y el mismo día; «Diferir» guarda una fecha real
 await prueba('Secuencia por ruta: cambio a camiones del mismo día (otra ruta en su grupo) y diferir con fecha real', async () => {
   const fecha = sql(`select fecha::text from rutas where estado='publicada' order by fecha desc limit 1`);

@@ -9,12 +9,18 @@ const mdN = n => (+n || 0).toLocaleString('es-PA', { maximumFractionDigits: 2 })
 
 /* 7-dic-2026 (Miguel): solo los viajes que aún no salen (publicados o en cargue). Los que ya están en ruta, cerrados (camión
    recibido) o conciliados no aparecen: ya no hay nada que armar. */
-const MD_EST_ARMABLE = ['publicada', 'en_cargue'];
+/* 15-dic-2026 (Miguel): también los LIBERADOS. A un camión liberado se le puede agregar un paquete a mano (11-dic, por fallas
+   en bodega o paquetes olvidados) y hace falta sacar su manifiesto adicional. Del camión liberado solo se trabaja lo agregado
+   después de liberarlo: su manifiesto principal ya se cargó, no se reabre ni se vuelve a armar, y no suma en el total del día. */
+const MD_EST_ARMABLE = ['publicada', 'en_cargue', 'liberada'];
 const mdArmable = r => MD_EST_ARMABLE.includes(r.estado);
 /* La unidad es el paquete de Zoho: numero_so = «OV · CD-PQT-…». mdPaq → número de paquete; mdFac → factura (u orden si no hay). */
 const mdPaq = p => { const x = String((p && p.numero_so) || '').split(' · '); return x.length > 1 ? x[1] : ''; };
 const mdFac = p => (p && (p.numero_factura || String(p.numero_so || '').split(' · ')[0])) || '';
 const mdEtq = p => [mdPaq(p), mdFac(p)].filter(Boolean).join(' · ') || (p && p.numero_so) || '';
+const mdLiberado = c => c.rutas.some(r => r.estado === 'liberada');
+/* Paquetes agregados a mano a un viaje ya liberado (anexarALiberada deja la causa «Agregado a mano a X ya liberado»). */
+const mdPostLib = c => new Set(S.pedidos.filter(p => c.rutas.some(r => r.id === p.ruta_id && r.estado === 'liberada') && /ya liberad/i.test(p.causa || '')).map(p => p.id));
 function mdFechas() { return [...new Set(S.rutas.filter(r => mdArmable(r) && r.fecha).map(r => r.fecha))].sort().reverse(); }
 function mdRutas(fecha) { return S.rutas.filter(r => mdArmable(r) && r.fecha === fecha && r.vehiculo_id).sort((a, b) => (a.codigo || '').localeCompare(b.codigo || '')); }
 /* Camiones de la fecha: { id, v, rutas[] } ordenados por placa. */
@@ -62,12 +68,13 @@ function renderManifDia() {
   sel.innerHTML = fechas.length ? fechas.map(f => `<option value="${f}">${fmtFecha(f)}${f === hoy() ? ' (hoy)' : ''}</option>`).join('') : '<option value="">Sin rutas publicadas</option>';
   sel.value = MD.fecha;
   const cams = mdCamiones(MD.fecha);
+  MD.libVistos = MD.libVistos || new Set(); cams.filter(c => mdLiberado(c) && !MD.libVistos.has(MD.fecha + c.id)).forEach(c => { MD.libVistos.add(MD.fecha + c.id); MD.excl.add(c.id); });
   if (!cams.length) { $('md-cams').innerHTML = '<div class="empty">Aprueba y publica las rutas en Planificación para generar el manifiesto del día.</div>'; $('md-total').innerHTML = ''; return; }
   const filasCam = cams.map(c => { const k = mdConsolidar(c.rutas, r => r.id); return `<tr>
     <td><input type="checkbox" data-mdcam="${c.id}" ${MD.excl.has(c.id) ? '' : 'checked'}></td>
     <td class="code"><b>${esc(c.v.placa || '—')}</b><br><span class="mini">${esc(c.v.nombre || '')}</span></td>
     <td>${esc(mdConductores(c) || '—')}</td>
-    <td>${c.rutas.map(r => `<span class="swatch" style="background:${rutaColor(r)}"></span>${esc(r.codigo)} <span class="mini">${esc(zona(r.zona_codigo).nombre || '')}</span>`).join('<br>')}</td>
+    <td>${c.rutas.map(r => `<span class="swatch" style="background:${rutaColor(r)}"></span>${esc(r.codigo)} <span class="mini">${esc(zona(r.zona_codigo).nombre || '')}</span>${r.estado === 'liberada' ? ' <span class="pill p-vio">Liberado</span>' : ''}`).join('<br>')}</td>
     <td class="num">${k.paquetes}</td><td class="num">${k.facturas}</td><td class="num">${k.filas.length}</td><td class="num"><b>${mdN(k.total)}</b></td><td class="num"><b>${mdUsd(mdValor(c))}</b></td>
     <td>${mdArmadorCelda(c)}</td>
     <td><button class="btn sec sm" data-mdprint="${c.id}">Imprimir</button></td></tr>`; }).join('');
@@ -109,10 +116,12 @@ const mdAdics = c => MD.adic[c.id] || [];
 function mdAlcance(c, a) {
   const todos = mdPedCam(c);
   if (a && Array.isArray(a.pedidos)) return new Set(a.pedidos.filter(id => todos.has(id)));
-  const enAdic = new Set(mdAdics(c).flatMap(x => x.pedidos || [])); return new Set([...todos].filter(id => !enAdic.has(id)));
+  const enAdic = new Set(mdAdics(c).flatMap(x => x.pedidos || [])); const post = mdPostLib(c);
+  return new Set([...todos].filter(id => !enAdic.has(id) && !post.has(id)));
 }
 function mdSinManifiesto(c) {
-  const a = MD.arm[c.id]; if (!a || !Array.isArray(a.pedidos)) return [];
+  const a = MD.arm[c.id];
+  if (!a || !Array.isArray(a.pedidos)) { if (!mdLiberado(c)) return []; const enAdic = new Set(mdAdics(c).flatMap(x => x.pedidos || [])); const post = mdPostLib(c); return S.pedidos.filter(p => post.has(p.id) && !enAdic.has(p.id)); }
   const cubiertos = new Set([...(a.pedidos || []), ...mdAdics(c).flatMap(x => x.pedidos || [])]);
   return S.pedidos.filter(p => c.rutas.some(r => r.id === p.ruta_id) && !cubiertos.has(p.id));
 }
@@ -123,8 +132,9 @@ const mdSacado = a => Object.values(a.sacado || {}).reduce((s, x) => s + (+x || 
 function mdArmadorCelda(c) {
   const a = MD.arm[c.id]; const ed = mdPuedeArmar();
   const k = mdConsolidar(c.rutas, r => r.id, mdAlcance(c, a));
-  const sel = ed && (!a || a.estado !== 'terminado') ? `<select data-mdarm="${c.id}" style="max-width:170px"><option value="">— Asignar —</option>${mdArmadores().map(n => `<option ${a && a.armador === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : `<b>${esc(a ? a.armador : '—')}</b>`;
-  let h = `${sel}${a ? `<br><span class="pill ${(MD_EST[a.estado] || [])[1] || 'p-mut'}">${(MD_EST[a.estado] || [a.estado])[0]}</span> <span class="mini">${mdN(mdSacado(a))}/${mdN(k.total)}</span> ${ed ? `<button class="btn sec xs" data-mdarmar="${c.id}">${a.estado === 'terminado' ? 'Ver' : 'Armar'}</button>` : ''}` : ''}`;
+  const lib = mdLiberado(c);
+  const sel = lib ? `<span class="pill p-vio">Liberado · ya cargado</span>${a ? `<br><span class="mini">Principal: ${esc(a.armador)}</span>` : ''}` : ed && (!a || a.estado !== 'terminado') ? `<select data-mdarm="${c.id}" style="max-width:170px"><option value="">— Asignar —</option>${mdArmadores().map(n => `<option ${a && a.armador === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : `<b>${esc(a ? a.armador : '—')}</b>`;
+  let h = `${sel}${a && !lib ? `<br><span class="pill ${(MD_EST[a.estado] || [])[1] || 'p-mut'}">${(MD_EST[a.estado] || [a.estado])[0]}</span> <span class="mini">${mdN(mdSacado(a))}/${mdN(k.total)}</span> ${ed ? `<button class="btn sec xs" data-mdarmar="${c.id}">${a.estado === 'terminado' ? 'Ver' : 'Armar'}</button>` : ''}` : ''}`;
   for (const x of mdAdics(c)) { const kx = mdConsolidar(c.rutas, r => r.id, mdAlcance(c, x));
     h += `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line,#e2e8f0)"><span class="mini"><b>Adicional #${x.numero}</b> · ${esc(x.armador)} · ${kx.facturas} fact.</span><br><span class="pill ${(MD_EST[x.estado] || [])[1] || 'p-mut'}">${(MD_EST[x.estado] || [x.estado])[0]}</span> <span class="mini">${mdN(mdSacado(x))}/${mdN(kx.total)}</span> ${ed ? `<button class="btn sec xs" data-mdadic="${x.id}">${x.estado === 'terminado' ? 'Ver' : 'Armar'}</button>` : ''} <button class="btn sec xs" data-mdadicprint="${x.id}">Imprimir</button></div>`; }
   const nuevas = mdSinManifiesto(c);
@@ -187,7 +197,7 @@ function mdNuevoAdicional(c) {
   if (!mdPuedeArmar()) return toast('Requiere el permiso de manifiesto o planificación');
   const nuevas = mdSinManifiesto(c); if (!nuevas.length) return toast('Este camión no tiene facturas nuevas sin manifiesto');
   const n = Math.max(1, ...mdAdics(c).map(x => +x.numero || 1)) + 1; const principal = MD.arm[c.id] || {};
-  modal(`<h2>Manifiesto adicional #${n} · ${esc(c.v.placa || '')}</h2><p class="mini" style="margin-top:0">El manifiesto de este camión ya está en armado (${esc(principal.armador || '')}). Las facturas nuevas se sacan en un manifiesto aparte, con su propio responsable: cada armador responde solo por lo que sacó.</p>
+  modal(`<h2>Manifiesto adicional #${n} · ${esc(c.v.placa || '')}</h2><p class="mini" style="margin-top:0">${mdLiberado(c) ? 'Este camión ya fue liberado: su manifiesto principal ya se cargó y no se reabre.' : `El manifiesto de este camión ya está en armado (${esc(principal.armador || '')}).`} Las facturas nuevas se sacan en un manifiesto aparte, con su propio responsable: cada armador responde solo por lo que sacó.</p>
     <div class="stack" style="gap:4px">${nuevas.map(p => { const cl = cli(p.cliente_id) || {}; return `<label class="mini"><input type="checkbox" data-adp="${p.id}" checked> <b>${esc(p.numero_factura || p.numero_so)}</b> · ${esc(cl.nombre || '')} · ${mdN(S.lineas.filter(l => l.pedido_id === p.id).reduce((s, l) => s + (+l.cantidad_cajas || 0), 0))} uds</label>`; }).join('')}</div>
     <label class="f" style="margin-top:10px">Armador responsable *<select id="ad-arm"><option value="">— Elegir —</option>${mdArmadores().map(x => `<option>${esc(x)}</option>`).join('')}</select></label>
     <div class="form-err" id="ad-err" hidden></div>
@@ -209,7 +219,8 @@ function mdNuevoAdicional(c) {
 async function mdAvisarAdicional(rutaId, factura) {
   try { const r = S.rutas.find(x => x.id === rutaId); if (!r || !r.vehiculo_id || !r.fecha) return;
     const a = (await DB.all('armados', { fecha: r.fecha, vehiculo_id: r.vehiculo_id })).find(x => (+x.numero || 1) === 1);
-    if (!a || a.estado === 'asignado') return; const v = veh(r.vehiculo_id) || {};
+    const lib = r.estado === 'liberada'; if (!lib && (!a || a.estado === 'asignado')) return; const v = veh(r.vehiculo_id) || {};
+    if (lib) return void await DB.alerta('cambios', 'media', `${v.placa || r.codigo}: ${factura} se agregó con el camión ya liberado`, `Crea el manifiesto adicional en «Manifiesto del día» (${fmtFecha(r.fecha)}) para ${factura}, con su armador responsable.`, 'ruta', 'Encargado de bodega');
     await DB.alerta('cambios', 'media', `${v.placa || r.codigo}: ${factura} entró con el armado ya empezado`, `El manifiesto de ${a.armador} no se reabre: crea un manifiesto adicional en «Manifiesto del día» para ${factura}.`, 'ruta', 'Encargado de bodega');
   } catch (e) { console.warn('aviso de manifiesto adicional', e); }
 }
