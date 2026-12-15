@@ -212,11 +212,11 @@ const hist = (t, o, n, gte) => PROD && DB.getMode() === 'supabase' ? DB.recent(t
 async function loadAll() {
   // P5 (8-dic-2026): estas 10 lecturas iban una tras otra (≈10 viajes a la base antes de empezar las demás); ahora en paralelo.
   const sb = DB.getMode() === 'supabase', vacio = () => [];
-  const [reglas, integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente] = await Promise.all([DB.all('reglas'),
+  const [reglas, integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente, motivosCambioConductor] = await Promise.all([DB.all('reglas'),
     sb ? DB.all('integraciones').catch(vacio) : [], DB.all('causas_resolucion', null, 'orden').catch(vacio), DB.all('compras').catch(vacio), DB.all('proveedores').catch(vacio),
-    DB.all('causas_no_cobro', null, 'orden').catch(vacio), DB.all('causas_entrega', null, 'orden').catch(vacio), DB.all('tipos_incidente', null, 'orden').catch(vacio)]);
+    DB.all('causas_no_cobro', null, 'orden').catch(vacio), DB.all('causas_entrega', null, 'orden').catch(vacio), DB.all('tipos_incidente', null, 'orden').catch(vacio), DB.all('motivos_cambio_conductor', null, 'orden').catch(vacio)]);
   S.reglasRows = reglas; S.reglas = {}; reglas.forEach(r => S.reglas[r.clave] = r.valor);
-  Object.assign(S, { integraciones: integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente });
+  Object.assign(S, { integraciones: integ, causas, compras, proveedores, causasCobro, causasEntrega, tiposIncidente, motivosCambioConductor });
   await Promise.all([cargarRutasDia(), cargarPlanDia()]);
   const d = diasAtras(3);
   const [bod, zonas, clientes, articulos, vehiculos, personas, op, eventos, alertas, auditoria, posiciones, actas, incentivos, notificaciones] = await Promise.all([

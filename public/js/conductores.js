@@ -1,4 +1,4 @@
-/* DGP · Cambio de conductor (20-nov-2026). Módulo por ruta y por camión, con historial.
+/* DGP · Cambio de conductor (20-nov-2026; motivos de catálogo 15-dic-2026). Módulo por ruta y por camión, con historial.
    · Primera asignación (sin conductor): verificar / planificar.  · Cambiar o quitar: permiso conductor.cambiar + motivo + quién lo autorizó.
    · En producción lo hacen las funciones asignar_conductor / asignar_conductor_vehiculo (atómicas; la base bloquea cambios por otra vía)
      y cada operación queda en conductor_cambios (anterior → nuevo, motivo, autorizó, ejecutó, viajes afectados). */
@@ -54,6 +54,8 @@ async function ccModal(tipo, id, preset) {
   if (ant && !ccPuedeCambiar()) return toast('Cambiar un conductor ya asignado requiere el permiso «Cambiar o quitar el conductor» (Usuarios y permisos)');
   if (!ant && !ccPuedeAsignar()) return exige('verificar');
   const auts = ant ? await ccAutorizadores() : [];
+  // 15-dic-2026 (Miguel): el motivo sale del catálogo «Motivos de cambio de conductor»; el primero (Error de asignación de conductor) viene marcado
+  const mots = motivosCambioConductor(S.motivosCambioConductor);
   const lista = S.personas.filter(p => p.rol === 'conductor' && p.activo !== false).sort((a, b) => a.nombre.localeCompare(b.nombre));
   const abR = S.rutas.filter(x => x.vehiculo_id === v.id && CC_ABIERTAS.includes(x.estado)).sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
   const abiertas = abR.map(ccFV); const cargadas = abR.filter(x => x.estado === 'liberada');
@@ -61,7 +63,8 @@ async function ccModal(tipo, id, preset) {
     ${cargadas.length ? `<div class="form-err" style="display:block;background:#fff7e6;border-color:#f5b041;color:#7a4b00">⚠ ${cargadas.length === 1 ? 'El viaje' : 'Los viajes'} ${cargadas.map(x => esc(ccFV(x))).join(', ')} ya ${cargadas.length === 1 ? 'está cargado y su documentación liberada' : 'están cargados y su documentación liberada'}${ant ? ` a ${esc(ant)}` : ''}. El cambio queda en el historial: entrega la documentación al nuevo conductor.</div>` : ''}
     <label class="f">Nuevo conductor<select id="cc-n"><option value="">${tipo === 'camion' && ant ? '— Quitar el conductor del camión —' : '— Elegir conductor —'}</option>${lista.filter(p => p.nombre !== ant).map(p => { const en = S.vehiculos.find(x => x.conductor === p.nombre); return `<option value="${esc(p.nombre)}" ${preset === p.nombre ? 'selected' : ''}>${esc(p.nombre)}${en ? ` · hoy en ${esc(en.placa)}` : ' · libre'}</option>`; }).join('')}</select></label>
     <div class="mini" id="cc-imp" style="margin-top:6px"></div>
-    ${ant ? `<label class="f" style="margin-top:10px">Motivo del cambio *<input id="cc-mot" maxlength="200" placeholder="Ej.: conductor enfermo, cambio de turno, vacaciones"></label>
+    ${ant ? `<label class="f" style="margin-top:10px">Motivo del cambio *<select id="cc-mot">${mots.map((m, i) => `<option value="${esc(m.codigo)}" ${i === 0 ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('')}</select></label>
+    <label class="f" id="cc-det-l" style="margin-top:8px" hidden>Detalle del motivo *<input id="cc-det" maxlength="160" placeholder="Explica el motivo"></label>
     <input type="hidden" id="cc-aut" value="${esc(ACTOR)}">
     <div class="mini" style="margin-top:4px">Autoriza quien hace el cambio (tú: ${esc(ACTOR)}, con el permiso «Cambiar o quitar el conductor»). Queda en el historial.</div>` : '<div class="mini" style="margin-top:8px">Primera asignación: queda registrada en el historial.</div>'}
     <div class="form-err" id="cc-err" hidden></div>
@@ -70,11 +73,15 @@ async function ccModal(tipo, id, preset) {
     const en = n && S.vehiculos.find(x => x.conductor === n && x.id !== v.id && !S.rutas.some(y => y.vehiculo_id === x.id && y.conductor === n && y.estado === 'liberada'));
     $('cc-imp').innerHTML = `${n ? `<b>${esc(n)}</b> quedará en el camión ${esc(v.placa)}` : `El camión ${esc(v.placa)} quedará sin conductor`}${abiertas.length ? ` y en sus viajes que no han salido: ${abiertas.map(esc).join(', ')}` : ''}.${en ? ` Se quitará de ${esc(en.placa)}${S.rutas.some(x => x.vehiculo_id === en.id && CC_ABIERTAS.includes(x.estado)) ? ' (sus viajes que no han salido quedarán sin conductor)' : ''}.` : ''}${libsN.length ? `<div class="form-err" style="display:block;margin-top:6px;background:#fff7e6;border-color:#f5b041;color:#7a4b00">⚠ ${esc(n)} ya lleva ${libsN.length === 1 ? 'el viaje liberado' : 'los viajes liberados'} ${libsN.map(x => esc(ccFV(x))).join(', ')} en otro camión y ${libsN.length === 1 ? 'lo conservará' : 'los conservará'}.${ccPuedeCambiar() ? '' : ' Para asignarlo necesitas el permiso «Cambiar o quitar el conductor».'}</div>` : ''}`; };
   $('cc-n').onchange = impacto; impacto();
+  const motSel = () => mots.find(m => m.codigo === ($('cc-mot') || {}).value);
+  if ($('cc-mot')) { const det = () => { $('cc-det-l').hidden = !(motSel() || {}).requiere_nota; }; $('cc-mot').onchange = det; det(); }
   $('cc-x').onclick = closeModal;
   $('cc-ok').onclick = async () => {
     const n = $('cc-n').value; if (!n && !(tipo === 'camion' && ant)) return formError('cc-err', 'Elige el conductor.', 'cc-n');
-    const motivo = ant ? $('cc-mot').value.trim() : ''; const autorizado = ant ? $('cc-aut').value : '';
-    if (ant && motivo.length < 3) return formError('cc-err', 'Escribe el motivo del cambio.', 'cc-mot');
+    const m = ant ? motSel() : null; const det = ant ? $('cc-det').value.trim() : '';
+    if (ant && !m) return formError('cc-err', 'Elige el motivo del cambio.', 'cc-mot');
+    if (ant && m.requiere_nota && det.length < 3) return formError('cc-err', 'Escribe el detalle del motivo.', 'cc-det');
+    const motivo = ant ? (det ? `${m.nombre} · ${det}` : m.nombre) : ''; const autorizado = ant ? $('cc-aut').value : '';
     if (ant && !autorizado) return formError('cc-err', 'Indica quién autorizó el cambio.', 'cc-aut');
     $('cc-ok').disabled = true;
     try { const res = await ccEjecutar({ tipo, id, nombre: n, motivo, autorizado }); closeModal(); toast(ccResumen(res, n)); }
@@ -90,7 +97,8 @@ async function renderConductores() {
   $('cc-perm').innerHTML = camb ? '<span class="pill p-ok">Puedes cambiar conductores</span>' : '<span class="pill p-warn">Solo puedes asignar a rutas o camiones sin conductor; cambiar requiere el permiso «Cambiar o quitar el conductor»</span>';
   const btn = (tipo, id, tiene) => (tiene ? camb : ccPuedeAsignar()) ? `<button class="btn ${tiene ? 'sec' : ''} xs" data-cc="${tipo}:${id}">${tiene ? 'Cambiar' : 'Asignar'}</button>` : '<span class="mini">sin permiso</span>';
   if (CC.tab === 'rutas') {
-    const rs = S.rutas.filter(r => CC_ABIERTAS.includes(r.estado)).sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || a.codigo.localeCompare(b.codigo));
+    // 15-dic-2026 (Miguel): por fecha descendente (lo más reciente arriba)
+    const rs = S.rutas.filter(r => CC_ABIERTAS.includes(r.estado)).sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || a.codigo.localeCompare(b.codigo));
     box.innerHTML = `<div class="tw"><table><thead><tr><th>Fecha</th><th>Ruta · viaje</th><th>Camión</th><th>Conductor</th><th>Ayudante</th><th>Estado</th><th></th></tr></thead><tbody>${rs.map(r => { const v = veh(r.vehiculo_id) || {}; return `<tr><td class="code">${esc(fmtFecha(r.fecha || ''))}</td><td style="white-space:nowrap"><span class="swatch" style="background:${rutaColor(r)}"></span><b>${esc(r.codigo)}</b> <span class="mini">${esc(rutaColorN(r) || '')} · ${esc(typeof viajeTxt === 'function' ? viajeTxt(r) : '')}</span></td><td class="code">${esc(v.placa || '')}<br><span class="mini">${esc(v.nombre || '')}</span></td><td>${r.conductor ? `<b>${esc(r.conductor)}</b>` : '<span class="pill p-crit">Sin conductor</span>'}</td><td>${esc(r.ayudante || '—')}</td><td>${rpill(r.estado)}${r.estado === 'liberada' ? '<br><span class="mini" style="color:#b9770e">⚠ ya cargado · documentación liberada</span>' : ''}</td><td>${btn('ruta', r.id, !!r.conductor)}</td></tr>`; }).join('') || '<tr><td colspan="7" class="note">No hay viajes por salir (los que ya salieron no cambian de conductor).</td></tr>'}</tbody></table></div>`;
   } else if (CC.tab === 'camiones') {
     const vs = S.vehiculos.filter(v => v.activo !== false).sort((a, b) => (a.placa || '').localeCompare(b.placa || ''));
