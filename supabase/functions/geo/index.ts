@@ -1,6 +1,9 @@
 // DGP · Edge Function "geo": coordenadas de clientes con Google Maps Platform.
 // Acciones (POST {accion}):
 //   estado                  → hay clave, prueba una búsqueda y cuenta pendientes                  (ver.integraciones)
+//   revisar_aproximadas {lote?, desde?} → 15-dic-2026: vuelve a buscar las direcciones «aproximadas» del Apps Script con la
+//                             búsqueda nueva (nombre + dirección limpia). Las que siguen siendo solo una zona pasan a «dudosa».
+//                             También la acepta el cron de la base (cabecera x-dgp-cron).                (integraciones.gestionar)
 //   geocodificar {lote?}    → primero las direcciones de entrega de los pedidos (cliente_direcciones), después la dirección
 //                             principal de los clientes; busca y guarda las coordenadas   (integraciones.gestionar o catalogo.editar)
 //     Con Google: 1) Places API (New) Text Search con "nombre + dirección" dentro de Panamá → encuentra el negocio aunque la dirección
@@ -61,9 +64,55 @@ async function geocodificar(db: any, actor: string, lote: number) {
   return { ok: true, ...t, tabla, detalle: t.detalle.slice(0, 20), quedan: quedanCli + quedanDir, quedan_clientes: quedanCli, quedan_direcciones: quedanDir, corte: corte || null };
 }
 
+// 15-dic-2026: segunda pasada sobre las «aproximadas» del geocodificador gratuito (antes se buscaba solo la dirección, con RUC y
+// horarios). «desde» = inicio de la revisión: no se vuelve a pedir una dirección ya revisada en esta pasada.
+async function revisarAproximadas(db: any, actor: string, lote: number, desde: string) {
+  const n = Math.min(Math.max(lote, 1), 40);
+  const base = () => db.from("cliente_direcciones").select("id,clave,atencion,direccion,cliente_id,lat,lng,geo_detalle", { count: "exact" })
+    .eq("geo_estado", "aproximada").eq("geo_fuente", "apps_script").or(`geo_at.is.null,geo_at.lt.${desde}`);
+  const { data: pend, error } = await base().order("pedidos", { ascending: false }).limit(n);
+  if (error) throw new Error(error.message);
+  const ids = [...new Set((pend || []).map((d: any) => d.cliente_id))];
+  const { data: cs } = ids.length ? await db.from("clientes").select("id,nombre").in("id", ids) : { data: [] };
+  const nom = new Map((cs || []).map((c: any) => [c.id, c.nombre]));
+  const t = { leidos: (pend || []).length, precisas: 0, aproximadas: 0, dudosas: 0, errores: 0, detalle: [] as string[] };
+  let corte = "";
+  const una = async (d: any) => {
+    if (corte) return;
+    try {
+      const res = await resolver(d.atencion || nom.get(d.cliente_id) || "", d.direccion);
+      const ahora = new Date().toISOString();
+      const patch = res ? { ...patchGeo(res), geo_at: ahora, updated_at: ahora }
+        : { geo_estado: "dudosa", geo_detalle: `Revisión 15-dic: no se encontró; queda la referencia anterior (${String(d.geo_detalle || "").slice(0, 150)})`, geo_at: ahora, updated_at: ahora };
+      const { error: ue } = await db.from("cliente_direcciones").update(patch).eq("id", d.id);
+      if (ue) { t.errores++; t.detalle.push(`${d.clave}: ${ue.message}`); return; }
+      if (!res || res.estado === "dudosa") t.dudosas++; else if (res.estado === "automatica") t.precisas++; else t.aproximadas++;
+    } catch (e) {
+      const m = (e as any)?.message || String(e); t.errores++; t.detalle.push(`${d.clave}: ${m}`);
+      if (esCorte(m)) corte = m;
+    }
+  };
+  for (let i = 0; i < (pend || []).length; i += 8) await Promise.all(pend.slice(i, i + 8).map(una));
+  const quedan = (await base().limit(1)).count ?? 0;
+  await db.from("auditoria").insert({ entidad: "cliente_direcciones", accion: "geocodificacion_revision", detalle: `Revisión de aproximadas (${proveedor()}): ${t.precisas} precisas, ${t.aproximadas} aproximadas, ${t.dudosas} dudosas, ${t.errores} con error · quedan ${quedan}`, actor, automatico: actor === "cron" });
+  return { ok: true, ...t, detalle: t.detalle.slice(0, 20), quedan, corte: corte || null };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
+  // 15-dic-2026: la base puede lanzar la revisión de aproximadas (mismo secreto que el cron de Zoho)
+  const xc = req.headers.get("x-dgp-cron") || "";
+  if (xc) {
+    const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
+    const { data: valido } = await db.rpc("zoho_cron_valido", { t: xc });
+    if (!valido) return json({ error: "Cron no autorizado" }, 401);
+    let b: any = {}; try { b = await req.json(); } catch { /* vacío */ }
+    if (b.accion !== "revisar_aproximadas") return json({ error: "Acción no permitida para el cron" }, 400);
+    if (!proveedor()) return json({ error: "Sin proveedor de coordenadas" }, 400);
+    try { return json(await revisarAproximadas(db, "cron", Number(b.lote) || 30, String(b.desde || new Date().toISOString()))); }
+    catch (e) { return json({ error: (e as any)?.message || String(e) }, 500); }
+  }
   const yo = createClient(env("SUPABASE_URL"), env("SUPABASE_ANON_KEY"), { global: { headers: { Authorization: req.headers.get("authorization") || "" } }, auth: { persistSession: false } });
   const { data: perfil } = await yo.rpc("mi_perfil");
   if (!perfil || !perfil.activo) return json({ error: "Sin sesión" }, 401);
@@ -87,6 +136,7 @@ Deno.serve(async (req) => {
     }
     if (!proveedor()) return json({ error: "Sin proveedor de coordenadas: falta GOOGLE_MAPS_API_KEY o APPS_SCRIPT_GEO_URL + APPS_SCRIPT_GEO_CLAVE (Supabase → Edge Functions → Secrets)." }, 400);
     if (b.accion === "geocodificar") return json(await geocodificar(db, actor, Number(b.lote) || 40));
+    if (b.accion === "revisar_aproximadas") return json(await revisarAproximadas(db, actor, Number(b.lote) || 30, String(b.desde || new Date().toISOString())));
     if (b.accion === "reintentar_no_encontradas") {   // tras corregir direcciones en Zoho o a mano
       const { error } = await db.from("clientes").update({ geo_estado: "pendiente" }).eq("geo_estado", "no_encontrada"); if (error) throw error;
       const { error: e2 } = await db.from("cliente_direcciones").update({ geo_estado: "pendiente" }).eq("geo_estado", "no_encontrada"); if (e2) throw e2;
