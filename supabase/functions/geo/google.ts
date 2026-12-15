@@ -4,7 +4,7 @@
 // · apps_script (secretos APPS_SCRIPT_GEO_URL + APPS_SCRIPT_GEO_CLAVE, gratis, ~1.000/día con Gmail): aplicación web de
 //   tools/apps-script-geo con Maps.newGeocoder. Solo dirección; si no la encuentra, prueba "nombre, dirección".
 // Manda la clave de Google si existe; si no, Apps Script. Sin ninguno, no se geocodifica.
-import { clasificarGeocoding, clasificarPlace, consultaPlaces, DENTRO_PANAMA } from "./lib.ts";
+import { clasificarGeocoding, clasificarPlace, consultaPlaces, DENTRO_PANAMA, limpiarDireccion, limpiarNombre } from "./lib.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) || d;
 export const KEY = () => env("GOOGLE_MAPS_API_KEY");
@@ -42,20 +42,25 @@ export async function probar() {
   return proveedor() === "apps_script" ? await appsScript("Vía España, Panamá") : await geocoding("Vía España, Panamá");
 }
 // Coordenada de un punto de entrega. Devuelve {lat,lng,estado,fuente,detalle} o null (no encontrada). Lanza ante error de clave/cuota.
+// 15-dic-2026: se busca primero «nombre del negocio + dirección limpia» (sin RUC, horarios ni notas) y después solo la dirección
+// limpia. Gana el mejor resultado: automatica > aproximada > dudosa. «dudosa» = el buscador solo ubicó una zona o una calle sin
+// número (p. ej. «Panamá», «Provincia de Coclé», «C. Primera»): se guarda para tener una referencia, pero va a excepción.
+const RANGO: Record<string, number> = { automatica: 3, aproximada: 2, dudosa: 1 };
+export const mejor = (a: any, b: any) => (!a ? b : !b ? a : (RANGO[b.estado] || 0) > (RANGO[a.estado] || 0) ? b : a);
 export async function resolver(nombre: string, direccion: string) {
+  const dir = limpiarDireccion(direccion) || String(direccion || "");
+  const conNombre = limpiarNombre(nombre) ? consultaPlaces(nombre, direccion) : "";
   let res: any = null;
   if (proveedor() === "apps_script") {
-    const g = await appsScript(`${direccion}, Panamá`);
-    res = g ? clasificarGeocoding(g, "apps_script") : null;
-    if (!res && nombre) { const g2 = await appsScript(consultaPlaces(nombre, direccion)); res = g2 ? clasificarGeocoding(g2, "apps_script") : null; }
+    if (conNombre) { const g = await appsScript(conNombre); res = g ? clasificarGeocoding(g, "apps_script") : null; }
+    if (!res || res.estado !== "automatica") { const g2 = await appsScript(`${dir}, Panamá`); res = mejor(res, g2 ? clasificarGeocoding(g2, "apps_script") : null); }
     return res;
   }
-  const p = await places(consultaPlaces(nombre, direccion));
+  const p = await places(conNombre || `${dir}, Panamá`);
   if (p) res = clasificarPlace(p);
-  if (!res || res.estado === "aproximada") {
-    const g = await geocoding(`${direccion}, Panamá`);
-    const rg = g ? clasificarGeocoding(g) : null;
-    if (rg && (!res || rg.estado === "automatica")) res = rg;
+  if (!res || res.estado !== "automatica") {
+    const g = await geocoding(`${dir}, Panamá`);
+    res = mejor(res, g ? clasificarGeocoding(g) : null);
   }
   return res;
 }

@@ -186,16 +186,21 @@ function corregirUbicacion(pedId) {
     const g = excParseUbic($('cu-ubic').value); if (!g) return formError('cu-err', 'Pega latitud y longitud o un enlace de Google Maps.', 'cu-ubic'); if (g.fuera) return formError('cu-err', 'La ubicación queda fuera de Panamá.', 'cu-ubic');
     const nota = $('cu-nota').value.trim(); const now = new Date().toISOString(); $('cu-go').disabled = true;
     try {
-      await DB.update('pedidos', { id: p.id }, { entrega_lat: g.lat, entrega_lng: g.lng, entrega_geo_estado: 'validada' });
-      const geo = { lat: g.lat, lng: g.lng, geo_estado: 'validada', geo_fuente: 'manual', geo_detalle: `Corregida por ${ACTOR} en la torre de control${nota ? ': ' + nota : ''}`, geo_at: now };
-      if (puede('catalogo.editar')) {
-        if (p.direccion_id) await DB.update('cliente_direcciones', { id: p.direccion_id }, geo);
-        else if (c.id) await DB.update('clientes', { id: c.id }, { lat: g.lat, lng: g.lng, geo_estado: 'validada' });
+      // 15-dic-2026: con dirección de entrega se usa la RPC confirmar_ubicacion_direccion: cambia la dirección, todas sus órdenes
+      // abiertas (también las que ya van en un camión liberado o en ruta) y las paradas pendientes, y avisa a la app del conductor.
+      if (p.direccion_id && !p.encomienda_id && DB.getMode() === 'supabase') await DB.rpc('confirmar_ubicacion_direccion', { dir: p.direccion_id, lat: g.lat, lng: g.lng, nota: nota || null });
+      else {
+        await DB.update('pedidos', { id: p.id }, { entrega_lat: g.lat, entrega_lng: g.lng, entrega_geo_estado: 'validada' });
+        const geo = { lat: g.lat, lng: g.lng, geo_estado: 'validada', geo_fuente: 'manual', geo_detalle: `Corregida por ${ACTOR} en la torre de control${nota ? ': ' + nota : ''}`, geo_at: now };
+        if (puede('catalogo.editar')) {
+          if (p.direccion_id) await DB.update('cliente_direcciones', { id: p.direccion_id }, geo);
+          else if (c.id) await DB.update('clientes', { id: c.id }, { lat: g.lat, lng: g.lng, geo_estado: 'validada' });
+        }
       }
       await DB.audit('pedidos', 'ubicacion_corregida', `${p.numero_factura || p.numero_so} · ${c.nombre || ''}: ${d.lat != null ? (+d.lat).toFixed(5) + ', ' + (+d.lng).toFixed(5) : 'sin coordenadas'} → ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}${nota ? ' · ' + nota : ''}`, ACTOR, false, p.id);
       await loadAll(); const rr = r && S.rutas.find(x => x.id === r.id); if (rr && editable(rr)) await rehacerRuta(rr, `ubicación corregida de ${p.numero_factura || p.numero_so}`);
     } catch (e) { $('cu-go').disabled = false; return formError('cu-err', 'No se pudo guardar: ' + (e.message || e)); }
-    closeModal(); toast('Ubicación guardada' + (puede('catalogo.editar') ? ' en el pedido y en la dirección' : ' en el pedido (la dirección del cliente requiere permiso de catálogo)')); await loadAll(); render();
+    closeModal(); toast('Ubicación guardada' + (p.direccion_id ? ' en la dirección y en todas sus órdenes abiertas' : puede('catalogo.editar') ? ' en el pedido y en el cliente' : ' en el pedido (el cliente requiere permiso de catálogo)')); await loadAll(); render();
   };
 }
 

@@ -129,12 +129,44 @@ Deno.test("geo: consulta limpia y clasificación de resultados de Google", async
   const neg = clasificarPlace({ location: { latitude: 8.98, longitude: -79.52 }, types: ["restaurant", "food"], displayName: { text: "Tinajas" }, formattedAddress: "Calle 51" });
   if (neg?.estado !== "automatica") throw new Error(JSON.stringify(neg));
   const barrio = clasificarPlace({ location: { latitude: 8.98, longitude: -79.52 }, types: ["neighborhood", "political"] });
-  if (barrio?.estado !== "aproximada") throw new Error("barrio debe ser aproximada");
+  if (barrio?.estado !== "dudosa") throw new Error("barrio debe ser dudosa (15-dic-2026)");
   if (clasificarPlace({ location: { latitude: 40.4, longitude: -3.7 }, types: ["restaurant"] }) !== null) throw new Error("fuera de Panamá debe descartarse");
   const g = clasificarGeocoding({ geometry: { location: { lat: 9.0, lng: -79.5 }, location_type: "ROOFTOP" }, types: ["street_address"], formatted_address: "X" });
   if (g?.estado !== "automatica") throw new Error("rooftop debe ser automatica");
   const g2 = clasificarGeocoding({ geometry: { location: { lat: 9.0, lng: -79.5 }, location_type: "APPROXIMATE" }, types: ["locality", "political"] });
-  if (g2?.estado !== "aproximada") throw new Error("approximate debe ser aproximada");
+  if (g2?.estado !== "dudosa") throw new Error("solo el pueblo debe ser dudosa (15-dic-2026)");
+  const g3 = clasificarGeocoding({ geometry: { location: { lat: 9.0, lng: -79.5 }, location_type: "GEOMETRIC_CENTER" }, types: ["establishment", "point_of_interest"], formatted_address: "X" });
+  if (g3?.estado !== "aproximada") throw new Error("negocio con centro geométrico debe ser aproximada");
+});
+
+// 15-dic-2026 · limpieza del texto antes de geocodificar y elección del mejor resultado
+Deno.test("geo: limpia RUC, horarios y avisos de la dirección; nombre sin forma jurídica", async () => {
+  const { limpiarDireccion, limpiarNombre, consultaPlaces } = await import("../../supabase/functions/geo/lib.ts");
+  eq(limpiarDireccion("Vacamonte, Plaza VeCentro, 1725567-1-691286"), "Vacamonte, Plaza VeCentro", "RUC fuera");
+  eq(limpiarDireccion("Corozal Edificio 652, Ancón., 8-NT-1-22299, Panamá, Panamá"), "Corozal Edificio 652, Ancón, Panamá", "NT fuera y sin repetidos");
+  eq(limpiarDireccion("Tumba Muerto El Dorado al frente de Do It Center Lunes a Viernes 8:00 a 4:00pm Sábados 9:00 a 11:30, Tumba Muerto, Panamá"), "Tumba Muerto El Dorado al frente de Do It Center, Tumba Muerto, Panamá", "horario cortado");
+  eq(limpiarDireccion("Consorcio Panameño de Alimentación (COPALI) Parque Industrial Las Américas (Para Entrega) entregar antes de las 11:00a.m, Pacora"), "Consorcio Panameño de Alimentación (COPALI) Parque Industrial Las Américas, Pacora", "aviso de entrega fuera");
+  eq(limpiarDireccion("La Locería por el Mercado del Calzado CARNES, \"Chaleco y bota de seguridad\"., Tumba Muerto, Panamá"), "La Locería por el Mercado del Calzado CARNES, Tumba Muerto, Panamá", "nota entre comillas fuera");
+  eq(limpiarDireccion("Centro Comercial Villa Lucre Local 25A HE: 8 a.m a 11 a.m, San Miguelito"), "Centro Comercial Villa Lucre Local 25A, San Miguelito", "HE fuera");
+  eq(limpiarNombre("Little Caesars Pizza S.A."), "Little Caesars Pizza", "sin S.A.");
+  eq(limpiarNombre("Agencias Feduro S.A. *"), "Agencias Feduro", "sin S.A. ni asterisco");
+  eq(consultaPlaces("Laboratorio Clínico Caceres", "Penonomé al frente de la Fulito Guardia"), "Laboratorio Clínico Caceres, Penonomé al frente de la Fulito Guardia, Panamá", "nombre + dirección");
+});
+Deno.test("geo: con Apps Script, una zona genérica queda «dudosa» y gana el resultado más preciso", async () => {
+  const { resolver } = await import("../../supabase/functions/geo/google.ts");
+  const prev = globalThis.fetch; const pedidas: string[] = [];
+  Deno.env.delete("GOOGLE_MAPS_API_KEY"); Deno.env.set("APPS_SCRIPT_GEO_URL", "https://script.google.com/macros/s/X/exec"); Deno.env.set("APPS_SCRIPT_GEO_CLAVE", "k");
+  const zona = { formatted_address: "Panamá", types: ["country", "political"], partial_match: true, geometry: { location: { lat: 8.537981, lng: -80.782127 }, location_type: "APPROXIMATE" } };
+  const negocio = { formatted_address: "Sysco Panamá, Tocumen", types: ["establishment", "point_of_interest"], partial_match: false, geometry: { location: { lat: 9.0621, lng: -79.4069 }, location_type: "GEOMETRIC_CENTER" } };
+  try {
+    globalThis.fetch = (async (u: URL) => { const q = u.searchParams.get("q") || ""; pedidas.push(q);
+      return new Response(JSON.stringify({ status: "OK", results: [/^SYY/.test(q) ? negocio : zona] })); }) as typeof fetch;
+    const r = await resolver("SYY Panamá S.DE. R.L. (SYSCO)", "Parque Sur 2da Calle, Tocumen, 47028-19-305805");
+    eq([r?.estado, r?.lat, pedidas[0].includes("47028")], ["aproximada", 9.0621, false], "con el nombre encuentra el negocio; RUC fuera");
+    pedidas.length = 0;
+    const r2 = await resolver("Distribuidora GSQ Panama S.A.", "Juan Diaz, calle primera norte, 594-185-105048");
+    eq([r2?.estado, pedidas.length], ["dudosa", 2], "solo el país en las dos búsquedas → dudosa");
+  } finally { globalThis.fetch = prev; Deno.env.delete("APPS_SCRIPT_GEO_URL"); Deno.env.delete("APPS_SCRIPT_GEO_CLAVE"); }
 });
 
 // 16-nov-2026 · rutas preestablecidas y dirección de entrega por orden
@@ -175,7 +207,7 @@ Deno.test("Apps Script: proveedor, reintento con el nombre y corte por cuota", a
       return new Response(JSON.stringify({ status: "OK", results: [{ formatted_address: "Instituto Justo Arosemena, Panamá", types: ["establishment", "school"], partial_match: false, geometry: { location: { lat: 9.05, lng: -79.47 }, location_type: "ROOFTOP" } }] }));
     }) as typeof fetch;
     const r = await resolver("Instituto Justo Arosemena", "Brisas del Golf");
-    eq([r?.estado, r?.fuente, r?.lat, pedidas.length], ["automatica", "apps_script", 9.05, 2], "dirección sola falla, con el nombre la encuentra");
+    eq([r?.estado, r?.fuente, r?.lat, pedidas.length], ["automatica", "apps_script", 9.05, 1], "15-dic: primero con el nombre; exacta → no hace falta la dirección sola");
     let msg = ""; try { await resolver("", "Cuota agotada"); } catch (e) { msg = (e as Error).message; }
     eq([/OVER_DAILY_LIMIT/.test(msg), esCorte(msg)], [true, true], "cuota agotada detiene el lote");
   } finally { globalThis.fetch = prev; Deno.env.delete("APPS_SCRIPT_GEO_URL"); Deno.env.delete("APPS_SCRIPT_GEO_CLAVE"); }

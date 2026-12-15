@@ -482,7 +482,8 @@ await prueba('Zoho: sincroniza clientes, artículos y órdenes de venta', async 
   { const tok = await tokenDe(admin); const g = await (await fn('geo', tok, { accion: 'geocodificar', lote: 40 })).json();
     assert(g.ok && !g.errores, 'geocodificación con error: ' + JSON.stringify(g));
     const est = sql(`select string_agg(zoho_contact_id||':'||geo_estado||':'||coalesce(geo_fuente,'')||':'||(lat is not null), ',' order by zoho_contact_id) from clientes where zoho_contact_id in ('9001','9002','9003')`);
-    assert(est === '9001:automatica:google_places:true,9002:no_encontrada:google:false,9003:aproximada:google_geocoding:true', 'resultado de Google mal clasificado: ' + est);
+    // 15-dic-2026: «Calle 12, Río Abajo» solo ubica la calle (sin número): queda «dudosa» (a excepción y a Direcciones por revisar)
+    assert(est === '9001:automatica:google_places:true,9002:no_encontrada:google:false,9003:dudosa:google_geocoding:true', 'resultado de Google mal clasificado: ' + est);
     const g2 = await (await fn('geo', tok, { accion: 'geocodificar', lote: 40 })).json(); assert(g2.leidos === 0, 'repetir no debe volver a consultar: ' + JSON.stringify(g2)); }
   assert(sql(`select count(*) from pedidos where zoho_salesorder_id='4000'`) === '0', 'trajo una orden de hace más de 30 días');
   assert(sql(`select count(*) from pedidos where zoho_salesorder_id='5003'`) === '0', 'trajo una orden ya entregada en Zoho');
@@ -541,13 +542,22 @@ await prueba('Zoho: órdenes de compra por ruta del proveedor, coordenadas a Zoh
   sql(`update paradas set estado='atendida' where id='${pa1}'`);
   assert(/GPS de QA al entregar SO-QA/.test(sql(`select detalle from alertas where tipo='coordenada' and severidad='alta' and titulo like 'QA-GPS-1:%'`)), 'no avisó de la entrega lejos de la ubicación validada');
   assert(sql(`select lat::text from cliente_direcciones where id='${dSA1}'`) === '8.9871747', 'movió una ubicación ya validada');
-  // Primera ubicación por GPS a ~5 km de la aproximada: se guarda pero con aviso
+  // 15-dic-2026: primera ubicación por GPS a ~5 km de la aproximada (más de 2 km): NO se fija; queda como propuesta y aviso
+  const est0 = sql(`select geo_estado||'|'||lat::text from cliente_direcciones where id='${dBA1}'`);
   const pg2 = sql(`insert into pedidos (numero_so, numero_factura, cliente_id, valor, estado, direccion_id, ruta_id) values ('QA-GPS-2', 'F-QA-GPS-2', '${c1}', 10, 'planificado', '${dBA1}', '${rid}') returning id`);
   const pa2 = sql(`insert into paradas (ruta_id, secuencia, pedido_id, cliente_id, tipo, lat, lng, estado, checkin_lat, checkin_lng) values ('${rid}', 97, '${pg2}', '${c1}', 'entrega', 8.99, -79.52, 'en_sitio', 9.035, -79.52) returning id`);
   sql(`update paradas set estado='atendida' where id='${pa2}'`);
-  assert(sql(`select geo_estado||'|'||lat::text from cliente_direcciones where id='${dBA1}'`) === 'validada|9.035', 'la primera ubicación por GPS no se guardó');
-  assert(sql(`select count(*) from alertas where tipo='coordenada' and severidad='media' and titulo like 'QA-GPS-2:%'`) === '1', 'sin aviso de primera ubicación lejos de la aproximada');
-  sql(`delete from paradas where id in ('${pa1}','${pa2}')`); sql(`delete from pedidos where id in ('${pg1}','${pg2}')`);
+  assert(sql(`select geo_estado||'|'||lat::text from cliente_direcciones where id='${dBA1}'`) === est0, 'fijó un GPS a 5 km de la aproximada');
+  assert(sql(`select gps_lat::text from cliente_direcciones where id='${dBA1}'`) === '9.035', 'el GPS no quedó como propuesta');
+  assert(sql(`select count(*) from alertas where tipo='direccion' and titulo like 'QA-GPS-2:%'`) === '1', 'sin aviso para confirmar la ubicación');
+  // a ~1 km de la aproximada (≤ 2 km): sí se fija y se limpia la propuesta
+  const lat1 = (+String(est0).split('|')[1] + 0.009).toFixed(4);
+  const pg3 = sql(`insert into pedidos (numero_so, numero_factura, cliente_id, valor, estado, direccion_id, ruta_id) values ('QA-GPS-3', 'F-QA-GPS-3', '${c1}', 10, 'planificado', '${dBA1}', '${rid}') returning id`);
+  const lng0 = sql(`select lng::text from cliente_direcciones where id='${dBA1}'`);
+  const pa3 = sql(`insert into paradas (ruta_id, secuencia, pedido_id, cliente_id, tipo, lat, lng, estado, checkin_lat, checkin_lng) values ('${rid}', 96, '${pg3}', '${c1}', 'entrega', 8.99, -79.52, 'en_sitio', ${lat1}, ${lng0}) returning id`);
+  sql(`update paradas set estado='atendida' where id='${pa3}'`);
+  assert(sql(`select geo_estado||'|'||lat::text||'|'||(gps_lat is null) from cliente_direcciones where id='${dBA1}'`) === `validada|${+lat1}|true`, 'la primera ubicación por GPS a 1 km no se guardó');
+  sql(`delete from paradas where id in ('${pa1}','${pa2}','${pa3}')`); sql(`delete from pedidos where id in ('${pg1}','${pg2}','${pg3}')`);
 }, admin);
 await prueba('Zoho Inventory: el paso 7 crea paquete (cantidad verificada) y envío reales', async () => {
   const pid = sql(`select id from pedidos where zoho_salesorder_id='5001'`);
@@ -696,6 +706,30 @@ await prueba('Conductor en orden libre: puede ir a cualquier cliente pendiente (
   assert(await cond.evaluate(() => curStop().id) === destino, 'la parada elegida no pasó a ser la actual');
   assert(await cond.locator(`[data-ci="${destino}"]`).count() === 1, 'la parada elegida no muestra el check-in');
   await cond.evaluate(() => { S.sel = null; render(); });   // la prueba siguiente sigue la secuencia
+}, cond);
+await prueba('Navegar: sin ubicación confirmada busca por el texto de la dirección; al confirmarla navega al punto (15-dic-2026)', async () => {
+  // una entrega pendiente del viaje; si su orden no tiene dirección de entrega propia, se le crea una (como las de Zoho)
+  const info = await cond.evaluate(() => { const s = S.paradas.find(x => x.tipo === 'entrega' && x.estado === 'pendiente' && x.pedido_id); const p = s ? S.pedidos.find(x => x.id === s.pedido_id) : null; return s && p ? { sid: s.id, pid: p.id, dir: p.direccion_id, cid: p.cliente_id } : null; });
+  assert(info, 'el viaje del conductor no tiene entregas pendientes');
+  if (!info.dir) { info.dir = sql(`insert into cliente_direcciones (cliente_id, clave, direccion, lat, lng, geo_estado) values ('${info.cid}', 'QA-NAV-1', 'Plaza QA Navegar', 9.0, -79.5, 'dudosa') returning id`); sql(`update pedidos set direccion_id='${info.dir}' where id='${info.pid}'`); }
+  await cond.evaluate(id => { S.sel = id; render(); }, info.sid);
+  const lat0 = sql(`select lat from paradas where id='${info.sid}'`);
+  sql(`update pedidos set entrega_geo_estado='dudosa', direccion_entrega='Plaza QA Navegar, Calle 50, 1725567-1-691286, H: 8AM A 5PM' where id='${info.pid}'`);
+  await cond.evaluate(async id => { await load(); S.sel = id; render(); }, info.sid);
+  const href = await cond.locator('a.big.sec[href*="maps/dir"]').first().getAttribute('href');
+  assert(/destination=[^&]*Plaza%20QA%20Navegar/.test(href) && !/1725567/.test(href) && !/8AM/.test(href), 'con la ubicación dudosa Navegar no usa el texto limpio de la dirección: ' + href);
+  assert(await cond.getByText('Ubicación sin confirmar').count() >= 1, 'no avisa al conductor que la ubicación no está confirmada');
+  // la torre confirma la ubicación: cambia la parada del camión en ruta y sube la versión del viaje
+  const v0 = sql(`select r.version from rutas r join paradas s on s.ruta_id=r.id where s.id='${info.sid}'`);
+  const r = await plan.evaluate(async d => await DB.rpc('confirmar_ubicacion_direccion', { dir: d, lat: 9.0123, lng: -79.5123, nota: 'prueba QA' }), info.dir);
+  assert(r && r.ok && r.paradas >= 1, 'la confirmación no llegó a la parada del camión: ' + JSON.stringify(r));
+  assert(+sql(`select r.version from rutas r join paradas s on s.ruta_id=r.id where s.id='${info.sid}'`) === +v0 + 1, 'no subió la versión del viaje para avisar a la app');
+  await cond.evaluate(async id => { await load(); S.sel = id; render(); }, info.sid);
+  const href2 = await cond.locator('a.big.sec[href*="maps/dir"]').first().getAttribute('href');
+  assert(/destination=9\.0123,-79\.5123/.test(href2), 'con la ubicación confirmada Navegar no lleva al punto: ' + href2);
+  assert(sql(`select geo_estado from cliente_direcciones where id='${info.dir}'`) === 'validada', 'la dirección no quedó validada');
+  sql(`update paradas set lat=${lat0 || 'lat'} where id='${info.sid}'`);
+  await cond.evaluate(async () => { await load(); S.sel = null; render(); });
 }, cond);
 await prueba('Conductor cierra una recogida guardando lo traído (10-dic-2026, fallo 403 en 2R-01)', async () => {
   const rid = await cond.evaluate(() => S.ruta.id);

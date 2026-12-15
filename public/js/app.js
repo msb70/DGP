@@ -13,7 +13,7 @@ const ROL_N = { admin: 'Administración', planificador: 'Planificación', verifi
 const PERM = { 'conductor.cambiar': ['admin', 'gerente_operaciones'], 'cobros.gestionar': ['admin', 'cxc', 'gerente_comercial', 'gerente_operaciones', 'facturacion'], 'cobros.liquidar': ['admin', 'cxc', 'gerente_operaciones', 'encargado_bodega'], 'recepcion.registrar': ['admin', 'encargado_bodega', 'bodega', 'verificador', 'gerente_operaciones'], reglas: ['admin', 'facturacion', 'bodega', 'encargado_bodega'], planificar: ['planificador', 'admin', 'gerente_operaciones', 'encargado_bodega'], verificar: ['verificador', 'encargado_bodega', 'admin'], gd: ['encargado_bodega', 'gestion_documental', 'admin'], promesa: ['ejecutivo', 'cxc', 'gerente_comercial', 'admin'], incentivos: ['gerente_operaciones', 'admin', 'encargado_bodega'], costos: ['admin', 'facturacion', 'bodega', 'encargado_bodega', 'gerente_operaciones', 'gerente_comercial', 'planificador'] };
 const PROD = !!(window.DGP_CONFIG && window.DGP_CONFIG.produccion);
 /* v3: en producción los permisos vienen del perfil (Supabase Auth + roles/permisos en la base). Claves de la v2 → permiso. */
-const PERM_MAP = { 'ver.rutascfg': 'ver.plan', reglas: 'reglas.editar', planificar: 'planificar', verificar: 'verificar', gd: 'gd', promesa: 'pedidos.promesa', incentivos: 'incentivos.gestionar', costos: 'costos.gestionar' };
+const PERM_MAP = { 'ver.rutascfg': 'ver.plan', 'ver.dirrevisar': 'ver.plan', reglas: 'reglas.editar', planificar: 'planificar', verificar: 'verificar', gd: 'gd', promesa: 'pedidos.promesa', incentivos: 'incentivos.gestionar', costos: 'costos.gestionar' };
 const DEMO_LIBRE = ['pedidos.validar', 'manifiesto.cargar', 'catalogo.editar', 'seguimiento.incidencias', 'ia.usar', 'notificaciones.enviar', 'sistema.reset', 'ver.config'];
 const rolActual = () => Auth.activo ? Auth.perfil.rol : ((S.personas.find(p => p.nombre === ACTOR) || {}).rol || 'admin');
 const puede = k => { const p = PERM_MAP[k] || k; if (Auth.activo) return Auth.puede(p); if (PERM[k]) return PERM[k].includes(rolActual()); return DEMO_LIBRE.includes(p) || p.startsWith('ver.') ? true : rolActual() === 'admin'; };
@@ -255,6 +255,7 @@ async function validar() {
   // 14-dic-2026: las excepciones que deja Recepción («No entregado en R-xx…», p. ej. rechazo con nota de crédito) las decide el
   // ejecutivo, no el motor. Antes esta validación las pasaba a «elegible» y borraba la causa (CD-FCT-0054464, 12-dic) y el paquete
   // podía volver a salir. Se dejan tal cual y no cuentan para el mínimo del cliente.
+  await cargarPuntosZona();   // 15-dic-2026: control de zona (dirección no confirmada lejos de su ruta)
   S.pedidos.forEach(p => { if (p.ruta_id || !['pendiente_validar', 'elegible', 'en_excepcion', 'diferido'].includes(p.estado) || excepcionOperativa(p)) return; p.estado = 'elegible'; p.causa = null; p.grupo = null; (byCli[p.cliente_id] = byCli[p.cliente_id] || []).push(p); });
   const nuevasAlertas = [];
   Object.values(byCli).forEach(ps => { const r = evaluarCliente(cli(ps[0].cliente_id), ps, min); upd.push(...r.upd); nuevasAlertas.push(...r.alertas); });
@@ -266,6 +267,24 @@ async function validar() {
   toast(`${Object.values(byCli).flat().length - ex} paquetes elegibles · ${ex} excepciones`); await loadAll(); render();
 }
 
+/* 15-dic-2026 (Miguel): control de zona. Entregas con ubicación confirmada de los últimos 120 días, por ruta de Zoho
+   (RPC puntos_zona). Una dirección NO confirmada cuyo punto queda a más de control_zona.km de la entrega confirmada más
+   cercana de su misma ruta va a excepción: el buscador la ubicó en otro sitio (p. ej. GSQ de Juan Díaz en el centro del país). */
+async function cargarPuntosZona() {
+  if (typeof DB === 'undefined' || typeof DB.getMode !== 'function' || DB.getMode() !== 'supabase' || typeof DB.rpc !== 'function') { S.puntosZona = null; return null; }
+  try { const L = await DB.rpc('puntos_zona'); const m = {}; (L || []).forEach(x => (m[x.zona_codigo] = m[x.zona_codigo] || []).push({ lat: +x.lat, lng: +x.lng })); S.puntosZona = m; }
+  catch (e) { console.warn('puntos_zona', e); S.puntosZona = null; }
+  return S.puntosZona;
+}
+function dirFueraDeRuta(p) {
+  const cz = R('control_zona').valor || {}; if (cz.activo === false || !S.puntosZona) return null;
+  if (p.encomienda_id || zona(zonaPed(p)).tipo === 'retiro') return null;
+  const d = dst(p); if (d.lat == null || GEO.confirmada(d.geo_estado)) return null;
+  const pts = S.puntosZona[zonaPed(p)] || []; if (pts.length < (+cz.minimo_puntos || 3)) return null;
+  let min = Infinity; for (const q of pts) { const k = GEO.km({ lat: +d.lat, lng: +d.lng }, q); if (k < min) min = k; }
+  return min > (+cz.km || 15) ? { km: min } : null;
+}
+
 /* Evaluación canónica de elegibilidad de los pedidos de UN cliente (la usan validar() y promesaPago()).
    COD-04/05 · LOGIC-001: crédito, dirección y mínimo son condiciones independientes; la promesa de pago solo levanta el crédito. */
 function evaluarCliente(c, ps, min) {
@@ -275,7 +294,8 @@ function evaluarCliente(c, ps, min) {
   const sinRuta = p => !zonaPed(p) && !!p.zoho_salesorder_id;
   // 10-dic-2026 (Miguel): Ruta 9 = encomiendas. Sin «Empresa de encomienda / Dirección» en el «Método de entrega» de la orden → excepción
   const sinEnc = p => zonaPed(p) === 'R9' && !p.encomienda_id;
-  const pasan = ps.filter(p => !(c.credito_bloqueado && !p.promesa_pago) && !dirMal(p) && !sinRuta(p) && !sinEnc(p));
+  const lejos = p => !retiro(p) && !dirMal(p) && dirFueraDeRuta(p);
+  const pasan = ps.filter(p => !(c.credito_bloqueado && !p.promesa_pago) && !dirMal(p) && !lejos(p) && !sinRuta(p) && !sinEnc(p));
   const tot = pasan.reduce((s, p) => s + +p.valor, 0);
   ps.forEach(p => {
     p.estado = 'elegible'; p.causa = null; p.grupo = null;
@@ -284,7 +304,8 @@ function evaluarCliente(c, ps, min) {
     else if (sinRuta(p)) { p.estado = 'en_excepcion'; p.causa = (p.ruta_zoho ? `Ruta de Zoho «${p.ruta_zoho}» no reconocida` : 'La orden no tiene ruta en Zoho (campo «Rutas»)') + ' · corregir en Zoho y volver a sincronizar' + (notaCredito ? ' · ' + notaCredito : ''); alertas.push(['direccion', 'alta', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
     else if (sinEnc(p)) { p.estado = 'en_excepcion'; p.causa = `Ruta 9 (encomiendas): la orden no trae «Empresa de encomienda / Dirección» en «Método de entrega»${p.metodo_entrega_orden ? ' (trae «' + String(p.metodo_entrega_orden).slice(0, 60) + '»)' : ''} · corregir en Zoho y volver a sincronizar` + (notaCredito ? ' · ' + notaCredito : ''); }
     else if (p.encomienda_id && dirMal(p)) { p.estado = 'en_excepcion'; p.causa = `Encomienda «${p.encomienda_empresa || ''}» sin ubicación · completarla en Catálogo de datos → Encomiendas y validar de nuevo` + (notaCredito ? ' · ' + notaCredito : ''); }
-    else if (dirMal(p)) { p.estado = 'en_excepcion'; p.causa = `Dirección de entrega sin coordenadas${dst(p).direccion ? ' (' + String(dst(p).direccion).slice(0, 60) + ')' : ''} · geocodificar en Integraciones o confirmar a mano` + (notaCredito ? ' · ' + notaCredito : ''); alertas.push(['direccion', 'alta', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
+    else if (dirMal(p)) { const d = dst(p); p.estado = 'en_excepcion'; p.causa = (d.lat != null && d.geo_estado === 'dudosa' ? `Dirección sin confirmar: el buscador solo ubicó la zona${d.direccion ? ' (' + String(d.direccion).slice(0, 60) + ')' : ''} · confirmarla en «Direcciones por revisar» o con 📍` : `Dirección de entrega sin coordenadas${d.direccion ? ' (' + String(d.direccion).slice(0, 60) + ')' : ''} · geocodificar en Integraciones o confirmar a mano`) + (notaCredito ? ' · ' + notaCredito : ''); alertas.push(['direccion', 'alta', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
+    else if (lejos(p)) { const fz = dirFueraDeRuta(p); p.estado = 'en_excepcion'; p.causa = `Dirección fuera de la zona de su ruta: el punto del buscador queda a ${f1(fz.km)} km de la entrega confirmada más cercana de ${zona(zonaPed(p)).nombre.split(' ·')[0]} · confirmarla en «Direcciones por revisar» o con 📍` + (notaCredito ? ' · ' + notaCredito : ''); alertas.push(['direccion', 'alta', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
     else if (+p.valor < min && !retiro(p)) {                          // retiro en bodega: no hay viaje, el mínimo no aplica
       if (tot >= min && pasan.length > 1) { p.grupo = c.codigo; p.causa = `Complementario: ${pasan.length} facturas del mismo cliente suman B/. ${fmt(tot)} ≥ ${min}` + (notaCredito ? ' · ' + notaCredito : ''); }
       else { p.estado = 'en_excepcion'; p.causa = `Monto B/. ${fmt(p.valor)} < mínimo B/. ${min} · ${c.ejecutivo ? 'notificado ' + c.ejecutivo : 'sin ejecutivo asignado'}: agrupar con otro pedido o diferir` + (notaCredito ? ' · ' + notaCredito : ''); alertas.push(['minimo', 'media', `${p.numero_so} · ${c.nombre}`, p.causa, c.ejecutivo]); }
@@ -1122,8 +1143,9 @@ function renderIaDir() {
 
 // ===================== RENDER =====================
 function nav(v) { if (!puede('ver.' + v)) { toast('Tu rol no tiene acceso a esta vista'); return; } S.view = v; document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v)); render();   // P1: la vista que se abre se pinta con los datos actuales
-  $('vtitle').textContent = { torre: 'Torre de control diaria', pedidos: 'Pedidos y elegibilidad', plan: 'Planificación y optimización', manif: 'Manifiesto maestro (picking)', seguimiento: 'Seguimiento en vivo', viajes: 'Viajes por conductor', rutascfg: 'Configuración de rutas', conductores: 'Cambio de conductor', cobros: 'Cobros en ruta', recepcion: 'Recepción de camiones', picking: 'Picking masivo por ruta y paquetes', verif: 'Verificación de salida', gd: 'Gestión documental', incent: 'Programa de incentivos', reportes: 'Reportes · envíos realizados', avisos: 'Avisos y notificaciones', costos: 'Costos, combustible y flota', reglas: 'Reglas de negocio y auditoría', catalogo: 'Catálogo de datos maestros', config: PROD ? 'App móvil y sistema' : 'Conexión y app móvil', usuarios: 'Usuarios y permisos', integraciones: 'Integraciones · WhatsApp y Zoho' }[v];
+  $('vtitle').textContent = { torre: 'Torre de control diaria', pedidos: 'Pedidos y elegibilidad', plan: 'Planificación y optimización', manif: 'Manifiesto maestro (picking)', seguimiento: 'Seguimiento en vivo', viajes: 'Viajes por conductor', rutascfg: 'Configuración de rutas', dirrevisar: 'Direcciones por revisar', conductores: 'Cambio de conductor', cobros: 'Cobros en ruta', recepcion: 'Recepción de camiones', picking: 'Picking masivo por ruta y paquetes', verif: 'Verificación de salida', gd: 'Gestión documental', incent: 'Programa de incentivos', reportes: 'Reportes · envíos realizados', avisos: 'Avisos y notificaciones', costos: 'Costos, combustible y flota', reglas: 'Reglas de negocio y auditoría', catalogo: 'Catálogo de datos maestros', config: PROD ? 'App móvil y sistema' : 'Conexión y app móvil', usuarios: 'Usuarios y permisos', integraciones: 'Integraciones · WhatsApp y Zoho' }[v];
   if (v === 'rutascfg' && typeof renderRutasCfg === 'function') renderRutasCfg(true);
+  if (v === 'dirrevisar' && typeof renderDirRevisar === 'function') renderDirRevisar(true);
   if (v === 'viajes' && typeof renderViajes === 'function') renderViajes(true); if (v === 'conductores' && typeof renderConductores === 'function') { CC.hist = null; renderConductores(); refreshLive().catch(console.warn); } if (v === 'cobros' && typeof renderCobros === 'function') renderCobros(true); if (v === 'recepcion' && typeof renderRecepcion === 'function') renderRecepcion(true); if (v === 'usuarios' && window.USR) USR.render(); if (v === 'integraciones' && window.INTEG) INTEG.render(); window.scrollTo({ top: 0 }); if (v === 'torre' && map) setTimeout(() => map.invalidateSize(), 50); }
 const EST = { entregado_zoho: ['Cerrado en Zoho', 'p-mut'], pendiente_validar: ['Pendiente de validar', 'p-mut'], elegible: ['Elegible', 'p-ok'], en_excepcion: ['En excepción', 'p-crit'], planificado: ['Planificado', 'p-info'], diferido: ['Diferido', 'p-warn'], pendiente_autorizacion: ['Pend. autorización', 'p-warn'], entregado: ['Entregado', 'p-ok'], parcial: ['Parcial', 'p-warn'], no_entregado: ['No entregado', 'p-crit'], cancelado: ['Cancelado', 'p-mut'] };
 const pill = e => { const x = EST[e] || [e, 'p-mut']; return `<span class="pill ${x[1]}">${x[0]}</span>`; };
@@ -1252,6 +1274,7 @@ function render() {
   if (S.view === 'conductores' && typeof renderConductores === 'function') renderConductores();
   if (ver('seguimiento')) renderSeguimiento(); if (ver('costos')) renderCostos(); if (ver('reglas')) renderReglas(); if (ver('catalogo')) renderCatalogo(); if (ver('config')) renderConfig(); renderUsuario();
   if (ver('rutascfg') && typeof renderRutasCfg === 'function') renderRutasCfg();
+  if (ver('dirrevisar') && typeof renderDirRevisar === 'function') renderDirRevisar();
   if (ver('picking')) renderPicking(); if (ver('gd')) renderGD(); if (ver('incent')) renderIncentivos(); if (ver('reportes') && typeof renderReportes === 'function') renderReportes();
   if (ver('verif')) renderVerif(); else { const pv = S.rutas.filter(r => ['publicada', 'en_cargue'].includes(r.estado)).length; $('n-verif').textContent = pv; $('n-verif').className = 'n' + (pv ? ' hot' : ''); }
   if (ver('avisos')) renderAvisos(); else $('n-avisos').textContent = S.notificaciones.length;
