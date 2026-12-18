@@ -1066,12 +1066,14 @@ async function avisarBajoMinimo(r) {
 // ===================== CARGUE =====================
 /* Una ruta sale solo cuando TODOS sus paquetes están verificados, firmados por conductor y verificador y registrados en Books (pasos 5-7). */
 const PQ_LISTO = ['registrado', 'en_bodega', 'entregado_gd'];
-function listaParaSalir(rid) { const q = S.paquetes.filter(x => x.ruta_id === rid); return q.length > 0 && q.every(x => PQ_LISTO.includes(x.estado)); }
+/* 18-dic-2026: además, todo pedido del viaje debe tener su paquete en ESTE viaje; si falta alguno el viaje NO está listo (antes se podía liberar con mercancía sin verificar). */
+function pedidosSinPaquete(rid) { const con = new Set(S.paquetes.filter(x => x.ruta_id === rid).map(x => x.pedido_id)); return S.pedidos.filter(p => p.ruta_id === rid && !con.has(p.id)); }
+function listaParaSalir(rid) { const q = S.paquetes.filter(x => x.ruta_id === rid); return q.length > 0 && q.every(x => PQ_LISTO.includes(x.estado)) && !pedidosSinPaquete(rid).length; }
 async function liberar(id, opt = {}) {
   if (!(puede('manifiesto.cargar') || puede('verificar'))) return exige('verificar');
   id = id || $('m-ruta').value; const r = S.rutas.find(x => x.id === id); if (!r) return;
   if (!String(r.conductor || '').trim()) { if (opt.lote) return null; if (typeof pedirConductor === 'function') return pedirConductor(r, true); return toast(`${r.codigo}: asigna el conductor antes de liberar`); }
-  if (!listaParaSalir(r.id)) { const q = S.paquetes.filter(x => x.ruta_id === r.id); toast(`${r.codigo} no puede salir: ${q.filter(x => !PQ_LISTO.includes(x.estado)).length} de ${q.length} paquetes sin verificar, firmar o registrar en Books`); return; }
+  if (!listaParaSalir(r.id)) { const sp = pedidosSinPaquete(r.id); if (sp.length) return toast(`${r.codigo} no puede salir: ${sp.length} pedido(s) del viaje no tienen paquete de verificación. Genéralos en Verificación de salida.`); const q = S.paquetes.filter(x => x.ruta_id === r.id); toast(`${r.codigo} no puede salir: ${q.filter(x => !PQ_LISTO.includes(x.estado)).length} de ${q.length} paquetes sin verificar, firmar o registrar en Books`); return; }
   await DB.update('rutas', { id: r.id }, { estado: 'liberada' });
   if (DB.getMode() !== 'supabase' && typeof planDiaCerrar === 'function') await planDiaCerrar(r.fecha, 'automático', 'se liberó ' + r.codigo, true);   // 10-dic (F5): en la base lo hace un trigger
   await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo} liberada`, `${r.codigo} verificada y registrada. Puedes salir. ${S.paradas.filter(p => p.ruta_id === r.id && p.tipo === 'entrega').length} entregas, regreso previsto ${r.hora_fin_prevista || '—'}.`, 'ruta liberada', r.id);
