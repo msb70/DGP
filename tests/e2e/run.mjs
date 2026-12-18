@@ -357,7 +357,8 @@ await prueba('Mesa de despacho: paquete a un camión liberado, cerrar y deshacer
 await prueba('Mesa de despacho: marcar como entregado un paquete sin gestionar de un viaje cerrado hace días (18-dic-2026)', async () => {
   const a = sql(`select r.id||'|'||p.id||'|'||r.fecha::text||'|'||s.id from rutas r join pedidos p on p.ruta_id=r.id and p.estado='planificado' join paradas s on s.ruta_id=r.id and s.pedido_id=p.id and s.estado='pendiente' where r.estado='publicada' order by r.fecha desc, r.codigo, p.numero_so limit 1`);
   assert(a, 'sin viaje publicado con un paquete planificado y su parada pendiente'); const [rid, pid, fecha, sid] = a.split('|');
-  sql(`update rutas set estado='cerrada', fecha=current_date-10 where id='${rid}'`);
+  const odo = sql(`select coalesce(odometro_llegada::text,'null') from rutas where id='${rid}'`);   // cerrar un viaje exige el odómetro de llegada
+  sql(`update rutas set estado='cerrada', fecha=current_date-10, odometro_llegada=coalesce(odometro_salida,0)+10 where id='${rid}'`);
   try {
     await admin.evaluate(async () => { await loadAll(); render(); });
     assert(await admin.evaluate(([rid, pid]) => !S.rutas.some(r => r.id === rid) && (S.rutasRef || []).some(r => r.id === rid) && !S.paradas.some(s => s.pedido_id === pid), [rid, pid]), 'el viaje cerrado hace 10 días debía quedar fuera de la ventana (en S.rutasRef y sin paradas en memoria)');
@@ -373,7 +374,7 @@ await prueba('Mesa de despacho: marcar como entregado un paquete sin gestionar d
     await admin.waitForSelector('#modal:not(.on)', { state: 'attached', timeout: 15000 });
     await hasta(() => admin.evaluate(pid => !msSinCamion().some(p => p.id === pid), pid), 15000, 'el paquete entregado sigue en «Sin camión»');
   } finally {
-    sql(`update paradas set estado='pendiente', resultado=null, receptor=null, firma_de=null, checkout_at=null where id='${sid}'; update pedidos set estado='planificado' where id='${pid}'; update rutas set estado='publicada', fecha='${fecha}' where id='${rid}'`);
+    sql(`update paradas set estado='pendiente', resultado=null, receptor=null, firma_de=null, checkout_at=null where id='${sid}'; update pedidos set estado='planificado' where id='${pid}'; update rutas set estado='publicada', fecha='${fecha}', odometro_llegada=${odo} where id='${rid}'`);
     await admin.evaluate(async () => { await loadAll(); render(); }).catch(e => console.log('     (restaurar sin gestionar)', e.message));
     await admin.click('.nav button[data-v=torre]').catch(() => { });
   }
