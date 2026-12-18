@@ -187,12 +187,12 @@ async function verificarPaquete(qid) {
     await DB.update('paquetes', { id: q.id }, patch);
     if (faltante) {
       const val = L.reduce((s, l) => s + Math.max(0, l.factura - +l.mercancia) * +(S.lineas.find(x => x.pedido_id === p.id && x.sku === l.sku) || {}).precio, 0);
-      await DB.insert('incidencias', { ruta_id: r.id, tipo: 'faltante', descripcion: `${q.numero} ${p.numero_factura}: ${nota}`, estado: 'registrada', actor: ACTOR, monto: +val.toFixed(2), cliente_id: c.id, created_at: now });
+      await DB.insert('incidencias', { ruta_id: r.id, tipo: 'faltante', descripcion: `${q.numero} ${p.numero_factura || p.numero_so || ''}: ${nota}`, estado: 'registrada', actor: ACTOR, monto: +val.toFixed(2), cliente_id: c.id, created_at: now });
       const fac = (S.personas.find(x => x.rol === 'facturacion') || {}).nombre || 'Facturación';
-      await DB.notificar('telegram', fac, 'facturacion', `Faltante en ${p.numero_factura}`, `${q.numero} (${r.codigo}): faltan ${falt} cajas · B/. ${fmt(val)}. ${nota}. Ajustar factura / nota de crédito en Books antes de entregar.`, 'faltante en verificación', r.id);
-      await DB.notificar('telegram', c.ejecutivo, 'ejecutivo', `Faltante · ${c.nombre}`, `${p.numero_factura} sale con ${falt} cajas menos (${nota}). Avisa al cliente.`, 'faltante en verificación', r.id);
+      await DB.notificar('telegram', fac, 'facturacion', `Faltante en ${p.numero_factura || p.numero_so || ''}`, `${q.numero} (${r.codigo}): faltan ${falt} cajas · B/. ${fmt(val)}. ${nota}. Ajustar factura / nota de crédito en Books antes de entregar.`, 'faltante en verificación', r.id);
+      await DB.notificar('telegram', c.ejecutivo, 'ejecutivo', `Faltante · ${c.nombre}`, `${p.numero_factura || p.numero_so || ''} sale con ${falt} cajas menos (${nota}). Avisa al cliente.`, 'faltante en verificación', r.id);
     }
-    await DB.audit('paquetes', firmar ? 'verificado_firmado' : 'verificado', `${q.numero} ${p.numero_factura} (${r.codigo}): ${falt ? 'FALTANTE ' + falt + ' cajas · ' + nota : 'factura, paquete y mercancía coinciden'}${firmar ? ' · firmado por ' + r.conductor + ' y ' + ACTOR : ''}`, ACTOR, false, q.id);
+    await DB.audit('paquetes', firmar ? 'verificado_firmado' : 'verificado', `${q.numero} ${p.numero_factura || p.numero_so || ''} (${r.codigo}): ${falt ? 'FALTANTE ' + falt + ' cajas · ' + nota : 'factura, paquete y mercancía coinciden'}${firmar ? ' · firmado por ' + r.conductor + ' y ' + ACTOR : ''}`, ACTOR, false, q.id);
     $('modal-body').classList.remove('wide'); closeModal(); toast(firmar ? 'Paquete verificado y firmado' : 'Verificación guardada'); await loadAll(); render();
   };
   $('vq-solo').onclick = () => guardar(false, L.some(l => l.mercancia !== '' && +l.mercancia < l.factura)); $('vq-ok').onclick = () => guardar(true, false);
@@ -275,10 +275,10 @@ async function verificarCamion(rid) {
         await DB.update('paquetes', { id: q.id }, { lineas, diferencias: lineas.filter(l => l.mercancia !== l.factura).length, faltante_cajas: falt, nota: falt ? `${txt}. ${nota}` : (nota || null), verificador: ACTOR, verificado_at: now, estado: 'firmado', firma_conductor: u1, firma_verificador: u2, firmado_at: now });
         if (falt) {
           nFalt++; const val = mias.reduce((s, x) => s + x.f.falta * +((S.lineas.find(l => l.pedido_id === p.id && String(l.sku).trim() === x.g.sku) || {}).precio || 0), 0);
-          await DB.insert('incidencias', { ruta_id: r.id, tipo: 'faltante', descripcion: `${q.numero} ${p.numero_factura}: ${txt}. ${nota}`, estado: 'registrada', actor: ACTOR, monto: +val.toFixed(2), cliente_id: c.id, created_at: now });
+          await DB.insert('incidencias', { ruta_id: r.id, tipo: 'faltante', descripcion: `${q.numero} ${p.numero_factura || p.numero_so || ''}: ${txt}. ${nota}`, estado: 'registrada', actor: ACTOR, monto: +val.toFixed(2), cliente_id: c.id, created_at: now });
           const fac = (S.personas.find(x => x.rol === 'facturacion') || {}).nombre || 'Facturación';
-          await DB.notificar('telegram', fac, 'facturacion', `Faltante en ${p.numero_factura}`, `${q.numero} (${r.codigo}): ${txt} · B/. ${fmt(val)}. ${nota}. Queda pendiente para el cliente: ajustar factura / nota de crédito en Books.`, 'faltante en verificación por camión', r.id);
-          if (c.ejecutivo) await DB.notificar('telegram', c.ejecutivo, 'ejecutivo', `Pendiente · ${c.nombre}`, `${p.numero_factura} sale con ${falt} unidad(es) menos: ${txt}.`, 'faltante en verificación por camión', r.id);
+          await DB.notificar('telegram', fac, 'facturacion', `Faltante en ${p.numero_factura || p.numero_so || ''}`, `${q.numero} (${r.codigo}): ${txt} · B/. ${fmt(val)}. ${nota}. Queda pendiente para el cliente: ajustar factura / nota de crédito en Books.`, 'faltante en verificación por camión', r.id);
+          if (c.ejecutivo) await DB.notificar('telegram', c.ejecutivo, 'ejecutivo', `Pendiente · ${c.nombre}`, `${p.numero_factura || p.numero_so || ''} sale con ${falt} unidad(es) menos: ${txt}.`, 'faltante en verificación por camión', r.id);
         }
       }
       await DB.audit('paquetes', 'verificacion_camion', `${r.codigo} (${(veh(r.vehiculo_id) || {}).placa || ''}): ${qs.length} paquetes verificados y firmados en global por ${ACTOR} y ${r.conductor || 'conductor'} · ${L.length} SKUs · ${fal.length ? fal.map(g => `${g.a.nombre || g.sku} −${g.total - g.cargado}`).join(', ') + ' · ' + nFalt + ' factura(s) con pendiente' : 'todo cargado'}`, ACTOR, false, r.id);

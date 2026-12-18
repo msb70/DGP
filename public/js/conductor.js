@@ -125,6 +125,8 @@ async function loadRed() {
 }
 const cli = id => S.clientes.find(c => c.id === id) || {};
 const ped = id => S.pedidos.find(p => p.id === id) || {};
+/* 18-dic-2026: hay paquetes de Zoho sin factura. refPed → factura o, si no hay, la orden («OV · CD-PQT-…»): nunca «null» en avisos ni pantallas. */
+const refPed = p => (p && (p.numero_factura || p.numero_so)) || '';
 /* 10-dic-2026: orden libre. El conductor puede ir a cualquier cliente pendiente («Ir a este cliente»), no solo al siguiente de
    la secuencia. La parada actual es la que tiene check-in; si no hay ninguna, la que eligió; si no eligió, la primera pendiente. */
 const curStop = () => S.paradas.find(s => s.estado === 'en_sitio') || (S.sel && S.paradas.find(s => s.id === S.sel && s.estado === 'pendiente')) || S.paradas.find(s => s.estado === 'pendiente');
@@ -143,7 +145,7 @@ const gerenteComercial = () => ((S.personasAll || []).find(p => p.rol === 'geren
 const avisoCliente = k => { const a = S.reglas.avisos_cliente; if (!a) return k !== 'en_camino'; return a[k] !== false; };   // sin la regla: como antes (salida y demora sí, en camino no)
 async function avisarClientes(motivo, txtCliente, txtEjecutivo, paradas, params, sinWhatsApp = false) {
   const porEj = {};
-  for (const s of paradas) { const c = cli(s.cliente_id); const p = ped(s.pedido_id); if (!c.nombre) continue; if (!sinWhatsApp) await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${p.numero_factura || ''}`, txtCliente(s, c, p), motivo, { cliente_id: c.id || null, parametros: params ? params(s, c, p) : null }); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} ${s.eta}`); }
+  for (const s of paradas) { const c = cli(s.cliente_id); const p = ped(s.pedido_id); if (!c.nombre) continue; if (!sinWhatsApp) await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${refPed(p)}`, txtCliente(s, c, p), motivo, { cliente_id: c.id || null, parametros: params ? params(s, c, p) : null }); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} ${s.eta}`); }
   for (const [ej, l] of Object.entries(porEj)) await notif('telegram', ej, 'ejecutivo', `${S.ruta.codigo} · ${motivo}`, txtEjecutivo(l), motivo);
   if (motivo.startsWith('demora')) await notif('telegram', gerenteComercial(), 'gerente_comercial', `${S.ruta.codigo} · ${motivo}`, txtEjecutivo(Object.values(porEj).flat()), motivo);
 }
@@ -164,7 +166,7 @@ async function salida() {
   const pal = $('f-pal') ? +$('f-pal').value || null : null; if (pal != null) { S.ruta.pallets_salida = pal; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: { pallets_salida: pal } }); }
   await evento('salida', `Salida de bodega · odómetro ${odo.toLocaleString('es-PA')} km · combustible ${comb} · inspección ${chk}/5 OK${pal != null ? ' · ' + pal + ' pallets' : ''}`, { detalle: { odometro: odo, combustible: comb, checklist: chk, pallets: pal } });
   const hs = new Date(S.ruta.salida_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' });
-  await avisarClientes('salida de ruta (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} salió de nuestra bodega a las ${hs} en la ruta ${S.ruta.codigo}. Llegada estimada: ${s.eta}${c.ventana_inicio ? ' (su horario ' + c.ventana_inicio + '–' + c.ventana_fin + ')' : ''}.`, l => `${S.ruta.codigo} salió a las ${hs} con ${S.conductor.nombre}. Tus clientes (ETA): ${l.join('; ')}.`, S.paradas.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, hs, s.eta], !avisoCliente('salida'));
+  await avisarClientes('salida de ruta (K6)', (s, c, p) => `DGP: su pedido ${refPed(p)} salió de nuestra bodega a las ${hs} en la ruta ${S.ruta.codigo}. Llegada estimada: ${s.eta}${c.ventana_inicio ? ' (su horario ' + c.ventana_inicio + '–' + c.ventana_fin + ')' : ''}.`, l => `${S.ruta.codigo} salió a las ${hs} con ${S.conductor.nombre}. Tus clientes (ETA): ${l.join('; ')}.`, S.paradas.filter(x => x.tipo === 'entrega'), (s, c, p) => [refPed(p), hs, s.eta], !avisoCliente('salida'));
   if (comb !== 'Lleno' && (S.reglas.combustible_lleno || {}).activo !== false) await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'combustible', severidad: 'media', titulo: `${S.ruta.codigo}: salió con combustible ${comb}`, detalle: `Regla de DGP: el camión sale lleno y regresa lleno. ${S.conductor.nombre} marcó ${comb} al salir.`, entidad: 'ruta', destinatario: 'Torre de control', created_at: new Date().toISOString() }] });
   // 6-dic-2026: al salir de bodega, «va en camino» al primer cliente con la hora estimada (antes solo se avisaba al cerrar una
   // parada, y el primer cliente de la ruta nunca recibía aviso). Si el aviso general de salida está encendido, ese ya le llega.
@@ -209,14 +211,14 @@ async function cerrarParada(s, resultado) {
     if (!causaSel) { toast(`Elige la causa de la ${resultado === 'parcial' ? 'entrega parcial' : 'no entrega'}`); $('f-causa-' + k).focus(); return; }
     if (causaSel.requiere_nota && notaC.length < 3) { toast(`La causa «${causaSel.nombre}» requiere una nota`); $('f-nota-' + k).focus(); return; } }
   const causaTxt = causaSel ? causaSel.nombre + (notaC ? ` (${notaC})` : '') : '';
-  if (resultado === 'total') { patch.resultado = 'Entrega total'; texto = `Entrega total ${p.numero_factura} · recibe ${patch.receptor} · firma${patch.foto ? ' + foto' : ''}`; }
+  if (resultado === 'total') { patch.resultado = 'Entrega total'; texto = `Entrega total ${refPed(p)} · recibe ${patch.receptor} · firma${patch.foto ? ' + foto' : ''}`; }
   if (resultado === 'parcial') {
     const q = [...document.querySelectorAll('[data-q]')].map(i => ({ sku: i.dataset.q, txt: i.value.trim(), ent: Number(i.value), req: +i.dataset.req }));
     // DATA-001: cantidades enteras entre 0 y lo requerido; si no, no se envía nada y el formulario queda como está
     const mal = q.filter(x => x.txt === '' || !Number.isInteger(x.ent) || x.ent < 0 || x.ent > x.req);
     if (mal.length) { toast(`Revisa las cantidades de ${mal.map(x => x.sku).join(', ')}: entre 0 y lo requerido`); const el = document.querySelector(`[data-q="${mal[0].sku}"]`); if (el) el.focus(); return; }
     const falt = q.filter(x => x.ent < x.req); if (!falt.length) { toast('Todas las cantidades están completas: registra entrega total'); return; }
-    const causa = causaTxt; patch.resultado = `Parcial · ${causa} · faltan ${falt.map(x => x.sku + ' ' + (x.req - x.ent)).join(', ')}`; texto = `Entrega PARCIAL ${p.numero_factura} · ${falt.map(x => `${x.sku} ${x.ent}/${x.req}`).join(', ')} · causa: ${causa} · devolución generada · firma + foto`;
+    const causa = causaTxt; patch.resultado = `Parcial · ${causa} · faltan ${falt.map(x => x.sku + ' ' + (x.req - x.ent)).join(', ')}`; texto = `Entrega PARCIAL ${refPed(p)} · ${falt.map(x => `${x.sku} ${x.ent}/${x.req}`).join(', ')} · causa: ${causa} · devolución generada · firma + foto`;
     for (const x of q) { const l = S.lineas.find(l => l.pedido_id === p.id && l.sku === x.sku); if (l) lineas.push({ id: l.id, entregado: x.ent }); }
   }
   if (resultado === 'no') {
@@ -227,13 +229,13 @@ async function cerrarParada(s, resultado) {
     const causa = causaTxt; const frTxt = fr ? fr.split('-').reverse().join('/') : '';
     if (fr) patch.fecha_reprogramada = fr;
     patch.resultado = `No entregada · ${causa}${fr ? ` · el cliente pide entrega el ${frTxt}` : ''}`;
-    texto = `NO ENTREGADA ${p.numero_factura} · causa: ${causa} · ${fr ? `el cliente pide entrega el ${frTxt}` : 'vuelve en el camión: va primero en su próximo viaje'}`; }
+    texto = `NO ENTREGADA ${refPed(p)} · causa: ${causa} · ${fr ? `el cliente pide entrega el ${frTxt}` : 'vuelve en el camión: va primero en su próximo viaje'}`; }
   // parada + pedido + líneas en una sola operación atómica; el estado local cambia solo si se guardó o quedó en cola
   await paso({ fn: 'rpc', name: 'registrar_entrega', args: { parada: s.id, resultado, datos: patch, lineas } });
   Object.assign(s, patch); if (p.id) p.estado = resultado === 'total' ? 'entregado' : resultado === 'parcial' ? 'parcial' : 'no_entregado';
   for (const x of lineas) { const l = S.lineas.find(l => l.id === x.id); if (l) l.entregado = x.entregado; }
   await evento(resultado === 'total' ? 'entrega' : resultado === 'parcial' ? 'entrega_parcial' : 'no_entrega', texto, { parada_id: s.id, detalle: { factura: p.numero_factura, receptor: patch.receptor, causa_codigo: causaSel ? causaSel.codigo : null, causa: causaSel ? causaSel.nombre : null, nota: notaC || null, evidencia: { firma: !!patch.firma, firma_de: patch.firma_de, foto: !!patch.foto } } });
-  if (resultado !== 'total') await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: resultado === 'parcial' ? 'parcial' : 'no_entrega', severidad: resultado === 'parcial' ? 'media' : 'alta', titulo: `${S.ruta.codigo} · ${c.nombre}: ${resultado === 'parcial' ? 'entrega parcial' : 'no entregada'}`, detalle: `${p.numero_factura}: ${patch.resultado}. Acción para ${c.ejecutivo}. RF-045.`, entidad: 'parada', destinatario: c.ejecutivo, created_at: now }] });
+  if (resultado !== 'total') await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: resultado === 'parcial' ? 'parcial' : 'no_entrega', severidad: resultado === 'parcial' ? 'media' : 'alta', titulo: `${S.ruta.codigo} · ${c.nombre}: ${resultado === 'parcial' ? 'entrega parcial' : 'no entregada'}`, detalle: `${refPed(p)}: ${patch.resultado}. Acción para ${c.ejecutivo}. RF-045.`, entidad: 'parada', destinatario: c.ejecutivo, created_at: now }] });
   const quedan = visitaDe(s).some(x => x.id !== s.id && abierta(x));
   S.form = quedan && resultado !== 'no' ? { firma: patch.firma, rec: patch.receptor, fotos: [] } : {};
   toast(patch.resultado + (quedan ? ' · sigue con la próxima factura de este cliente' : '')); render();
@@ -258,7 +260,7 @@ async function avisarSiguiente(hecha) {
     // facturas de esa misma visita: la parada siguiente y las consecutivas del mismo cliente (otra visita más tarde se avisa aparte)
     const resto = S.paradas.filter(x => x.secuencia >= sig.secuencia && x.tipo !== 'almuerzo').sort((a, b) => a.secuencia - b.secuencia); const visita = [];
     for (const x of resto) { if (x.cliente_id !== sig.cliente_id || x.tipo !== 'entrega') break; if (x.estado === 'pendiente') visita.push(x); }
-    const facs = visita.map(x => ped(x.pedido_id).numero_factura || ped(x.pedido_id).numero_so).filter(Boolean);
+    const facs = visita.map(x => refPed(ped(x.pedido_id))).filter(Boolean);
     let pos = await geo(true); const dest = { lat: +sig.lat, lng: +sig.lng }; let min = null;
     // 7-dic: al salir de bodega la estimación parte de la bodega. Con un GPS fuera de la zona de reparto (>80 km de la bodega:
     // teléfono mal ubicado o prueba desde fuera de Panamá) parte de la parada que se acaba de cerrar (el camión está ahí).
@@ -317,13 +319,13 @@ async function demora() {
   S.ruta.version = (+S.ruta.version || 1) + 1; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: { version: S.ruta.version, hora_fin_prevista: hhmm(tmin(S.ruta.hora_fin_prevista) + min) } });
   const filaDem = { id: DB.uuid(), ruta_id: S.ruta.id, parada_id: (curStop() || {}).id || null, tipo: 'demora', descripcion: motivo, demora_min: min, estado: 'notificada', actor: S.conductor.nombre, created_at: new Date().toISOString() };
   await paso({ fn: 'insert', table: 'incidencias', rows: [filaDem] }); S.incidencias.unshift(filaDem);   // la lista de la app se actualiza al momento (antes solo al recargar)
-  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${p.numero_factura} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [p.numero_factura || p.numero_so, motivo.toLowerCase(), s.eta], true);   // ejecutivos y gerente: todos los clientes afectados (interno)
+  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${refPed(p)} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [refPed(p), motivo.toLowerCase(), s.eta], true);   // ejecutivos y gerente: todos los clientes afectados (interno)
   // 7-dic (Miguel): al cliente solo se le avisa la demora si es el PRÓXIMO y ya se le había dado hora de llegada («va en camino»).
   // Los siguientes recibirán su «va en camino» con la hora real cuando les toque. Un mensaje por visita (todas sus facturas).
   const sigD = pend.filter(x => x.tipo === 'entrega').sort((x, y) => x.secuencia - y.secuencia)[0];
   if (sigD && avisoCliente('demora') && avisados().has(sigD.id)) {
     const vis = visitaDe(sigD).filter(x => x.estado === 'pendiente'); const c = cli(sigD.cliente_id); const hp = horasPrometidas();
-    const nueva = hhmm(Math.max(hp[sigD.id] ? tmin(hp[sigD.id]) + min : tmin(sigD.eta), minPanama() + min));   /* sigD.eta ya trae la demora sumada */ const facs = vis.map(x => ped(x.pedido_id).numero_factura || ped(x.pedido_id).numero_so).filter(Boolean).join(', ') || 'DGP';
+    const nueva = hhmm(Math.max(hp[sigD.id] ? tmin(hp[sigD.id]) + min : tmin(sigD.eta), minPanama() + min));   /* sigD.eta ya trae la demora sumada */ const facs = vis.map(x => refPed(ped(x.pedido_id))).filter(Boolean).join(', ') || 'DGP';
     await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${facs}`, `DGP: su pedido ${facs} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${nueva}. Disculpe la molestia.`, 'demora: nueva hora de llegada (K6)', { cliente_id: c.id || null, parametros: [facs, motivo.toLowerCase(), nueva] });
     vis.forEach(x => { hp[x.id] = nueva; }); guardarHoras(hp);
   }
@@ -508,7 +510,7 @@ function render() {
   const pintar = (s, gi, gn) => {
     const c = s.cliente_id ? cli(s.cliente_id) : null; const p = s.pedido_id ? ped(s.pedido_id) : null; const isCur = cur && cur.id === s.id; const isDone = !['pendiente', 'en_sitio'].includes(s.estado);
     const title = s.tipo === 'entrega' ? (p && p.encomienda_empresa ? `Encomienda ${p.encomienda_empresa} · para ${c.nombre}` : c.nombre) : s.tipo === 'servicio' ? `${subDe(s).t} · ${lugarDe(s)}${s.referencia ? ' · ' + s.referencia : ''}` : s.tipo === 'almuerzo' ? 'Almuerzo del equipo' : s.tipo === 'compra' ? 'Compra en proveedor' : s.tipo;
-    let body = `<div class="t"><div><b>${s.secuencia}. ${gi ? `Factura ${gi + 1} de ${gn}` : esc(title)}</b><div class="mini">${s.tipo === 'entrega' ? `${p.numero_factura} · ${p.cajas} bultos · B/. ${fmt(p.valor)}<br>${esc(((p && p.direccion_entrega) || c.direccion || '').slice(0, 70))}${c.ventana_inicio ? `<br>Ventana ${c.ventana_inicio}–${c.ventana_fin}` : ''} · ${esc(c.contacto || '')} ${esc(c.telefono || '')}` : esc(s.notas || '')}</div></div><div style="text-align:right">${gi ? '' : `<div class="eta">${s.eta || '—'}</div>`}<span class="pill ${{ pendiente: 'p-mut', en_sitio: 'p-info', atendida: 'p-ok', parcial: 'p-warn', no_entregada: 'p-crit' }[s.estado] || 'p-mut'}">${(s.tipo === 'servicio' ? Object.assign({ pendiente: 'Pendiente', en_sitio: 'En sitio' }, subDe(s).est) : { pendiente: 'Pendiente', en_sitio: 'En sitio', atendida: 'Atendida', parcial: 'Parcial', no_entregada: 'No entregada' })[s.estado] || s.estado}</span></div></div>`;
+    let body = `<div class="t"><div><b>${s.secuencia}. ${gi ? `Factura ${gi + 1} de ${gn}` : esc(title)}</b><div class="mini">${s.tipo === 'entrega' ? `${esc(p.numero_factura || 'Sin factura · ' + (p.numero_so || ''))} · ${p.cajas} bultos · B/. ${fmt(p.valor)}<br>${esc(((p && p.direccion_entrega) || c.direccion || '').slice(0, 70))}${c.ventana_inicio ? `<br>Ventana ${c.ventana_inicio}–${c.ventana_fin}` : ''} · ${esc(c.contacto || '')} ${esc(c.telefono || '')}` : esc(s.notas || '')}</div></div><div style="text-align:right">${gi ? '' : `<div class="eta">${s.eta || '—'}</div>`}<span class="pill ${{ pendiente: 'p-mut', en_sitio: 'p-info', atendida: 'p-ok', parcial: 'p-warn', no_entregada: 'p-crit' }[s.estado] || 'p-mut'}">${(s.tipo === 'servicio' ? Object.assign({ pendiente: 'Pendiente', en_sitio: 'En sitio' }, subDe(s).est) : { pendiente: 'Pendiente', en_sitio: 'En sitio', atendida: 'Atendida', parcial: 'Parcial', no_entregada: 'No entregada' })[s.estado] || s.estado}</span></div></div>`;
     const cobP = s.cliente_id ? cobrosDe(r).filter(c => c.cliente_id === s.cliente_id && c.estado === 'pendiente') : [];
     if (cobP.length && !isDone) body += `<div class="mini" style="margin-top:6px;color:#B45309"><b>💵 Cobrar B/. ${fmt(cobP.reduce((a, c) => a + +c.monto, 0))}</b> · ${cobP.map(c => esc(cbForma(c))).join(' · ')} (ver «Cobros de este viaje»)</div>`;
     if (!isCur && s.estado === 'pendiente' && !(cur && cur.estado === 'en_sitio') && visitaDe(s).find(x => x.estado === 'pendiente') === s)
