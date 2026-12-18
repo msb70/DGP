@@ -778,13 +778,13 @@ async function moverPedido(pedId, destId, motivo = 'reorganización', forzar = f
   const max = +R('cambios_ruta').maximo_dia || 7;
   for (const r of [orig, dest].filter(Boolean)) {
     if (r.estado !== 'simulada' && S.rutas.some(x => x.id === r.id)) {
-      await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo} cambió (v${r.version})`, `${r.codigo} v${r.version}: ${p.numero_factura} (${cli(p.cliente_id).nombre}) ${orig && r.id === orig.id ? `sale de tu ruta: retirar su mercancía del área ${orig.color_nombre} y pasarla al área ${dest.color_nombre}` : `entra a tu ruta: reimprimir su paquete con color ${dest.color_nombre}`}.`, 'cambio de ruta (B8)', r.id);
+      await DB.notificar('telegram', r.conductor, 'conductor', `${r.codigo} cambió (v${r.version})`, `${r.codigo} v${r.version}: ${p.numero_factura || p.numero_so} (${cli(p.cliente_id).nombre}) ${orig && r.id === orig.id ? `sale de tu ruta: retirar su mercancía del área ${orig.color_nombre} y pasarla al área ${dest.color_nombre}` : `entra a tu ruta: reimprimir su paquete con color ${dest.color_nombre}`}.`, 'cambio de ruta (B8)', r.id);
       if (+r.cambios >= max) await DB.alerta('cambios', 'media', `${r.codigo}: ${r.cambios} cambios hoy`, `Supera los ${max} cambios esperados por día (B8). Revisar planificación.`, 'ruta', 'Gerente de operaciones');
     }
   }
   await DB.audit('pedidos', 'reasignacion', `${p.numero_so} ${orig ? orig.codigo + ' → ' : 'anexado a '}${dest.codigo} · motivo: ${motivo}`, ACTOR, false, p.id);
   if (dest.estado !== 'simulada' && typeof mdAvisarAdicional === 'function') await mdAvisarAdicional(dest.id, p.numero_factura || p.numero_so);   // 3-dic: manifiesto adicional
-  toast(`${p.numero_factura} → ${dest.codigo}`); await loadAll(); render();
+  toast(`${p.numero_factura || p.numero_so} → ${dest.codigo}`); await loadAll(); render();
 }
 /* 4-dic-2026: anexar un pedido sin camión a un camión de su ruta. Si no cabe (camión lleno o la orden sola supera cualquier
    máximo), se pide consentimiento explícito con motivo; queda a nombre de quien lo autoriza en la auditoría. */
@@ -987,6 +987,9 @@ async function cambiarVarios(ids) {
     closeModal(); toast(`${mov.length} paquete(s) → ${d.codigo}`); await loadAll(); render();
   };
 }
+/* 18-dic-2026: un paquete de Zoho puede llegar a planificación SIN factura (numero_factura null). Antes eso rompía la generación de
+   paquetes de TODO el camión («Cannot read properties of null (reading 'replace')»). Sin factura se numera con el paquete de Zoho (P + nº de PQT). */
+const numPaq = p => { const d = String((p && p.numero_factura) || '').replace(/\D/g, ''); if (d) return d; const m = /PQT-?(\d+)/i.exec(String((p && p.numero_so) || '')); return m ? 'P' + m[1] : (String((p && p.numero_so) || '').replace(/\D/g, '').slice(-8) || String((p && p.id) || '').slice(0, 8)); };
 /* Manifiesto y paquetes (uno por factura, con el color de la ruta). Al cambiar la ruta se regeneran y los paquetes vuelven a "pendiente" para reimpresión. */
 async function generarDocsRuta(r, reimprimir = false) {
   const ped = S.pedidos.filter(p => p.ruta_id === r.id); const m = {}; ped.forEach(p => S.lineas.filter(l => l.pedido_id === p.id).forEach(l => { m[l.sku] = m[l.sku] || { sku: l.sku, requerido: 0 }; m[l.sku].requerido += +l.cantidad_cajas; }));
@@ -1005,7 +1008,7 @@ async function generarDocsRuta(r, reimprimir = false) {
     const q = exist.find(x => x.pedido_id === p.id) || otros.find(x => x.pedido_id === p.id);
     const base = { ruta_id: r.id, color: r.color, color_nombre: r.color_nombre };
     if (q) { if (q.ruta_id !== r.id || reimprimir && q.color !== r.color) upd.push(DB.update('paquetes', { id: q.id }, Object.assign(base, { estado: 'pendiente', impreso_at: null, en_area_at: null, lineas: null, verificado_at: null, firma_conductor: null, firma_verificador: null, firmado_at: null, books_shipment_id: null, books_registrado_at: null, nota: `Reasignado a ${r.codigo}: reimprimir` }))); }
-    else nuevos.push(Object.assign(base, { pedido_id: p.id, numero: `PQ-${r.codigo.slice(2)}-${p.numero_factura.replace(/\D/g, '')}`, estado: 'pendiente', diferencias: 0, faltante_cajas: 0 }));
+    else nuevos.push(Object.assign(base, { pedido_id: p.id, numero: `PQ-${r.codigo.slice(2)}-${numPaq(p)}`, estado: 'pendiente', diferencias: 0, faltante_cajas: 0 }));
   }
   await Promise.all(upd); if (nuevos.length) await DB.insert('paquetes', nuevos);
   void seqDe;
