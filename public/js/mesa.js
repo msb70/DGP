@@ -9,7 +9,10 @@
    · Fase 1: viajes que aún no salen (reutiliza rehacerRuta, crearViajeManual, ccEjecutar y el guardado de Configuración de rutas).
    · Fase 2: viajes ya LIBERADOS o EN RUTA (permiso «mesa.operar»): la mercancía se mueve físicamente, así que se pide quién lo
      confirma en sitio; solo se tocan paradas pendientes, no se rehace la ruta y se avisa a los conductores y a bodega.
-   · Todo queda en auditoría con valor_nuevo = { mesa, lote, tipo, motivo, área, viaje y estado }: de ahí sale el reporte. */
+   · Todo queda en auditoría con valor_nuevo = { mesa, lote, tipo, motivo, área, viaje y estado }: de ahí sale el reporte.
+   · v1.2 (18-dic-2026, Miguel): los paquetes «sin gestionar» (el conductor no cerró al cliente y el viaje ya se cerró) se pueden
+     marcar como entregados: en «Sin camión» (uno o varios, de cualquier fecha) y con «Cerrar cliente» en un viaje cerrado.
+     Pide «mesa.operar» y «seguimiento.incidencias». Usa registrar_entrega con cierre_admin: sin firma, con quién recibió y cómo se comprobó. */
 const MS_F0 = () => ({ q: '', zonas: [], grupos: [], veh: '', cond: '', ejec: '', pest: '', alerta: '', flags: [] });
 const MS = { fecha: '', tab: 'viajes', rid: '', sel: new Set(), sinSel: new Set(), destino: '', reord: null, todos: false, sinFecha: 'dia', sinEst: '',
   f: (() => { try { return Object.assign(MS_F0(), JSON.parse(localStorage.getItem('dgp_mesa_f') || '{}')); } catch (e) { return MS_F0(); } })(),
@@ -182,6 +185,13 @@ function msPuedeMover(r, s) { return !!s && !!s.pedido_id && s.estado === 'pendi
 /* 15-dic-2026 (Miguel): «facilidad total». Una parada que el chofer cerró por error se puede deshacer o corregir, y un paquete
    ya cerrado en un viaje liberado o en ruta se puede mover: primero se deshace su cierre y después se mueve. */
 const msPuedeReabrir = (r, s) => !!s && !!s.pedido_id && MS_FIN.includes(s.estado) && (msSalio(r) || msCerrado(r)) && msOperar() && puede('seguimiento.incidencias');
+/* 18-dic-2026: parada que administración puede cerrar. En un viaje liberado o en ruta, como siempre. En un viaje ya cerrado solo
+   si el paquete sigue en ese viaje y «planificado» (sin gestionar): si ya se devolvió a planificación o salió en otro camión,
+   cerrar aquí la parada vieja marcaría como entregado un paquete que está en otro sitio. */
+const MS_CERR_OK = ['cerrada', 'conciliada'];
+const msCerrable = (r, s) => { if (!r || !s || !s.pedido_id || !['pendiente', 'en_sitio'].includes(s.estado) || !puede('seguimiento.incidencias')) return false;
+  if (msSalio(r)) return true; const p = msPed(s.pedido_id); return MS_CERR_OK.includes(r.estado) && msOperar() && !!p && p.ruta_id === r.id && p.estado === 'planificado'; };
+const msPuedeEntregarVuelto = p => !!p && msSinEstado(p) === 'sin_gestionar' && msOperar() && puede('seguimiento.incidencias');
 const msMovibleCerrado = (r, s) => msPuedeReabrir(r, s) && msSalio(r) && puede('planificar');
 function msHtmlDetalle(r) {
   const v = veh(r.vehiculo_id), z = zona(r.zona_codigo), m = msMonto(r), max = maximoDe(v), min = minimoDe(v), pr = msProg(r), al = msAlertas(r);
@@ -205,7 +215,7 @@ function msHtmlDetalle(r) {
       ${b('ms-a-agregar', '+ Agregar paquetes', edita, porque, '')}${b('ms-a-cond', 'Cambiar conductor', condOk, cerr ? porque : 'Requiere el permiso para cambiar conductores' + (r.estado === 'en_ruta' ? ' y «Mesa de despacho»' : ''))}${b('ms-a-orden', 'Cambiar orden', edita && V.filter(g => !g.fin).length > 1, porque || 'No hay paradas pendientes que ordenar')}${b('ms-a-serv', '+ Recogida o servicio', plan && !cerr && typeof agregarServicio === 'function', porque)}
       <span class="ms-esp"></span><button class="btn sec sm" id="ms-a-manif" title="Abre el manifiesto del día">Manifiesto</button><button class="btn sec sm" id="ms-a-seg" title="Abre el seguimiento en vivo">Seguimiento</button>`}</div>
     ${selIds.length && !MS.reord ? `<div class="ms-selbar"><b>${selIds.length} ${selIds.length === 1 ? 'paquete marcado' : 'paquetes marcados'}</b><span>B/. ${fmt(selMonto)}</span><span class="ms-esp"></span>
-      ${b('ms-s-pasar', 'Pasar a otro camión', selPend.length > 0, cerr ? 'El viaje ya está cerrado: corrige el cierre y reprograma el paquete' : (porque || 'No hay paquetes que se puedan mover'), '')}${b('ms-s-quitar', 'Quitar', selPend.length > 0, porque || 'Solo paradas pendientes')}${b('ms-s-diferir', 'Diferir', selPend.length > 0, porque || 'Solo paradas pendientes')}${b('ms-s-cerrar', 'Cerrar cliente', salio && puede('seguimiento.incidencias') && selIds.some(id => { const s = msParadas(r).find(x => x.pedido_id === id); return s && ['pendiente', 'en_sitio'].includes(s.estado); }), salio ? 'Sin permiso o sin paradas abiertas' : 'El cierre es para viajes liberados o en ruta')}${selCerr.length ? `<button class="btn sec sm" id="ms-s-reabrir" title="El chofer la cerró por error">${msSalio(r) ? 'Deshacer cierre' : 'Corregir cierre'}</button>` : ''}<button class="btn sec sm" id="ms-s-clr">Desmarcar</button></div>` : ''}
+      ${b('ms-s-pasar', 'Pasar a otro camión', selPend.length > 0, cerr ? 'El viaje ya está cerrado: corrige el cierre y reprograma el paquete' : (porque || 'No hay paquetes que se puedan mover'), '')}${b('ms-s-quitar', 'Quitar', selPend.length > 0, porque || 'Solo paradas pendientes')}${b('ms-s-diferir', 'Diferir', selPend.length > 0, porque || 'Solo paradas pendientes')}${b('ms-s-cerrar', 'Cerrar cliente', selIds.some(id => msCerrable(r, pDe(id))), salio ? 'Sin permiso o sin paradas abiertas' : cerr ? 'Sin paradas abiertas de paquetes que sigan en este viaje, o falta el permiso «Mesa de despacho»' : 'El cierre es para viajes liberados, en ruta o cerrados')}${selCerr.length ? `<button class="btn sec sm" id="ms-s-reabrir" title="El chofer la cerró por error">${msSalio(r) ? 'Deshacer cierre' : 'Corregir cierre'}</button>` : ''}<button class="btn sec sm" id="ms-s-clr">Desmarcar</button></div>` : ''}
     ${msFiltroPaq() ? `<div class="ms-aviso">${MS.todos ? `Se muestran los ${nPaq} paquetes del viaje.` : `El filtro muestra <b>${nVis} de ${nPaq}</b> paquetes de este viaje.`} <a href="#" id="ms-todos">${MS.todos ? 'Ver solo los que coinciden' : 'Ver todos'}</a></div>` : ''}
     <div class="ms-paradas" id="ms-det-sc">${filas.length ? `<label class="ms-selall mini"><input type="checkbox" id="ms-selall" ${edita && !MS.reord ? '' : 'disabled'}> Marcar todos</label>` + filas.map(x => msHtmlVisita(r, x, V.length)).join('') : '<div class="empty">Este viaje no tiene paradas.</div>'}</div>`;
 }
@@ -215,8 +225,8 @@ function msHtmlVisita(r, x, total) {
   const dir = esEnt ? (p0.direccion_entrega || (p0.id ? dst(p0).direccion : '') || c.direccion || '') : (s0.lugar || (s0.detalle || {}).direccion || '');
   const tit = esEnt ? (p0.encomienda_empresa ? `Encomienda · ${p0.encomienda_empresa}` : (c.nombre || 'Cliente')) : `${s0.tipo === 'servicio' ? (typeof svEtiqueta === 'function' ? svEtiqueta(s0) : 'Servicio') : s0.tipo}${s0.cliente_id ? ' · ' + (c.nombre || '') : ''}`;
   const est = g.fin ? s0.estado : (g.paradas.find(y => y.estado !== 'pendiente') || s0).estado;
-  const abiertas = g.paradas.filter(s => s.pedido_id && ['pendiente', 'en_sitio'].includes(s.estado));
-  const puedeCerrar = msSalio(r) && abiertas.length && puede('seguimiento.incidencias') && !MS.reord;
+  const abiertas = g.paradas.filter(s => msCerrable(r, s));
+  const puedeCerrar = abiertas.length && !MS.reord;
   const dudosa = esEnt && p0.entrega_geo_estado && !['validada', 'ok'].includes(p0.entrega_geo_estado) && s0.lat == null;
   return `<div class="ms-vis ${g.fin ? 'fin' : ''} e-${esc(est)}">
     <div class="ms-vis-h"><span class="ms-n">${i + 1}</span><div class="ms-vis-t"><b>${esc(tit)}</b> ${stpill(est)}${c.ejecutivo ? `<span class="ms-ej" title="Ejecutivo de la cuenta">${esc(c.ejecutivo)}</span>` : ''}<div class="ms-dir">${esc(String(dir).slice(0, 160)) || '<i>sin dirección</i>'}${dudosa ? ' <span class="pill p-warn nodot">ubicación sin confirmar</span>' : ''}</div></div>
@@ -226,7 +236,7 @@ function msHtmlVisita(r, x, total) {
     ${items.filter(y => y.s.pedido_id).map(y => msHtmlPaq(r, y)).join('')}${!esEnt && s0.referencia ? `<div class="ms-paq"><span></span><div class="mini">${esc(s0.referencia)}${s0.notas ? ' · ' + esc(s0.notas) : ''}</div></div>` : ''}</div>`;
 }
 function msHtmlPaq(r, { s, p }) {
-  const mov = msPuedeMover(r, s) || msPuedeReabrir(r, s) || (msSalio(r) && s.estado === 'en_sitio' && puede('seguimiento.incidencias')); const pasa = msPasaPaq(p, cli(s.cliente_id) || {}, s, r);
+  const mov = msPuedeMover(r, s) || msPuedeReabrir(r, s) || (msSalio(r) && s.estado === 'en_sitio' && puede('seguimiento.incidencias')) || (msCerrado(r) && msCerrable(r, s)); const pasa = msPasaPaq(p, cli(s.cliente_id) || {}, s, r);
   const m = [];
   if (p) { if (+p.prioridad === 1) m.push('<span class="pill p-crit nodot">Urgente</span>'); if (p.capota_baja) m.push('<span class="pill p-warn nodot">Capota baja</span>'); if (p.instalacion) m.push('<span class="pill p-info nodot">Instalación</span>');
     if (/^Agregado a mano a /.test(p.causa || '')) m.push('<span class="pill p-vio nodot" title="' + esc(p.causa) + '">Agregado tras liberar</span>'); if (p.retorno_de) m.push('<span class="pill p-mut nodot">Retorno</span>'); if (p.fijado) m.push('<span class="ms-fij" title="Fijado a mano: el motor no lo mueve">fijado</span>'); }
@@ -239,14 +249,15 @@ function msHtmlSin() {
   if (!destOk) MS.destino = '';
   const sel = [...MS.sinSel].filter(id => L.some(p => p.id === id)); const selAsig = sel.filter(id => msAsignable(msPed(id))); const selMonto = sel.reduce((t, id) => t + (+(msPed(id) || {}).valor || 0), 0);
   const selRepro = sel.filter(id => typeof reproMovible === 'function' && reproMovible(msPed(id)) && !msAsignable(msPed(id)));
+  const selEnt = sel.filter(id => msPuedeEntregarVuelto(msPed(id)));
   const ests = [...new Set(todos.map(msSinEstado))]; const plan = puede('planificar');
   const fila = p => { const c = cli(p.cliente_id) || {}, e = msSinEstado(p), fp = msFechaPed(p), ok = msAsignable(p), repro = typeof reproMovible === 'function' && reproMovible(p);
-    return `<tr class="${MS.sinSel.has(p.id) ? 'sel' : ''}"><td><input type="checkbox" data-ms-sin="${p.id}" ${MS.sinSel.has(p.id) ? 'checked' : ''} ${(ok || repro) && plan ? '' : 'disabled'}></td>
+    return `<tr class="${MS.sinSel.has(p.id) ? 'sel' : ''}"><td><input type="checkbox" data-ms-sin="${p.id}" ${MS.sinSel.has(p.id) ? 'checked' : ''} ${((ok || repro) && plan) || msPuedeEntregarVuelto(p) ? '' : 'disabled'}></td>
       <td><b>${esc(msFac(p))}</b>${msPaq(p) ? `<div class="ms-cd">${esc(msPaq(p))}</div>` : ''}</td><td>${esc(c.nombre || '')}${c.ejecutivo ? `<div class="mini">${esc(c.ejecutivo)}</div>` : ''}</td>
       <td><span class="ms-zdot" style="background:${esc((zona(zonaPed(p)) || {}).color || '#64748B')}"></span>${esc(msZonaNom(zonaPed(p)))}</td>
       <td class="${fp && fp < MS.fecha ? 'ms-atras' : ''}">${fp ? esc(fmtFecha(fp)) : '<span class="mini">sin fecha</span>'}</td><td class="num">B/. ${fmt(p.valor)}</td>
       <td><span class="pill ${(MS_SIN_EST[e] || [])[1] || 'p-mut'}">${esc((MS_SIN_EST[e] || [e])[0])}</span>${p.capota_baja ? ' <span class="pill p-warn nodot">Capota baja</span>' : ''}${+p.prioridad === 1 ? ' <span class="pill p-crit nodot">Urgente</span>' : ''}<div class="mini ms-causa" title="${esc(p.causa || '')}">${esc(String(p.causa || '').slice(0, 90))}</div></td>
-      <td class="ms-td-acc">${p.estado === 'en_excepcion' && typeof resolverExcepcion === 'function' && plan ? `<button class="btn sec xs" data-ms-resolver="${p.id}">Resolver</button>` : ''}${!ok && repro && plan ? `<button class="btn sec xs" data-ms-devolver="${p.id}">Devolver a planificación</button>` : ''}${ok && destOk && plan ? `<button class="btn xs" data-ms-uno="${p.id}">Agregar a ${esc(dest.codigo)}</button>` : ''}</td></tr>`; };
+      <td class="ms-td-acc">${p.estado === 'en_excepcion' && typeof resolverExcepcion === 'function' && plan ? `<button class="btn sec xs" data-ms-resolver="${p.id}">Resolver</button>` : ''}${msPuedeEntregarVuelto(p) ? `<button class="btn xs" data-ms-entregar="${p.id}" title="Sí se entregó: el conductor no cerró al cliente en la app">Marcar entregado</button>` : ''}${!ok && repro && plan ? `<button class="btn sec xs" data-ms-devolver="${p.id}"${e === 'sin_gestionar' ? ' title="No se entregó: vuelve a planificación para salir en otro viaje"' : ''}>Devolver a planificación</button>` : ''}${ok && destOk && plan ? `<button class="btn xs" data-ms-uno="${p.id}">Agregar a ${esc(dest.codigo)}</button>` : ''}</td></tr>`; };
   return `<div class="ms-sinbar">
       <label class="mini">Fecha de entrega <select id="ms-sin-fecha">${[['dia', `Hasta el ${fmtFecha(MS.fecha)} y sin fecha`], ['todas', 'Todas'], ['futuras', 'Después de este día']].map(([v, t]) => `<option value="${v}" ${MS.sinFecha === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
       <label class="mini">Estado <select id="ms-sin-est"><option value="">Todos</option>${ests.map(e => `<option value="${esc(e)}" ${MS.sinEst === e ? 'selected' : ''}>${esc((MS_SIN_EST[e] || [e])[0])}</option>`).join('')}</select></label>
@@ -254,8 +265,8 @@ function msHtmlSin() {
       <span class="ms-esp"></span><span class="mini">${L.length} de ${todos.length} paquetes · B/. ${fmt(L.reduce((t, p) => t + (+p.valor || 0), 0))}</span></div>
     ${sel.length ? `<div class="ms-selbar"><b>${sel.length} ${sel.length === 1 ? 'paquete marcado' : 'paquetes marcados'}</b><span>B/. ${fmt(selMonto)}</span><span class="ms-esp"></span>
       <button class="btn sm" id="ms-sin-asig" ${selAsig.length && plan ? '' : 'disabled'} title="${selAsig.length ? '' : 'Marca paquetes elegibles o diferidos'}">${destOk ? `Agregar ${selAsig.length} a ${esc(dest.codigo)}` : `Asignar camión a ${selAsig.length}…`}</button>
-      <button class="btn sec sm" id="ms-sin-dif" ${selAsig.length && plan ? '' : 'disabled'}>Diferir…</button>${selRepro.length ? `<button class="btn sec sm" id="ms-sin-dev">Devolver ${selRepro.length} a planificación</button>` : ''}<button class="btn sec sm" id="ms-sin-clr">Desmarcar</button></div>` : ''}
-    <div class="ms-tabla" id="ms-sin-sc">${L.length ? `<table><thead><tr><th><input type="checkbox" id="ms-sin-all" ${plan ? '' : 'disabled'}></th><th>Factura · paquete</th><th>Cliente</th><th>Ruta</th><th>Entrega</th><th class="num">Monto</th><th>Estado</th><th></th></tr></thead><tbody>${L.slice(0, 400).map(fila).join('')}</tbody></table>${L.length > 400 ? `<div class="mini" style="padding:8px">Se muestran 400 de ${L.length}. Usa los filtros para acotar.</div>` : ''}` : `<div class="empty">${todos.length ? 'Ningún paquete sin camión coincide con los filtros.' : 'No hay paquetes sin camión. Todo lo elegible ya está asignado.'}</div>`}</div>`;
+      <button class="btn sec sm" id="ms-sin-dif" ${selAsig.length && plan ? '' : 'disabled'}>Diferir…</button>${selEnt.length ? `<button class="btn sm" id="ms-sin-ent" title="Sí se entregaron: el conductor no cerró al cliente en la app">Marcar ${selEnt.length} como ${selEnt.length === 1 ? 'entregado' : 'entregados'}…</button>` : ''}${selRepro.length ? `<button class="btn sec sm" id="ms-sin-dev">Devolver ${selRepro.length} a planificación</button>` : ''}<button class="btn sec sm" id="ms-sin-clr">Desmarcar</button></div>` : ''}
+    <div class="ms-tabla" id="ms-sin-sc">${L.length ? `<table><thead><tr><th><input type="checkbox" id="ms-sin-all" ${plan || (msOperar() && puede('seguimiento.incidencias')) ? '' : 'disabled'}></th><th>Factura · paquete</th><th>Cliente</th><th>Ruta</th><th>Entrega</th><th class="num">Monto</th><th>Estado</th><th></th></tr></thead><tbody>${L.slice(0, 400).map(fila).join('')}</tbody></table>${L.length > 400 ? `<div class="mini" style="padding:8px">Se muestran 400 de ${L.length}. Usa los filtros para acotar.</div>` : ''}` : `<div class="empty">${todos.length ? 'Ningún paquete sin camión coincide con los filtros.' : 'No hay paquetes sin camión. Todo lo elegible ya está asignado.'}</div>`}</div>`;
 }
 
 /* ---------- reporte de intervenciones ---------- */
@@ -282,7 +293,7 @@ function msHtmlItv() {
   const cuenta = (arr, f) => { const m = new Map(); arr.forEach(x => m.set(f(x), (m.get(f(x)) || 0) + 1)); return [...m.entries()].sort((a, b) => b[1] - a[1]); };
   const barras = (tit, datos, nom) => `<div class="ms-itv-g"><h3>${tit}</h3>${datos.length ? datos.slice(0, 8).map(([k, n]) => `<div class="ms-itv-b"><span>${esc(nom(k))}</span><div><i style="width:${n / datos[0][1] * 100}%"></i></div><b>${n}</b></div>`).join('') : '<div class="mini">Sin datos</div>'}</div>`;
   const salio = L.filter(x => ['liberada', 'en_ruta'].includes((x.x.origen || {}).estado) || ['liberada', 'en_ruta'].includes((x.x.destino || {}).estado)).length;
-  const op = (v, t, s) => `<option value="${esc(v)}" ${v === s ? 'selected' : ''}>${esc(t)}</option>`; const via = x => x ? `${x.codigo || ''}${x.estado ? ' (' + ({ liberada: 'liberado', en_ruta: 'en ruta' }[x.estado] || 'por salir') + ')' : ''}` : '';
+  const op = (v, t, s) => `<option value="${esc(v)}" ${v === s ? 'selected' : ''}>${esc(t)}</option>`; const via = x => x ? `${x.codigo || ''}${x.estado ? ' (' + ({ liberada: 'liberado', en_ruta: 'en ruta', cerrada: 'cerrado', conciliada: 'cerrado', cancelada: 'cancelado' }[x.estado] || 'por salir') + ')' : ''}` : '';
   return `<div class="ms-sinbar"><label class="mini">Desde <input type="date" id="ms-itv-d" value="${esc(I.desde)}"></label><label class="mini">Hasta <input type="date" id="ms-itv-h" value="${esc(I.hasta)}"></label>
       <label class="mini">Acción <select id="ms-itv-tipo"><option value="">Todas</option>${Object.entries(MS_TIPOS).map(([k, t]) => op(k, t, I.tipo)).join('')}</select></label>
       <label class="mini">Área <select id="ms-itv-area"><option value="">Todas</option>${[...new Set(todos.map(x => x.x.area).filter(Boolean))].map(a => op(a, msAreaNom(a), I.area)).join('')}</select></label>
@@ -348,6 +359,8 @@ function msEventos() {
   on('[data-ms-uno]', 'onclick', x => msDlgMover([x.dataset.msUno], { modo: 'agregar', destRid: MS.destino }));
   on('[data-ms-resolver]', 'onclick', x => resolverExcepcion(x.dataset.msResolver));
   on('[data-ms-devolver]', 'onclick', x => reproDevolver([x.dataset.msDevolver]));
+  c('ms-sin-ent', () => msDlgEntregarVueltos(sinSel().filter(id => msPuedeEntregarVuelto(msPed(id)))));
+  on('[data-ms-entregar]', 'onclick', x => msDlgEntregarVueltos([x.dataset.msEntregar]));
   // intervenciones
   const I = MS.itv; for (const [id, k, recarga] of [['ms-itv-d', 'desde', 1], ['ms-itv-h', 'hasta', 1], ['ms-itv-tipo', 'tipo'], ['ms-itv-area', 'area'], ['ms-itv-usr', 'usuario'], ['ms-itv-est', 'estado']]) if ($(id)) $(id).onchange = () => { I[k] = $(id).value; if (recarga) { if (I.hasta < I.desde) I.hasta = I.desde; I.rows = null; } renderMesa(); };
   c('ms-itv-csv', msCsvItv);
@@ -509,12 +522,14 @@ async function msAjustar(r, t, signo) {
 
 /* ---------- ventana: cerrar clientes desde administración (uno o varios) ---------- */
 function msDlgCerrar(r, ids) {
-  if (!exige('seguimiento.incidencias') || !r) return; if (!msSalio(r)) return toast('El cierre desde administración es para viajes liberados o en ruta.', 'error');
-  const St = msParadas(r).filter(s => ids.includes(s.pedido_id) && ['pendiente', 'en_sitio'].includes(s.estado)); if (!St.length) return toast('Las paradas marcadas ya están cerradas.', 'error');
+  if (!exige('seguimiento.incidencias') || !r) return; const cerr = MS_CERR_OK.includes(r.estado);
+  if (!msSalio(r) && !cerr) return toast('El cierre desde administración es para viajes liberados, en ruta o cerrados.', 'error');
+  if (cerr && !msOperar()) return toast('Cerrar un cliente en un viaje ya cerrado requiere el permiso «Mesa de despacho».', 'error');
+  const St = msParadas(r).filter(s => ids.includes(s.pedido_id) && msCerrable(r, s)); if (!St.length) return toast(cerr ? 'Las paradas marcadas ya están cerradas o su paquete ya no está en este viaje.' : 'Las paradas marcadas ya están cerradas.', 'error');
   const causas = typeof causasEntregaPara === 'function' ? causasEntregaPara(S.causasEntrega || [], 'no_entrega') : [];
   const clientes = [...new Set(St.map(s => (cli(s.cliente_id) || {}).nombre || 'Cliente'))];
   modal(`<h2>Cerrar ${St.length === 1 ? 'cliente' : St.length + ' paquetes'} · ${esc(r.codigo)}</h2><div class="mini">${esc(r.conductor || 'sin conductor')} · ${esc(clientes.join(', ').slice(0, 200))}</div>${msLi(St.map(s => msPed(s.pedido_id)).filter(Boolean))}
-    <div class="alert warn" style="margin:8px 0"><span class="dot"></span><div><b>Cierre desde administración, sin firma del cliente</b><div class="mini">Úsalo solo cuando comprobaste con el chofer lo que pasó en sitio. Queda marcado con tu nombre. La entrega parcial solo se registra desde la app del conductor.</div></div></div>
+    <div class="alert warn" style="margin:8px 0"><span class="dot"></span><div><b>Cierre desde administración, sin firma del cliente</b><div class="mini">Úsalo solo cuando comprobaste con el chofer lo que pasó en sitio. Queda marcado con tu nombre. La entrega parcial solo se registra desde la app del conductor.${cerr ? ' <b>El viaje ya está cerrado:</b> como «No entregada», el paquete queda en «Sin camión» para devolverlo a planificación.' : ''}</div></div></div>
     <div class="ms-dl-res"><label class="ms-check"><input type="radio" name="ms-res" value="total" checked> Entrega total</label><label class="ms-check"><input type="radio" name="ms-res" value="no"> No entregada</label></div>
     <label class="f" id="ms-rec-box">Nombre de quien recibe *<input id="ms-rec" maxlength="80"></label>
     <label class="f" id="ms-cau-box" hidden>Causa de la no entrega *<select id="ms-cau"><option value="">Elige la causa…</option>${causas.map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)}</option>`).join('')}</select></label>
@@ -525,10 +540,10 @@ function msDlgCerrar(r, ids) {
     <div class="form-err" id="ms-err" hidden></div>
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="ms-ok">Cerrar ${St.length === 1 ? 'cliente' : St.length}</button></div>`);
   msMotivoEventos(); const res = () => (document.querySelector('input[name="ms-res"]:checked') || {}).value;
-  document.querySelectorAll('input[name="ms-res"]').forEach(x => x.onchange = () => { const no = res() === 'no'; $('ms-rec-box').hidden = no; $('ms-c-tot-box').hidden = no; $('ms-cau-box').hidden = !no; $('ms-fr-box').hidden = !no; });
+  document.querySelectorAll('input[name="ms-res"]').forEach(x => x.onchange = () => { const no = res() === 'no'; $('ms-rec-box').hidden = no; $('ms-c-tot-box').hidden = no; $('ms-cau-box').hidden = !no; $('ms-fr-box').hidden = !no || cerr; });
   const cm = msMotivos().find(x => x.codigo === 'conductor_app'); if (cm) $('ms-m-cod').value = cm.codigo;
   $('ms-ok').onclick = async () => {
-    const rr = res(), rec = $('ms-rec').value.trim(), comp = $('ms-comp').value.trim(), cs = causas.find(x => x.codigo === $('ms-cau').value), fr = rr === 'no' ? $('ms-fr').value : '';
+    const rr = res(), rec = $('ms-rec').value.trim(), comp = $('ms-comp').value.trim(), cs = causas.find(x => x.codigo === $('ms-cau').value), fr = rr === 'no' && !cerr ? $('ms-fr').value : '', tras = cerr ? ' con el viaje ya cerrado' : '';
     if (rr === 'total' && rec.length < 2) return formError('ms-err', 'Escribe el nombre de quien recibe.', 'ms-rec');
     if (rr === 'no' && !cs) return formError('ms-err', 'Elige la causa de la no entrega.', 'ms-cau');
     if (fr && fr < hoy()) return formError('ms-err', 'La fecha pedida no puede ser anterior a hoy.', 'ms-fr');
@@ -537,17 +552,58 @@ function msDlgCerrar(r, ids) {
     if (rr === 'total' && !$('ms-c-tot').checked) return formError('ms-err', 'Confirma que hablaste con el chofer y la entrega fue completa.', 'ms-c-tot');
     $('ms-ok').disabled = true; $('ms-ok').textContent = 'Cerrando…'; const aud = [], fallos = []; let hechos = 0;
     for (const s of St) { const p = msPed(s.pedido_id) || {}, c = cli(s.cliente_id) || {};
-      const resultado = rr === 'total' ? `Entrega total · cerrada por administración (${ACTOR}): ${comp}` : `No entregada · ${cs.nombre}${fr ? ` · el cliente pide entrega el ${fmtFecha(fr)}` : ''} · cerrada por administración (${ACTOR}): ${comp}`;
+      const resultado = rr === 'total' ? `Entrega total · cerrada por administración (${ACTOR})${tras}: ${comp}` : `No entregada · ${cs.nombre}${fr ? ` · el cliente pide entrega el ${fmtFecha(fr)}` : ''} · cerrada por administración (${ACTOR})${tras}: ${comp}`;
       try { await DB.rpc('registrar_entrega', { parada: s.id, resultado: rr, datos: { cierre_admin: true, nota_admin: comp, receptor: rr === 'total' ? rec : null, resultado, fecha_reprogramada: fr || null }, lineas: [] }); hechos++;
         aud.push(msAud('paradas', s.id, 'cierre_administracion', `${r.codigo} · ${c.nombre || ''} · ${msFac(p)}: ${resultado} · motivo: ${M.txt}`, { lote: M.lote, tipo: 'cerrar', motivo: M.motivo, motivo_nombre: M.motivo_nombre, area: M.area, nota: M.nota, confirmo: comp, origen: msVia(r), destino: null, destino_txt: rr === 'total' ? 'Entrega total' : 'No entregada', factura: msFac(p), monto: +p.valor || 0 }));
         if (rr === 'no') await DB.alerta('no_entrega', 'alta', `${r.codigo} · ${c.nombre || ''}: no entregada (cerrada por administración)`, `${msFac(p)}: ${cs.nombre}. ${comp}. Acción para ${c.ejecutivo || 'el ejecutivo'}.`, 'pedido', c.ejecutivo || 'Gerente de operaciones');
       } catch (e) { fallos.push(`${msFac(p)}: ${e.message || e}`); } }
-    if (hechos) { try { await DB.update('rutas', { id: r.id }, { version: (+r.version || 1) + 1 }); } catch (e) { console.warn('versión del viaje', e); } await DB.insert('auditoria', aud); }
+    if (hechos) { if (!cerr) { try { await DB.update('rutas', { id: r.id }, { version: (+r.version || 1) + 1 }); } catch (e) { console.warn('versión del viaje', e); } } await DB.insert('auditoria', aud); }
     if (!hechos) { $('ms-ok').disabled = false; $('ms-ok').textContent = 'Cerrar'; return formError('ms-err', 'No se pudo cerrar: ' + fallos[0]); }
     closeModal(); MS.sel.clear(); renderMesa(); await loadAll(); render(); toast(`${hechos} ${hechos === 1 ? 'paquete cerrado' : 'paquetes cerrados'} en ${r.codigo}${fallos.length ? ` · ${fallos.length} con error: ${fallos[0]}` : ''}`, fallos.length ? 'error' : 'ok');
   };
 }
 
+
+/* ---------- ventana: marcar como entregados los «sin gestionar» (18-dic-2026, Miguel) ----------
+   El conductor no cerró al cliente en la app y el viaje ya se cerró: el paquete sigue «planificado» en ese viaje. Los viajes de
+   más de 3 días no traen sus paradas a memoria (S.rutasRef), así que se leen de la base al abrir la ventana. Solo «Entrega
+   total»: lo que no se entregó se devuelve a planificación con el botón de siempre. */
+async function msDlgEntregarVueltos(ids) {
+  if (!exige('seguimiento.incidencias')) return; if (!msOperar()) return toast('Marcar entregas de un viaje ya cerrado requiere el permiso «Mesa de despacho».', 'error');
+  const P = [...new Set(ids)].map(msPed).filter(msPuedeEntregarVuelto); if (!P.length) return toast('Marca paquetes «Sin gestionar».', 'error');
+  let filas; try { filas = await porIds('paradas', 'pedido_id', P.map(p => p.id), 'secuencia', DB.PARADAS_LIGERO); } catch (e) { return toast('No se pudieron leer las paradas: ' + (e.message || e), 'error'); }
+  const pares = P.map(p => ({ p, r: reproRutaDe(p) || {}, s: filas.find(x => x.pedido_id === p.id && x.ruta_id === p.ruta_id && ['pendiente', 'en_sitio'].includes(x.estado)) }));
+  const L = pares.filter(x => x.s), sinParada = pares.filter(x => !x.s);
+  if (!L.length) return toast('Esos paquetes no tienen una parada abierta en su viaje: no hay nada que cerrar.', 'error');
+  const monto = L.reduce((t, x) => t + (+x.p.valor || 0), 0), viajes = [...new Set(L.map(x => `${x.r.codigo || ''} (${fmtFecha(x.r.fecha)})`))];
+  modal(`<h2>Marcar ${L.length === 1 ? 'como entregado' : L.length + ' paquetes como entregados'}</h2><div class="mini">${esc(viajes.join(', ').slice(0, 220))} · B/. ${fmt(monto)}</div>
+    <ul class="ms-dl-li" style="max-height:180px;overflow:auto">${L.map(x => `<li><b>${esc(msFac(x.p))}</b> ${esc((cli(x.p.cliente_id) || {}).nombre || '')} · B/. ${fmt(x.p.valor)} <span class="mini">· ${esc(x.r.codigo || '')} del ${esc(fmtFecha(x.r.fecha))}${x.r.conductor ? ' · ' + esc(x.r.conductor) : ''}</span></li>`).join('')}</ul>
+    ${sinParada.length ? `<div class="mini" style="margin:4px 0">${sinParada.length === 1 ? 'Se omite 1 paquete' : 'Se omiten ' + sinParada.length + ' paquetes'} sin parada abierta en su viaje: ${esc(sinParada.map(x => msFac(x.p)).join(', ').slice(0, 200))}.</div>` : ''}
+    <div class="alert warn" style="margin:8px 0"><span class="dot"></span><div><b>Entrega sin firma del cliente, con el viaje ya cerrado</b><div class="mini">Úsalo solo para lo que comprobaste que se entregó completo (con el conductor, el cliente o el documento firmado). Queda marcado con tu nombre. Lo que no se entregó no va aquí: usa «Devolver a planificación».</div></div></div>
+    <label class="f">Nombre de quien recibió *<input id="ms-rec" maxlength="80">${L.length > 1 ? '<span class="mini">Se guarda el mismo nombre en todos. Si son clientes distintos, márcalos por cliente o escribe quién lo confirma (p. ej. «según el conductor»).</span>' : ''}</label>
+    <label class="f">Cómo se comprobó y con quién *<input id="ms-comp" maxlength="200" placeholder="Ej.: el conductor lo confirmó por teléfono; documento firmado en Gestión documental"></label>
+    ${msHtmlMotivo()}
+    <label class="ms-check rojo"><input type="checkbox" id="ms-c-tot"> Confirmé que ${L.length === 1 ? 'el paquete se entregó completo' : 'los ' + L.length + ' paquetes se entregaron completos'}.</label>
+    <div class="form-err" id="ms-err" hidden></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" data-accion="cerrar">Cancelar</button><button class="btn" id="ms-ok">Marcar ${L.length === 1 ? 'entregado' : L.length + ' entregados'}</button></div>`);
+  msMotivoEventos(); const cm = msMotivos().find(x => x.codigo === 'conductor_app'); if (cm) $('ms-m-cod').value = cm.codigo;
+  $('ms-ok').onclick = async () => {
+    const rec = $('ms-rec').value.trim(), comp = $('ms-comp').value.trim();
+    if (rec.length < 2) return formError('ms-err', 'Escribe el nombre de quien recibió.', 'ms-rec');
+    if (comp.length < 3) return formError('ms-err', 'Explica cómo se comprobó y con quién.', 'ms-comp');
+    const M = msLeerMotivo('ms-err'); if (!M) return;
+    if (!$('ms-c-tot').checked) return formError('ms-err', 'Confirma que la entrega fue completa.', 'ms-c-tot');
+    const txtOk = $('ms-ok').textContent; $('ms-ok').disabled = true; $('ms-ok').textContent = 'Marcando…'; const aud = [], fallos = []; let hechos = 0;
+    const resultado = `Entrega total · cerrada por administración (${ACTOR}) con el viaje ya cerrado: ${comp}`;
+    for (const { p, r, s } of L) { const c = cli(p.cliente_id) || {};
+      try { await DB.rpc('registrar_entrega', { parada: s.id, resultado: 'total', datos: { cierre_admin: true, nota_admin: comp, receptor: rec, resultado }, lineas: [] }); hechos++;
+        aud.push(msAud('paradas', s.id, 'cierre_administracion', `${r.codigo || ''} (${fmtFecha(r.fecha)}) · ${c.nombre || ''} · ${msFac(p)}: ${resultado} · motivo: ${M.txt}`, { lote: M.lote, tipo: 'cerrar', motivo: M.motivo, motivo_nombre: M.motivo_nombre, area: M.area, nota: M.nota, confirmo: comp, origen: msVia(r), destino: null, destino_txt: 'Entrega total', factura: msFac(p), monto: +p.valor || 0, sin_gestionar: true }));
+      } catch (e) { fallos.push(`${msFac(p)}: ${e.message || e}`); } }
+    if (hechos) { try { await DB.insert('auditoria', aud); } catch (e) { console.warn('auditoría del cierre', e); fallos.push('no se guardó la auditoría: ' + (e.message || e)); } }
+    if (!hechos) { $('ms-ok').disabled = false; $('ms-ok').textContent = txtOk; return formError('ms-err', 'No se pudo marcar: ' + fallos[0]); }
+    closeModal(); MS.sinSel.clear(); renderMesa(); await loadAll(); render(); toast(`${hechos} ${hechos === 1 ? 'paquete marcado como entregado' : 'paquetes marcados como entregados'}${fallos.length ? ` · ${fallos.length} con error: ${fallos[0]}` : ''}`, fallos.length ? 'error' : 'ok');
+  };
+}
 /* ---------- ventana: cambiar conductor (cualquier estado antes de cerrar) ---------- */
 function msDlgConductor(r) {
   if (!r || msCerrado(r)) return; const enRuta = r.estado === 'en_ruta', cambio = !!r.conductor;
