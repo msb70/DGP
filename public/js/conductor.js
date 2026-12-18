@@ -127,6 +127,8 @@ const cli = id => S.clientes.find(c => c.id === id) || {};
 const ped = id => S.pedidos.find(p => p.id === id) || {};
 /* 18-dic-2026: hay paquetes de Zoho sin factura. refPed → factura o, si no hay, la orden («OV · CD-PQT-…»): nunca «null» en avisos ni pantallas. */
 const refPed = p => (p && (p.numero_factura || p.numero_so)) || '';
+/* Al CLIENTE: factura o, si no hay, solo el número del pedido (la orden de venta, sin el «· CD-PQT-…» interno). */
+const refCli = p => (p && (p.numero_factura || String(p.numero_so || '').split(' · ')[0])) || '';
 /* 10-dic-2026: orden libre. El conductor puede ir a cualquier cliente pendiente («Ir a este cliente»), no solo al siguiente de
    la secuencia. La parada actual es la que tiene check-in; si no hay ninguna, la que eligió; si no eligió, la primera pendiente. */
 const curStop = () => S.paradas.find(s => s.estado === 'en_sitio') || (S.sel && S.paradas.find(s => s.id === S.sel && s.estado === 'pendiente')) || S.paradas.find(s => s.estado === 'pendiente');
@@ -145,7 +147,7 @@ const gerenteComercial = () => ((S.personasAll || []).find(p => p.rol === 'geren
 const avisoCliente = k => { const a = S.reglas.avisos_cliente; if (!a) return k !== 'en_camino'; return a[k] !== false; };   // sin la regla: como antes (salida y demora sí, en camino no)
 async function avisarClientes(motivo, txtCliente, txtEjecutivo, paradas, params, sinWhatsApp = false) {
   const porEj = {};
-  for (const s of paradas) { const c = cli(s.cliente_id); const p = ped(s.pedido_id); if (!c.nombre) continue; if (!sinWhatsApp) await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${refPed(p)}`, txtCliente(s, c, p), motivo, { cliente_id: c.id || null, parametros: params ? params(s, c, p) : null }); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} ${s.eta}`); }
+  for (const s of paradas) { const c = cli(s.cliente_id); const p = ped(s.pedido_id); if (!c.nombre) continue; if (!sinWhatsApp) await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${refCli(p)}`, txtCliente(s, c, p), motivo, { cliente_id: c.id || null, parametros: params ? params(s, c, p) : null }); (porEj[c.ejecutivo] = porEj[c.ejecutivo] || []).push(`${c.nombre} ${s.eta}`); }
   for (const [ej, l] of Object.entries(porEj)) await notif('telegram', ej, 'ejecutivo', `${S.ruta.codigo} · ${motivo}`, txtEjecutivo(l), motivo);
   if (motivo.startsWith('demora')) await notif('telegram', gerenteComercial(), 'gerente_comercial', `${S.ruta.codigo} · ${motivo}`, txtEjecutivo(Object.values(porEj).flat()), motivo);
 }
@@ -166,7 +168,7 @@ async function salida() {
   const pal = $('f-pal') ? +$('f-pal').value || null : null; if (pal != null) { S.ruta.pallets_salida = pal; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: { pallets_salida: pal } }); }
   await evento('salida', `Salida de bodega · odómetro ${odo.toLocaleString('es-PA')} km · combustible ${comb} · inspección ${chk}/5 OK${pal != null ? ' · ' + pal + ' pallets' : ''}`, { detalle: { odometro: odo, combustible: comb, checklist: chk, pallets: pal } });
   const hs = new Date(S.ruta.salida_at).toLocaleTimeString('es-PA', { hour: '2-digit', minute: '2-digit' });
-  await avisarClientes('salida de ruta (K6)', (s, c, p) => `DGP: su pedido ${refPed(p)} salió de nuestra bodega a las ${hs} en la ruta ${S.ruta.codigo}. Llegada estimada: ${s.eta}${c.ventana_inicio ? ' (su horario ' + c.ventana_inicio + '–' + c.ventana_fin + ')' : ''}.`, l => `${S.ruta.codigo} salió a las ${hs} con ${S.conductor.nombre}. Tus clientes (ETA): ${l.join('; ')}.`, S.paradas.filter(x => x.tipo === 'entrega'), (s, c, p) => [refPed(p), hs, s.eta], !avisoCliente('salida'));
+  await avisarClientes('salida de ruta (K6)', (s, c, p) => `DGP: su pedido ${refCli(p)} salió de nuestra bodega a las ${hs} en la ruta ${S.ruta.codigo}. Llegada estimada: ${s.eta}${c.ventana_inicio ? ' (su horario ' + c.ventana_inicio + '–' + c.ventana_fin + ')' : ''}.`, l => `${S.ruta.codigo} salió a las ${hs} con ${S.conductor.nombre}. Tus clientes (ETA): ${l.join('; ')}.`, S.paradas.filter(x => x.tipo === 'entrega'), (s, c, p) => [refCli(p), hs, s.eta], !avisoCliente('salida'));
   if (comb !== 'Lleno' && (S.reglas.combustible_lleno || {}).activo !== false) await paso({ fn: 'insert', table: 'alertas', rows: [{ tipo: 'combustible', severidad: 'media', titulo: `${S.ruta.codigo}: salió con combustible ${comb}`, detalle: `Regla de DGP: el camión sale lleno y regresa lleno. ${S.conductor.nombre} marcó ${comb} al salir.`, entidad: 'ruta', destinatario: 'Torre de control', created_at: new Date().toISOString() }] });
   // 6-dic-2026: al salir de bodega, «va en camino» al primer cliente con la hora estimada (antes solo se avisaba al cerrar una
   // parada, y el primer cliente de la ruta nunca recibía aviso). Si el aviso general de salida está encendido, ese ya le llega.
@@ -260,7 +262,7 @@ async function avisarSiguiente(hecha) {
     // facturas de esa misma visita: la parada siguiente y las consecutivas del mismo cliente (otra visita más tarde se avisa aparte)
     const resto = S.paradas.filter(x => x.secuencia >= sig.secuencia && x.tipo !== 'almuerzo').sort((a, b) => a.secuencia - b.secuencia); const visita = [];
     for (const x of resto) { if (x.cliente_id !== sig.cliente_id || x.tipo !== 'entrega') break; if (x.estado === 'pendiente') visita.push(x); }
-    const facs = visita.map(x => refPed(ped(x.pedido_id))).filter(Boolean);
+    const facs = [...new Set(visita.map(x => refCli(ped(x.pedido_id))).filter(Boolean))];
     let pos = await geo(true); const dest = { lat: +sig.lat, lng: +sig.lng }; let min = null;
     // 7-dic: al salir de bodega la estimación parte de la bodega. Con un GPS fuera de la zona de reparto (>80 km de la bodega:
     // teléfono mal ubicado o prueba desde fuera de Panamá) parte de la parada que se acaba de cerrar (el camión está ahí).
@@ -319,13 +321,13 @@ async function demora() {
   S.ruta.version = (+S.ruta.version || 1) + 1; await paso({ fn: 'update', table: 'rutas', match: { id: S.ruta.id }, patch: { version: S.ruta.version, hora_fin_prevista: hhmm(tmin(S.ruta.hora_fin_prevista) + min) } });
   const filaDem = { id: DB.uuid(), ruta_id: S.ruta.id, parada_id: (curStop() || {}).id || null, tipo: 'demora', descripcion: motivo, demora_min: min, estado: 'notificada', actor: S.conductor.nombre, created_at: new Date().toISOString() };
   await paso({ fn: 'insert', table: 'incidencias', rows: [filaDem] }); S.incidencias.unshift(filaDem);   // la lista de la app se actualiza al momento (antes solo al recargar)
-  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${refPed(p)} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [refPed(p), motivo.toLowerCase(), s.eta], true);   // ejecutivos y gerente: todos los clientes afectados (interno)
+  await avisarClientes('demora: nueva hora de llegada (K6)', (s, c, p) => `DGP: su pedido ${refCli(p)} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${s.eta}. Disculpe la molestia.`, l => `${S.ruta.codigo}: demora de ${min} min (${motivo}). Nuevas ETA: ${l.join('; ')}.`, pend.filter(x => x.tipo === 'entrega'), (s, c, p) => [refCli(p), motivo.toLowerCase(), s.eta], true);   // ejecutivos y gerente: todos los clientes afectados (interno)
   // 7-dic (Miguel): al cliente solo se le avisa la demora si es el PRÓXIMO y ya se le había dado hora de llegada («va en camino»).
   // Los siguientes recibirán su «va en camino» con la hora real cuando les toque. Un mensaje por visita (todas sus facturas).
   const sigD = pend.filter(x => x.tipo === 'entrega').sort((x, y) => x.secuencia - y.secuencia)[0];
   if (sigD && avisoCliente('demora') && avisados().has(sigD.id)) {
     const vis = visitaDe(sigD).filter(x => x.estado === 'pendiente'); const c = cli(sigD.cliente_id); const hp = horasPrometidas();
-    const nueva = hhmm(Math.max(hp[sigD.id] ? tmin(hp[sigD.id]) + min : tmin(sigD.eta), minPanama() + min));   /* sigD.eta ya trae la demora sumada */ const facs = vis.map(x => refPed(ped(x.pedido_id))).filter(Boolean).join(', ') || 'DGP';
+    const nueva = hhmm(Math.max(hp[sigD.id] ? tmin(hp[sigD.id]) + min : tmin(sigD.eta), minPanama() + min));   /* sigD.eta ya trae la demora sumada */ const facs = [...new Set(vis.map(x => refCli(ped(x.pedido_id))).filter(Boolean))].join(', ') || 'DGP';
     await notif('whatsapp_cliente', `${c.nombre} · ${c.telefono || ''}`, 'cliente', `DGP · ${facs}`, `DGP: su pedido ${facs} llegará con retraso por ${motivo.toLowerCase()}. Nueva hora estimada: ${nueva}. Disculpe la molestia.`, 'demora: nueva hora de llegada (K6)', { cliente_id: c.id || null, parametros: [facs, motivo.toLowerCase(), nueva] });
     vis.forEach(x => { hp[x.id] = nueva; }); guardarHoras(hp);
   }
