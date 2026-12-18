@@ -352,6 +352,32 @@ await prueba('Mesa de despacho: paquete a un camión liberado, cerrar y deshacer
     await admin.click('.nav button[data-v=torre]').catch(() => { });
   }
 }, admin);
+// 18-dic-2026: «sin gestionar». El conductor no cerró al cliente y el viaje se cerró hace días: el viaje queda fuera de la ventana
+// de operación (S.rutasRef, sin paradas en memoria). Administración lo marca como entregado desde «Sin camión».
+await prueba('Mesa de despacho: marcar como entregado un paquete sin gestionar de un viaje cerrado hace días (18-dic-2026)', async () => {
+  const a = sql(`select r.id||'|'||p.id||'|'||r.fecha::text||'|'||s.id from rutas r join pedidos p on p.ruta_id=r.id and p.estado='planificado' join paradas s on s.ruta_id=r.id and s.pedido_id=p.id and s.estado='pendiente' where r.estado='publicada' order by r.fecha desc, r.codigo, p.numero_so limit 1`);
+  assert(a, 'sin viaje publicado con un paquete planificado y su parada pendiente'); const [rid, pid, fecha, sid] = a.split('|');
+  sql(`update rutas set estado='cerrada', fecha=current_date-10 where id='${rid}'`);
+  try {
+    await admin.evaluate(async () => { await loadAll(); render(); });
+    assert(await admin.evaluate(([rid, pid]) => !S.rutas.some(r => r.id === rid) && (S.rutasRef || []).some(r => r.id === rid) && !S.paradas.some(s => s.pedido_id === pid), [rid, pid]), 'el viaje cerrado hace 10 días debía quedar fuera de la ventana (en S.rutasRef y sin paradas en memoria)');
+    await admin.click('.nav button[data-v=torre]'); await admin.click('.nav button[data-v=mesa]');
+    await admin.evaluate(() => { MS.f = MS_F0(); MS.sinFecha = 'todas'; MS.sinEst = 'sin_gestionar'; MS.tab = 'sin'; renderMesa(); });
+    await admin.click(`[data-ms-entregar="${pid}"]`); await admin.waitForSelector('#ms-ok', { timeout: 15000 });
+    await admin.click('#ms-ok'); await hasta(async () => /quien recibió/i.test(await admin.innerText('#ms-err')), 5000, 'dejó marcar la entrega sin el nombre de quien recibió');
+    await admin.fill('#ms-rec', 'Recibe Prueba'); await admin.fill('#ms-comp', 'el conductor lo confirmó por teléfono'); await admin.click('#ms-ok');
+    await hasta(async () => /Confirma/i.test(await admin.innerText('#ms-err')), 5000, 'dejó marcar la entrega sin la casilla de confirmación');
+    await admin.check('#ms-c-tot'); await admin.click('#ms-ok');
+    await hasta(() => sql(`select s.estado||'|'||p.estado||'|'||coalesce(s.firma_de,'-')||'|'||coalesce(s.receptor,'-') from paradas s join pedidos p on p.id=s.pedido_id where s.id='${sid}'`) === 'atendida|entregado|administracion|Recibe Prueba', 20000, 'no se marcó como entregado el paquete sin gestionar del viaje cerrado');
+    await hasta(() => sql(`select concat_ws('|', valor_nuevo->>'tipo', valor_nuevo->'origen'->>'estado', valor_nuevo->>'motivo', valor_nuevo->>'destino_txt') from auditoria where entidad_id='${sid}' and accion='cierre_administracion' order by id desc limit 1`) === 'cerrar|cerrada|conductor_app|Entrega total', 10000, 'la auditoría no guardó el cierre con el viaje cerrado y su motivo');
+    await admin.waitForSelector('#modal:not(.on)', { state: 'attached', timeout: 15000 });
+    await hasta(() => admin.evaluate(pid => !msSinCamion().some(p => p.id === pid), pid), 15000, 'el paquete entregado sigue en «Sin camión»');
+  } finally {
+    sql(`update paradas set estado='pendiente', resultado=null, receptor=null, firma_de=null, checkout_at=null where id='${sid}'; update pedidos set estado='planificado' where id='${pid}'; update rutas set estado='publicada', fecha='${fecha}' where id='${rid}'`);
+    await admin.evaluate(async () => { await loadAll(); render(); }).catch(e => console.log('     (restaurar sin gestionar)', e.message));
+    await admin.click('.nav button[data-v=torre]').catch(() => { });
+  }
+}, admin);
 // 4-dic-2026: «Cambiar…» en la secuencia solo ofrece camiones de la misma ruta y el mismo día; «Diferir» guarda una fecha real
 await prueba('Secuencia por ruta: cambio a camiones del mismo día (otra ruta en su grupo) y diferir con fecha real', async () => {
   const fecha = sql(`select fecha::text from rutas where estado='publicada' order by fecha desc limit 1`);
